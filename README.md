@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/icon.svg" width="150" alt="ModelWarm logo">
+<img src="assets/icon.svg" width="150" alt="ModelWarm logo: a brain with a heating radiator inside">
 
 # ModelWarm
 
