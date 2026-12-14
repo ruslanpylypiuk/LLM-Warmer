@@ -1,0 +1,11 @@
+# expect: spec.files[0].digest in body should match
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelRevision
+metadata:
+  name: crdcheck-bad-digest
+spec:
+  source:
+    huggingFace: {repo: Qwen/Qwen2.5-0.5B, commit: 0e9e39f249a16976918f6564b8830bc894c89659}
+  files:
+    - {path: model.safetensors, size: 6, digest: "md5:5891b5b522d5df086d0ff0b110fbd9d2"}
+  manifestDigest: sha256:0b04a8cdba7a1ab98496618a3681e91a52bae688560366ea0c75e62f796131c4

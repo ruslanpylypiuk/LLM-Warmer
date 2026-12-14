@@ -1,0 +1,18 @@
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelCache
+metadata:
+  name: crdcheck-full
+spec:
+  source:
+    huggingFace:
+      repo: meta-llama/Llama-3.1-8B
+      revision: main
+      include: ["*.safetensors", "*.json", "tokenizer*"]
+      tokenSecretRef: {name: hf-token, key: token}
+  revisionPolicy: Pin
+  placement:
+    nodeSelector: {nvidia.com/gpu.present: "true"}
+  strategy: Prefetch
+  rollout: {maxConcurrentNodes: 4}
+  integrity: {verify: Checksum}
+  warm: OnMount

@@ -1,0 +1,10 @@
+# expect: unknown field "spec.source.s3"
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelCache
+metadata:
+  name: crdcheck-two-sources
+spec:
+  source:
+    huggingFace: {repo: Qwen/Qwen2.5-0.5B}
+    s3: {uri: "s3://bucket/qwen"}
+  placement: {nodeSelector: {}}

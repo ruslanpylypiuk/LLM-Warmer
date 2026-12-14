@@ -1,0 +1,8 @@
+# expect: exactly one source must be set
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelCache
+metadata:
+  name: crdcheck-no-source
+spec:
+  source: {}
+  placement: {nodeSelector: {}}

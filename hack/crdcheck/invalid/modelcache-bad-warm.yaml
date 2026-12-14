@@ -1,0 +1,10 @@
+# expect: spec.warm: Unsupported value: "Keep"
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelCache
+metadata:
+  name: crdcheck-bad-warm
+spec:
+  source:
+    huggingFace: {repo: Qwen/Qwen2.5-0.5B}
+  placement: {nodeSelector: {}}
+  warm: Keep

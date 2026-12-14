@@ -1,0 +1,9 @@
+apiVersion: modelwarm.io/v1alpha1
+kind: NodeCache
+metadata:
+  name: crdcheck-ip-10-0-3-17
+spec:
+  revisions:
+    - name: hf-3f9a1c7d2e44b0a1
+      authorizedNamespaces: [team-a, team-b]
+      credentialsSecret: mw-cred-hf-3f9a1c7d

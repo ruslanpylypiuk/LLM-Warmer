@@ -1,0 +1,8 @@
+# expect: spec.revisions[0].name in body should match
+apiVersion: modelwarm.io/v1alpha1
+kind: NodeCache
+metadata:
+  name: crdcheck-bad-revision-name
+spec:
+  revisions:
+    - name: HF_3f9a1c7d

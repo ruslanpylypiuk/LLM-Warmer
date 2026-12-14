@@ -1,0 +1,11 @@
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelRevision
+metadata:
+  name: crdcheck-hf-3f9a1c7d2e44b0a1
+spec:
+  source:
+    huggingFace: {repo: Qwen/Qwen2.5-0.5B, commit: 0e9e39f249a16976918f6564b8830bc894c89659}
+  files:
+    - {path: model.safetensors, size: 6, digest: "sha256:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"}
+    - {path: config.json, size: 6, digest: "gitsha1:ce013625030ba8dba906f756967f9e9ca394464a"}
+  manifestDigest: sha256:0b04a8cdba7a1ab98496618a3681e91a52bae688560366ea0c75e62f796131c4

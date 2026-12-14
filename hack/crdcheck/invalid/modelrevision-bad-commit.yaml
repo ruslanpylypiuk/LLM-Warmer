@@ -1,0 +1,11 @@
+# expect: spec.source.huggingFace.commit in body should match
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelRevision
+metadata:
+  name: crdcheck-bad-commit
+spec:
+  source:
+    huggingFace: {repo: Qwen/Qwen2.5-0.5B, commit: main}
+  files:
+    - {path: model.safetensors, size: 6, digest: "sha256:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"}
+  manifestDigest: sha256:0b04a8cdba7a1ab98496618a3681e91a52bae688560366ea0c75e62f796131c4
