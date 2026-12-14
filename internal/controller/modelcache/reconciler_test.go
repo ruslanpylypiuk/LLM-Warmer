@@ -1,0 +1,462 @@
+package modelcache
+
+import (
+	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/hf"
+)
+
+const (
+	gatedRepo = "meta-llama/Llama-3.1-8B"
+	busyRepo  = "busy/repo"
+	goodToken = "hf_good"
+)
+
+// hub is a Hugging Face endpoint shaped like the real one: the revision API answers for gated repos without a
+// token, and only file reads check access.
+type hub struct {
+	*httptest.Server
+	mu       sync.Mutex
+	branches map[string]string // "repo@branch" -> commit
+}
+
+func newHub(t *testing.T) *hub {
+	h := &hub{branches: map[string]string{
+		qwen + "@main":      qwenCommit,
+		gatedRepo + "@main": "d04e592bb4f6aa9cfee91e2e20afa771667e1d4b",
+	}}
+	h.Server = httptest.NewServer(http.HandlerFunc(h.serve))
+	t.Cleanup(h.Close)
+	return h
+}
+
+func (h *hub) move(repo, branch, commit string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.branches[repo+"@"+branch] = commit
+}
+
+func (h *hub) serve(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/models/"); ok {
+		parts := strings.SplitN(rest, "/", 4) // owner, name, "revision", rev
+		repo, rev := parts[0]+"/"+parts[1], parts[3]
+		if repo == busyRepo {
+			w.Header().Set("Retry-After", "7")
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+			return
+		}
+		commit, ok := h.branches[repo+"@"+rev]
+		if !ok && len(rev) == 40 {
+			commit, ok = rev, true // any full commit id exists, including ones a branch has moved past
+		}
+		if !ok {
+			w.Header().Set("X-Error-Code", "RevisionNotFound")
+			http.Error(w, `{"error":"Invalid rev id"}`, http.StatusNotFound)
+			return
+		}
+		json.NewEncoder(w).Encode(revisionJSON(commit, repo == gatedRepo))
+		return
+	}
+	// /<owner>/<name>/resolve/<commit>/<path>
+	if parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/"), "/", 4); parts[0]+"/"+parts[1] == gatedRepo &&
+		r.Header.Get("Authorization") != "Bearer "+goodToken {
+		w.Header().Set("X-Error-Code", "GatedRepo")
+		w.Header().Set("X-Error-Message", "Access to model "+gatedRepo+" is restricted.")
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// revisionJSON lists one LFS weight file, one small config file, and a README the include filter drops. Their
+// digests derive from the commit, so a moved branch yields a different manifest.
+func revisionJSON(commit string, gated bool) map[string]any {
+	weights := sha256.Sum256([]byte(commit + "/model.safetensors"))
+	config := sha1.Sum([]byte(commit + "/config.json"))
+	readme := sha1.Sum([]byte(commit + "/README.md"))
+	g := any(false)
+	if gated {
+		g = "manual"
+	}
+	return map[string]any{
+		"sha":   commit,
+		"gated": g,
+		"siblings": []map[string]any{
+			{"rfilename": "config.json", "blobId": hex.EncodeToString(config[:]), "size": 681},
+			{"rfilename": "model.safetensors", "blobId": hex.EncodeToString(config[:]), "size": 988097824,
+				"lfs": map[string]any{"sha256": hex.EncodeToString(weights[:]), "size": 988097824}},
+			{"rfilename": "README.md", "blobId": hex.EncodeToString(readme[:]), "size": 3850},
+		},
+	}
+}
+
+type env struct {
+	t      *testing.T
+	ctx    context.Context
+	c      client.Client
+	hub    *hub
+	r      *Reconciler
+	gc     *GC
+	now    time.Time
+	mu     sync.Mutex
+	writes []string
+}
+
+func newEnv(t *testing.T, objs ...client.Object) *env {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	e := &env{t: t, ctx: context.Background(), hub: newHub(t), now: t0}
+	record := func(verb string, obj client.Object) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.writes = append(e.writes, fmt.Sprintf("%s %T %s", verb, obj, client.ObjectKeyFromObject(obj)))
+	}
+	e.c = fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(objs...).
+		WithStatusSubresource(&v1alpha1.ModelCache{}, &v1alpha1.ModelRevision{}).
+		WithIndex(&v1alpha1.ModelCache{}, resolvedRevisionField, resolvedRevisionOf).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				record("create", obj)
+				return c.Create(ctx, obj, opts...)
+			},
+			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				record("update", obj)
+				return c.Update(ctx, obj, opts...)
+			},
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+				record("patch", obj)
+				return c.Patch(ctx, obj, p, opts...)
+			},
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				record("delete", obj)
+				return c.Delete(ctx, obj, opts...)
+			},
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				record("update/"+sub, obj)
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			},
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
+				record("patch/"+sub, obj)
+				return c.SubResource(sub).Patch(ctx, obj, p, opts...)
+			},
+		}).
+		Build()
+	clock := func() time.Time { return e.now }
+	e.r = &Reconciler{Client: e.c, APIReader: e.c, HF: hf.Client{HTTP: e.hub.Client(), BaseURL: e.hub.URL}, Now: clock}
+	e.gc = &GC{Client: e.c, TTL: time.Hour, Now: clock}
+	return e
+}
+
+func (e *env) apply(objs ...client.Object) {
+	e.t.Helper()
+	for _, o := range objs {
+		if err := e.c.Create(e.ctx, o); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	e.writes = nil
+}
+
+func (e *env) reconcile(ns, name string) (ctrl.Result, error) {
+	e.t.Helper()
+	return e.r.Reconcile(e.ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+}
+
+func (e *env) sweep(name string) ctrl.Result {
+	e.t.Helper()
+	res, err := e.gc.Reconcile(e.ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: name}})
+	if err != nil {
+		e.t.Fatalf("GC %s: %v", name, err)
+	}
+	return res
+}
+
+func (e *env) cache(ns, name string) *v1alpha1.ModelCache {
+	e.t.Helper()
+	var c v1alpha1.ModelCache
+	if err := e.c.Get(e.ctx, types.NamespacedName{Namespace: ns, Name: name}, &c); err != nil {
+		e.t.Fatal(err)
+	}
+	return &c
+}
+
+func (e *env) revisions() []v1alpha1.ModelRevision {
+	e.t.Helper()
+	var l v1alpha1.ModelRevisionList
+	if err := e.c.List(e.ctx, &l); err != nil {
+		e.t.Fatal(err)
+	}
+	return l.Items
+}
+
+func resolved(t *testing.T, c *v1alpha1.ModelCache) *metav1.Condition {
+	t.Helper()
+	cond := meta.FindStatusCondition(c.Status.Conditions, ConditionResolved)
+	if cond == nil {
+		t.Fatalf("%s/%s has no Resolved condition", c.Namespace, c.Name)
+	}
+	return cond
+}
+
+func tokenSecret(ns, token string) *corev1.Secret {
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "hf-token"}, Data: map[string][]byte{"token": []byte(token + "\n")}}
+}
+
+func TestPublicRepoIsSharedAcrossNamespaces(t *testing.T) {
+	e := newEnv(t)
+	e.apply(newCache("team-a", "qwen", qwen, ""), newCache("team-b", "qwen", qwen, ""))
+	for _, ns := range []string{"team-a", "team-b"} {
+		res, err := e.reconcile(ns, "qwen")
+		if err != nil {
+			t.Fatalf("reconcile %s: %v", ns, err)
+		}
+		if res.RequeueAfter != RecheckInterval {
+			t.Errorf("%s requeues after %v, want %v", ns, res.RequeueAfter, RecheckInterval)
+		}
+	}
+	revs := e.revisions()
+	if len(revs) != 1 {
+		t.Fatalf("%d revisions, want 1 shared", len(revs))
+	}
+	rev := revs[0]
+	if want := []string{"team-a", "team-b"}; !slices.Equal(rev.Status.AuthorizedNamespaces, want) {
+		t.Errorf("authorizedNamespaces = %v, want %v", rev.Status.AuthorizedNamespaces, want)
+	}
+	m, err := rev.Spec.Manifest()
+	if err != nil {
+		t.Fatalf("stored manifest: %v", err)
+	}
+	if m.Len() != 2 || rev.Spec.Source.HuggingFace.Commit != qwenCommit {
+		t.Errorf("revision has %d files at %s, want 2 (README filtered out) at %s", m.Len(), rev.Spec.Source.HuggingFace.Commit, qwenCommit)
+	}
+	for _, ns := range []string{"team-a", "team-b"} {
+		c := e.cache(ns, "qwen")
+		if c.Status.ResolvedRevision != rev.Name || c.Status.Commit != qwenCommit || c.Status.TotalBytes != m.Size() {
+			t.Errorf("%s status = %+v", ns, c.Status)
+		}
+		if cond := resolved(t, c); cond.Status != metav1.ConditionTrue {
+			t.Errorf("%s Resolved = %s/%s: %s", ns, cond.Status, cond.Reason, cond.Message)
+		}
+	}
+}
+
+func TestGatedRepoAuthorizesOnlyNamespacesWithAccess(t *testing.T) {
+	e := newEnv(t)
+	e.apply(tokenSecret("team-a", goodToken), newCache("team-a", "llama", gatedRepo, "hf-token"), newCache("team-b", "llama", gatedRepo, ""))
+	if _, err := e.reconcile("team-a", "llama"); err != nil {
+		t.Fatalf("team-a: %v", err)
+	}
+	if res, err := e.reconcile("team-b", "llama"); err != nil || res.RequeueAfter != AccessRetryInterval {
+		t.Fatalf("team-b without a token: result %+v, err %v; want a quiet requeue after %v", res, err, AccessRetryInterval)
+	}
+
+	a, b := e.cache("team-a", "llama"), e.cache("team-b", "llama")
+	if cond := resolved(t, a); cond.Status != metav1.ConditionTrue {
+		t.Fatalf("team-a Resolved = %s/%s: %s", cond.Status, cond.Reason, cond.Message)
+	}
+	if cond := resolved(t, b); cond.Status != metav1.ConditionFalse || cond.Reason != ReasonUnauthorized {
+		t.Errorf("team-b Resolved = %s/%s, want False/Unauthorized", cond.Status, cond.Reason)
+	}
+	if b.Status.ResolvedRevision != "" {
+		t.Errorf("team-b resolvedRevision = %q, want none", b.Status.ResolvedRevision)
+	}
+	revs := e.revisions()
+	if len(revs) != 1 || revs[0].Name != a.Status.ResolvedRevision {
+		t.Fatalf("revisions = %v, want only team-a's %s", revs, a.Status.ResolvedRevision)
+	}
+	if got := revs[0].Status.AuthorizedNamespaces; !slices.Equal(got, []string{"team-a"}) {
+		t.Errorf("authorizedNamespaces = %v, want [team-a]", got)
+	}
+}
+
+func TestLaterUnauthorizedRevokesTheNamespace(t *testing.T) {
+	e := newEnv(t)
+	secret := tokenSecret("team-a", goodToken)
+	e.apply(secret, newCache("team-a", "llama", gatedRepo, "hf-token"))
+	if _, err := e.reconcile("team-a", "llama"); err != nil {
+		t.Fatal(err)
+	}
+	before := e.cache("team-a", "llama").Status
+
+	secret.Data["token"] = []byte("hf_revoked")
+	if err := e.c.Update(e.ctx, secret); err != nil {
+		t.Fatal(err)
+	}
+	e.now = e.now.Add(RecheckInterval)
+	if res, err := e.reconcile("team-a", "llama"); err != nil || res.RequeueAfter != AccessRetryInterval {
+		t.Fatalf("recheck with a revoked token: result %+v, err %v; want a quiet requeue after %v", res, err, AccessRetryInterval)
+	}
+	after := e.cache("team-a", "llama")
+	if cond := resolved(t, after); cond.Reason != ReasonUnauthorized || !cond.LastTransitionTime.Time.Equal(e.now) {
+		t.Errorf("Resolved = %s/%s since %v, want False/Unauthorized since %v", cond.Status, cond.Reason, cond.LastTransitionTime, e.now)
+	}
+	if after.Status.ResolvedRevision != "" || after.Status.Commit != before.Commit {
+		t.Errorf("status = %+v, want no revision and the pinned commit %s kept", after.Status, before.Commit)
+	}
+	if got := e.revisions()[0].Status.AuthorizedNamespaces; len(got) != 0 {
+		t.Errorf("authorizedNamespaces = %v, want team-a removed", got)
+	}
+}
+
+func TestRateLimitRequeuesAfterRetryAfter(t *testing.T) {
+	e := newEnv(t)
+	e.apply(newCache("team-a", "busy", busyRepo, ""))
+	res, err := e.reconcile("team-a", "busy")
+	if err != nil {
+		t.Fatalf("a 429 with Retry-After should requeue, not back off: %v", err)
+	}
+	if res.RequeueAfter != 7*time.Second {
+		t.Errorf("RequeueAfter = %v, want 7s from Retry-After", res.RequeueAfter)
+	}
+	if cond := resolved(t, e.cache("team-a", "busy")); cond.Status != metav1.ConditionFalse || cond.Reason != ReasonRateLimited {
+		t.Errorf("Resolved = %s/%s, want False/RateLimited", cond.Status, cond.Reason)
+	}
+	if n := len(e.revisions()); n != 0 {
+		t.Errorf("%d revisions, want none", n)
+	}
+}
+
+func TestReconcileTwiceWritesNothingTheSecondTime(t *testing.T) {
+	e := newEnv(t)
+	e.apply(tokenSecret("team-a", goodToken), newCache("team-a", "llama", gatedRepo, "hf-token"), newCache("team-b", "llama", gatedRepo, ""))
+	for range 2 {
+		e.reconcile("team-a", "llama")
+		e.reconcile("team-b", "llama")
+	}
+	e.writes = nil
+	e.now = e.now.Add(time.Minute)
+	if _, err := e.reconcile("team-a", "llama"); err != nil {
+		t.Fatal(err)
+	}
+	e.reconcile("team-b", "llama")
+	if len(e.writes) != 0 {
+		t.Errorf("a repeat reconcile wrote %v", e.writes)
+	}
+}
+
+func TestPinKeepsTheCommitWhenTheBranchMoves(t *testing.T) {
+	e := newEnv(t)
+	e.apply(newCache("team-a", "qwen", qwen, ""))
+	if _, err := e.reconcile("team-a", "qwen"); err != nil {
+		t.Fatal(err)
+	}
+	pinned := e.cache("team-a", "qwen").Status
+
+	moved := strings.Repeat("b", 40)
+	e.hub.move(qwen, "main", moved)
+	if _, err := e.reconcile("team-a", "qwen"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.cache("team-a", "qwen").Status; got.Commit != qwenCommit || got.ResolvedRevision != pinned.ResolvedRevision {
+		t.Errorf("after the branch moved: commit %s revision %s, want %s %s", got.Commit, got.ResolvedRevision, qwenCommit, pinned.ResolvedRevision)
+	}
+
+	// A new cache sees the moved branch, which proves the hub really moved.
+	e.apply(newCache("team-b", "qwen", qwen, ""))
+	if _, err := e.reconcile("team-b", "qwen"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.cache("team-b", "qwen").Status.Commit; got != moved {
+		t.Errorf("new cache resolved to %s, want the moved branch %s", got, moved)
+	}
+	if n := len(e.revisions()); n != 2 {
+		t.Errorf("%d revisions, want 2", n)
+	}
+}
+
+func TestGCDeletesUnreferencedRevisionsAfterTTL(t *testing.T) {
+	e := newEnv(t)
+	e.apply(newCache("team-a", "qwen", qwen, ""))
+	if _, err := e.reconcile("team-a", "qwen"); err != nil {
+		t.Fatal(err)
+	}
+	name := e.cache("team-a", "qwen").Status.ResolvedRevision
+	annotation := func() (string, bool) {
+		var rev v1alpha1.ModelRevision
+		if err := e.c.Get(e.ctx, types.NamespacedName{Name: name}, &rev); err != nil {
+			t.Fatal(err)
+		}
+		v, ok := rev.Annotations[UnreferencedSince]
+		return v, ok
+	}
+
+	if res := e.sweep(name); res.RequeueAfter != 0 {
+		t.Errorf("referenced revision requeues after %v", res.RequeueAfter)
+	}
+	if _, ok := annotation(); ok {
+		t.Fatal("referenced revision was marked")
+	}
+
+	if err := e.c.Delete(e.ctx, e.cache("team-a", "qwen")); err != nil {
+		t.Fatal(err)
+	}
+	if res := e.sweep(name); res.RequeueAfter != time.Hour {
+		t.Errorf("newly unreferenced revision requeues after %v, want the TTL", res.RequeueAfter)
+	}
+	if v, _ := annotation(); v != t0.Format(time.RFC3339) {
+		t.Errorf("%s = %q, want %s", UnreferencedSince, v, t0.Format(time.RFC3339))
+	}
+
+	// Referenced again before the TTL: the mark goes away.
+	e.now = t0.Add(30 * time.Minute)
+	e.apply(newCache("team-b", "qwen", qwen, ""))
+	if _, err := e.reconcile("team-b", "qwen"); err != nil {
+		t.Fatal(err)
+	}
+	e.sweep(name)
+	if _, ok := annotation(); ok {
+		t.Fatal("re-referenced revision is still marked")
+	}
+
+	// Unreferenced again: a fresh mark, kept until the TTL runs out, then deleted.
+	if err := e.c.Delete(e.ctx, e.cache("team-b", "qwen")); err != nil {
+		t.Fatal(err)
+	}
+	e.sweep(name)
+	e.now = e.now.Add(59 * time.Minute)
+	if res := e.sweep(name); res.RequeueAfter != time.Minute {
+		t.Errorf("1 minute before the TTL: requeue after %v, want 1m", res.RequeueAfter)
+	}
+	if n := len(e.revisions()); n != 1 {
+		t.Fatalf("revision deleted before the TTL")
+	}
+	e.now = e.now.Add(time.Minute)
+	e.sweep(name)
+	if n := len(e.revisions()); n != 0 {
+		t.Errorf("%d revisions after the TTL, want 0", n)
+	}
+}
