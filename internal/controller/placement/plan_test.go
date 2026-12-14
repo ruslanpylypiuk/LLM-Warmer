@@ -92,7 +92,8 @@ func nodeCache(name string, free int64, revs ...held) v1alpha1.NodeCache {
 		nc.Status.CapacityBytes, nc.Status.FreeBytes = 1000*gb, free
 	}
 	for _, h := range revs {
-		nc.Spec.Revisions = append(nc.Spec.Revisions, v1alpha1.NodeRevision{Name: h.name})
+		// The API server defaults warm to OnMount.
+		nc.Spec.Revisions = append(nc.Spec.Revisions, v1alpha1.NodeRevision{Name: h.name, Warm: v1alpha1.WarmOnMount})
 		if h.phase == "" {
 			continue
 		}
@@ -544,7 +545,7 @@ func TestNodeCacheSpecCarriesOwnerAndAuthorizedNamespaces(t *testing.T) {
 	}
 	ch := w.plan()
 	want := []NodeCacheSpec{{Node: "a", NodeUID: "uid-a", Revisions: []v1alpha1.NodeRevision{
-		{Name: "r1", AuthorizedNamespaces: []string{"team-a", "team-b"}},
+		{Name: "r1", AuthorizedNamespaces: []string{"team-a", "team-b"}, Warm: v1alpha1.WarmOnMount},
 	}}}
 	if !reflect.DeepEqual(ch.NodeCaches, want) {
 		t.Errorf("NodeCaches = %+v, want %+v", ch.NodeCaches, want)
@@ -555,6 +556,67 @@ func TestNodeCacheSpecCarriesOwnerAndAuthorizedNamespaces(t *testing.T) {
 	w.revs[0].Status.AuthorizedNamespaces = append(w.revs[0].Status.AuthorizedNamespaces, "team-c")
 	if ch := w.plan(); len(ch.NodeCaches) != 1 || len(ch.NodeCaches[0].Revisions[0].AuthorizedNamespaces) != 3 {
 		t.Errorf("NodeCaches after team-c = %+v, want r1 with 3 namespaces", ch.NodeCaches)
+	}
+}
+
+// A node warms a revision on mount when any cache that placed it there asks to, since the bytes and the RAM are
+// shared, and turning warming off for the last such cache rewrites the spec.
+func TestWarmPolicyReachesNodeCache(t *testing.T) {
+	withWarm := func(c v1alpha1.ModelCache, p v1alpha1.WarmPolicy) v1alpha1.ModelCache {
+		c.Spec.Warm = p
+		return c
+	}
+	warmOf := func(ch Changes) map[string]v1alpha1.WarmPolicy {
+		out := map[string]v1alpha1.WarmPolicy{}
+		for _, nc := range ch.NodeCaches {
+			for _, r := range nc.Revisions {
+				out[nc.Node+"/"+r.Name] = r.Warm
+			}
+		}
+		return out
+	}
+	none, onMount := v1alpha1.WarmNone, v1alpha1.WarmOnMount
+	for _, tc := range []struct {
+		name   string
+		caches []v1alpha1.ModelCache
+		want   map[string]v1alpha1.WarmPolicy
+	}{
+		{"None", []v1alpha1.ModelCache{withWarm(cache("team-a", "qwen", "r1", 4, gpu), none)},
+			map[string]v1alpha1.WarmPolicy{"a/r1": none, "b/r1": none}},
+		{"OnMount", []v1alpha1.ModelCache{withWarm(cache("team-a", "qwen", "r1", 4, gpu), onMount)},
+			map[string]v1alpha1.WarmPolicy{"a/r1": onMount, "b/r1": onMount}},
+		{"unset means the CRD default, OnMount", []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+			map[string]v1alpha1.WarmPolicy{"a/r1": onMount, "b/r1": onMount}},
+		{"one cache asking is enough", []v1alpha1.ModelCache{
+			withWarm(cache("team-a", "qwen", "r1", 4, gpu), none),
+			withWarm(cache("team-b", "qwen", "r1", 4, map[string]string{"pool": "b"}), onMount),
+		}, map[string]v1alpha1.WarmPolicy{"a/r1": none, "b/r1": onMount}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := world{
+				nodes:  []corev1.Node{node("a", gpu), node("b", map[string]string{"gpu": "true", "pool": "b"})},
+				caches: tc.caches,
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb, "team-a", "team-b")},
+			}
+			if got := warmOf(w.plan()); !maps.Equal(got, tc.want) {
+				t.Errorf("warm = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	w := world{
+		nodes:  []corev1.Node{node("a", gpu)},
+		caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+		revs:   []v1alpha1.ModelRevision{revision("r1", gb, "team-a")},
+		ncs:    []v1alpha1.NodeCache{nodeCache("a", 100*gb, ready("r1"))},
+	}
+	w.ncs[0].Spec.Revisions[0].AuthorizedNamespaces = []string{"team-a"}
+	if ch := w.plan(); len(ch.NodeCaches) != 0 {
+		t.Fatalf("converged node got a spec write: %+v", ch.NodeCaches)
+	}
+	w.caches[0].Spec.Warm = none
+	if got := warmOf(w.plan()); !maps.Equal(got, map[string]v1alpha1.WarmPolicy{"a/r1": none}) {
+		t.Errorf("after warm: None, warm = %v, want a/r1 None", got)
 	}
 }
 
@@ -569,7 +631,7 @@ func TestConvergedClusterGetsNoWrites(t *testing.T) {
 		revs: []v1alpha1.ModelRevision{revision("r1", gb, "team-a"), revision("r2", gb)},
 		ncs: []v1alpha1.NodeCache{
 			{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: v1alpha1.NodeCacheSpec{Revisions: []v1alpha1.NodeRevision{
-				{Name: "r2"}, {Name: "r1", AuthorizedNamespaces: []string{"team-a"}},
+				{Name: "r2", Warm: v1alpha1.WarmOnMount}, {Name: "r1", AuthorizedNamespaces: []string{"team-a"}, Warm: v1alpha1.WarmOnMount},
 			}}},
 		},
 	}

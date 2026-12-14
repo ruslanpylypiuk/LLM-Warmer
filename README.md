@@ -56,12 +56,13 @@ vLLM 0.35.0, Qwen2.5-7B-Instruct (15.2 GB), one g5.2xlarge (A10G 24 GB, local NV
 | c | Local NVMe copy, read cold | 45 s | 147 s |
 | b | In-region S3 with `runai_streamer` | 14 s | 120 s |
 | h | Local NVMe copy, warmed into RAM by a reader pod at pod creation | **1.9 s** | **104 s** |
+| i | **ModelWarm**: CSI volume from the node store, warmed on mount by the agent's reader pod | **1.8 s** | **104 s** |
 | f | S3 streamer plus a kept `torch.compile` cache | 14 s | 104 s |
 | g | Arm f plus the container image's files already in RAM | 14 s | **76 s** |
 
 What this taught us, and what ModelWarm now targets ([decision 0001](docs/decisions/0001-warm-the-start-path.md)):
 
-- On this instance, in-region S3 (1.2 GB/s) beats a cold read from local NVMe (345 MB/s, measured with `fio`). Local disk wins only when the bytes are **already in RAM** before the engine asks, which a warm-on-mount reader pod achieves even from the slow disk.
+- On this instance, in-region S3 (1.2 GB/s) beats a cold read from local NVMe (345 MB/s, measured with `fio`). Local disk wins only when the bytes are **already in RAM** before the engine asks, which a warm-on-mount reader pod achieves even from the slow disk. ModelWarm's own warm-on-mount (arm i) matches the hand-built arm h: its reader finishes about 10 s before vLLM reads the first shard. With `warm: None` the same volume takes 147 s, as arm c does.
 - After the weights, the biggest wins are the **compile cache** (16 s) and **warm image files** (28 s). Both are on the roadmap directly after the MVP.
 
 &nbsp;
@@ -89,7 +90,7 @@ What this taught us, and what ModelWarm now targets ([decision 0001](docs/decisi
 
 # Try what works today
 
-ModelWarm is pre-alpha. The pieces below are built and tested, and so are the node agent that fills each node's store from the regional mirror, the placement controller that rolls a model out to its nodes in waves, labels the nodes that hold it, and lifts their startup taint, and the CSI driver that mounts a ready model into a pod read-only. Warm-on-mount and the webhook are next.
+ModelWarm is pre-alpha. The pieces below are built and tested, and so are the node agent that fills each node's store from the regional mirror, the placement controller that rolls a model out to its nodes in waves, labels the nodes that hold it, and lifts their startup taint, the CSI driver that mounts a ready model into a pod read-only, and warm-on-mount, which reads it into the node's RAM while the engine starts. The webhook is next.
 
 **Trace any pod's cold start** (works on any cluster, no install):
 
@@ -175,7 +176,8 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 - [x] **Resolver controller.** Pinned revisions, per-namespace authorization, revision GC
 - [x] **Regional mirror.** One origin download per revision into in-region object storage
 - [x] **Node agent, placement, CSI driver.** Prefetch onto matching nodes in waves, ready labels, read-only mounts checked per namespace
-- [ ] **Warm-on-mount, webhook, metrics.** The rest of the MVP. Pass mark: ≤ 104 s and at least 15 s faster than S3 streaming
+- [x] **Warm-on-mount.** A reader pod reads the mounted revision into page cache: vLLM reaches Ready in 104 s with a 1.8 s weight load
+- [ ] **Webhook, metrics.** The rest of the MVP. Pass mark: ≤ 104 s and at least 15 s faster than S3 streaming
 - [ ] **Compile cache and image warming.** The next 16 s and 28 s
 - [ ] **Lifecycle and distribution.** Rollout-aware prefetch, autoscaling with a startup taint, GC, peer-to-peer fetch
 

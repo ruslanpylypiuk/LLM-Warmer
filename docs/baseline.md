@@ -1,6 +1,6 @@
 # Phase 0 baseline: where vLLM cold-start time goes
 
-Measured on 14 Dec 2026, using `hack/baseline/run.sh` and `mwctl coldstart`. Rerun with `hack/baseline/run.sh <arm> 5`, then summarize with `hack/baseline/summarize.py`.
+Measured on 14 Dec 2026 (arms a–h) and 15 Dec 2026 (arms i and i0, ModelWarm itself), using `hack/baseline/run.sh` and `mwctl coldstart`. Rerun with `hack/baseline/run.sh <arm> 5`, then summarize with `hack/baseline/summarize.py`.
 
 ## Setup
 
@@ -22,6 +22,8 @@ Measured on 14 Dec 2026, using `hack/baseline/run.sh` and `mwctl coldstart`. Rer
 | f | Arm b, with the torch.compile cache kept between starts | 3 | **104 s** (103–104) | — | 14.4 s | 89 s |
 | g | Arm f, with the container image's files already in RAM | 3 | **76 s** (75–76) | — | 14.7 s | 61 s |
 | h | Arm c, plus a warmer pod reading the shards into RAM from pod creation | 3 | **104 s** (104–105) | — | 1.9 s | 102 s |
+| i | ModelWarm CSI volume, `warm: OnMount`: the agent's reader pod warms it on mount | 3 | **104 s** (104–104) | — | 1.8 s | 102 s |
+| i0 | Arm i with `warm: None` | 3 | **147 s** (147–148) | — | 45.3 s | 102 s |
 
 \* In arm a the download leaves the files in page cache, so loading them reads from RAM.
 
@@ -36,6 +38,31 @@ Measured on 14 Dec 2026, using `hack/baseline/run.sh` and `mwctl coldstart`. Rer
 | pod-setup + ready-wait | about 3.5 s | Kubernetes: sandbox, mounts, and the readiness probe. |
 
 Runs repeat within about 1–3 s (spread above), so differences of 10 s or more between arms are real.
+
+## ModelWarm warm-on-mount (arms i and i0)
+
+Arms i and i0 run the same vLLM pod as arm c, with three differences: it runs in namespace `mw-bench`, `HF_HUB_OFFLINE=1` is set, and the model comes from a ModelWarm CSI volume (`csi: {driver: modelwarm.io, readOnly: true, volumeAttributes: {revision: hf-c30245698e321974}}`, mounted at `/models`) instead of a hostPath. ModelWarm was installed with its chart from the PR7b tree. A `ModelCache` for `Qwen/Qwen2.5-7B-Instruct` (include `*.json`, `*.safetensors`, `*.txt`; 11 files, 15.24 GB) was placed on the GPU node. The mirror Job copied it from Hugging Face in 317 s (48 MB/s), on the server node. The agent then fetched it from the mirror into `/mnt/nvme/modelwarm` in 131 s. `run.sh` sets the cache's `warm` before the runs and waits until placement has copied it into the node's `NodeCache`. The page cache is dropped before every run, as for arms c and h. Each run also saves the agent's warm log lines as `results/<arm>-<run>.warm.log`.
+
+**Arm i meets the PR7b pass mark** (total ≤ 104 s, weight load ≤ 2 s), and matches arm h in every phase. The timeline of each run explains why:
+
+| Run | Reader started after publish | Reader read 15.24 GB in | Reader finished after publish | vLLM's first shard read after publish | Margin |
+|---|---|---|---|---|---|
+| i-1 | 0.36 s | 45.0 s | 48.4 s | 57.0 s | 8.6 s |
+| i-2 | 0.23 s | 45.0 s | 47.5 s | 58.0 s | 10.5 s |
+| i-3 | 0.22 s | 45.0 s | 47.7 s | 57.8 s | 10.1 s |
+
+- `NodePublishVolume` runs about 1 s after the pod is created, and the agent creates the reader pod 0.2–0.4 s later.
+- The reader reads at 339 MB/s, the disk's cap (`fio` 345 MB/s, the agent's probe 325 MB/s). It cannot go faster on this disk.
+- vLLM reads its first shard about 57 s after the mount, after imports (24.5 s) and config and tokenizer resolution. So the reader finishes about 10 s before it, and every shard comes from RAM: 15.24 GB in 1.8 s.
+- The margin is thin. A model about 3.4 GB larger, or a disk 20% slower, would miss it, and the engine would wait on the reader's last shard instead. Reading in name order, which is the order vLLM loads shards in, means a late warm still leaves the earlier shards in RAM.
+
+**Arm i0 equals arm c** (147 s, weight load 45.3 s): the agent logged `warm skipped reason="warm is None"` on every mount and started no reader. The CSI bind mount itself adds nothing measurable to the read path.
+
+Checked live on the same node (not timed runs):
+
+- Three pods mounting the revision at once started one reader. The other two publishes logged `warm skipped reason="a reader runs"`.
+- `NodeCache.status.revisions[].residentBytes` read 10.16 GB during a warm (the 30 s refresh) and 15.24 GB 3 s after the reader finished. A pod mounting the revision after that logged `warm skipped reason=resident`.
+- Every reader was deleted after it finished, and the agent recorded a `Warmed` Event on the NodeCache: `Read 15.24 GB of revision hf-c30245698e321974 into the page cache in 45.0s, 46s after the mount; 15.24 GB of 15.24 GB resident`.
 
 ## Why the local disk lost to S3
 

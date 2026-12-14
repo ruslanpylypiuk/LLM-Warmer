@@ -1,9 +1,10 @@
-# One vLLM cold start. run.sh fills the ARM, RUN, MODEL_ARG, EXTRA_ARGS and COMPILE_DIR placeholders.
+# One vLLM cold start. run.sh fills the ARM, RUN, NAMESPACE, MODEL_ARG, EXTRA_ARGS, HF_OFFLINE, COMPILE_DIR and
+# MODELS_VOLUME placeholders.
 apiVersion: v1
 kind: Pod
 metadata:
   name: baseline-__ARM__-__RUN__
-  namespace: modelwarm-bench
+  namespace: __NAMESPACE__
   labels: {app: modelwarm-baseline, arm: "__ARM__"}
 spec:
   restartPolicy: Never
@@ -23,6 +24,7 @@ spec:
         - {name: HF_HOME, value: /hf}
         - {name: AWS_REGION, value: us-east-1}
         - {name: VLLM_LOGGING_LEVEL, value: INFO}
+        - {name: HF_HUB_OFFLINE, value: "__HF_OFFLINE__"}
         - {name: TORCHINDUCTOR_CACHE_DIR, value: /root/.cache/vllm/torch_compile_cache/inductor}
         - {name: TRITON_CACHE_DIR, value: /root/.cache/vllm/torch_compile_cache/triton}
       ports: [{containerPort: 8000, name: http}]
@@ -43,8 +45,8 @@ spec:
       hostPath: {path: "/mnt/nvme/scratch/hf-__ARM__-__RUN__", type: DirectoryOrCreate}
     - name: shm
       emptyDir: {medium: Memory, sizeLimit: 4Gi}
-    - name: models
-      hostPath: {path: /mnt/nvme/scratch/models, type: DirectoryOrCreate}
+    # A hostPath of the staged copy, or for arms i and i0 the ModelWarm CSI volume of the revision.
+    - __MODELS_VOLUME__
     # Fresh per run (deleted with hf-*), except arms f and g, which keep one compile cache across runs.
     - name: compile
       hostPath: {path: "/mnt/nvme/scratch/__COMPILE_DIR__", type: DirectoryOrCreate}

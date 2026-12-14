@@ -63,6 +63,15 @@ spec:
                       description: Name is the ModelRevision to hold.
                       pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$
                       type: string
+                    warm:
+                      default: OnMount
+                      description: |-
+                        Warm is OnMount when some ModelCache that placed the revision on this node asks for OnMount. The agent then
+                        reads the files into the page cache when a pod mounts them.
+                      enum:
+                      - None
+                      - OnMount
+                      type: string
                   required:
                   - name
                   type: object

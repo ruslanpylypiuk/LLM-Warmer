@@ -139,7 +139,7 @@ func nodeCacheApply(s NodeCacheSpec) runtime.ApplyConfiguration {
 	u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: s.Node, UID: s.NodeUID}})
 	revs := make([]any, 0, len(s.Revisions))
 	for _, rev := range s.Revisions {
-		m := map[string]any{"name": rev.Name}
+		m := map[string]any{"name": rev.Name, "warm": string(rev.Warm)}
 		if len(rev.AuthorizedNamespaces) > 0 {
 			m["authorizedNamespaces"] = toAny(rev.AuthorizedNamespaces)
 		}

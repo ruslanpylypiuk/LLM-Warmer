@@ -1,0 +1,3 @@
+2026-12-14T22:36:56.125339414Z 2026/12/14 22:36:56 INFO published target=/var/lib/kubelet/pods/8cd4336f-d64a-4ad1-aa4c-22ce15475c89/volumes/kubernetes.io~csi/models/mount revision=hf-c30245698e321974 pod=mw-bench/baseline-i-1 seconds=0.000437556 logger=csi
+2026-12-14T22:36:56.481388732Z 2026/12/14 22:36:56 INFO warm started revision=hf-c30245698e321974 pod=mw-bench/baseline-i-1 logger=warm readerPod=mw-warm-hf-c30245698e321974-bed9cbcf residentBytes=0 bytes=15242788168
+2026-12-14T22:37:44.564067462Z 2026/12/14 22:37:44 INFO warm finished logger=warm revision=hf-c30245698e321974 readerPod=mw-warm-hf-c30245698e321974-bed9cbcf bytes=15242788240 readSeconds=44.998744641 seconds=46 residentBytes=15242788168 totalBytes=15242788168

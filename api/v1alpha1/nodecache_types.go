@@ -36,6 +36,10 @@ type NodeRevision struct {
 	// +optional
 	// +listType=set
 	AuthorizedNamespaces []string `json:"authorizedNamespaces,omitempty"`
+	// Warm is OnMount when some ModelCache that placed the revision on this node asks for OnMount. The agent then
+	// reads the files into the page cache when a pod mounts them.
+	// +kubebuilder:default=OnMount
+	Warm WarmPolicy `json:"warm,omitempty"`
 }
 
 type NodeCacheStatus struct {

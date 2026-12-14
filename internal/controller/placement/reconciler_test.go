@@ -166,6 +166,9 @@ func TestReconcilePlacesLabelsUntaintsAndRemoves(t *testing.T) {
 		if ns := nc.Spec.Revisions[0].AuthorizedNamespaces; !slices.Equal(ns, []string{"team-a"}) {
 			t.Errorf("%s authorizedNamespaces = %v, want [team-a]", name, ns)
 		}
+		if w := nc.Spec.Revisions[0].Warm; w != v1alpha1.WarmOnMount {
+			t.Errorf("%s warm = %q, want OnMount", name, w)
+		}
 		want := []metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: name, UID: types.UID("uid-" + name)}}
 		if !slices.Equal(nc.OwnerReferences, want) {
 			t.Errorf("%s ownerReferences = %+v, want %+v", name, nc.OwnerReferences, want)

@@ -32,7 +32,7 @@ There are two binaries and one CLI. Nothing else runs in the cluster.
 | Binary | Runs as | Owns |
 |---|---|---|
 | `modelwarm-controller` | Deployment, 2 replicas | Revision resolution, authorization, the regional mirror (one Job per revision), placement, node labels and taints, pod webhook, cold-start reporting |
-| `modelwarm-agent` | DaemonSet on nodes matching any placement (privileged, mount propagation `Bidirectional`, from PR7) | Node store, fetching from the mirror, verification, CSI node service, inventory status |
+| `modelwarm-agent` | DaemonSet on nodes matching any placement (privileged, mount propagation `Bidirectional`, from PR7) | Node store, fetching from the mirror, verification, CSI node service, warm-on-mount reader pods, inventory status |
 | `mwctl` | Laptop or CI | Cold-start tracing, status, explain |
 
 ## 2. Two shapes considered
@@ -60,12 +60,13 @@ Each row has exactly one writer. This is the core invariant. Anything that needs
 | Node counts and the `Ready` condition | `ModelCache.status` | Controller: placement, by server-side apply as `modelwarm-placement` | User |
 | File manifest of one commit | `ModelRevision.spec` (cluster, immutable) | Controller, once | Controller, agent |
 | Namespaces proven to have origin access | `ModelRevision.status.authorizedNamespaces` | Controller | Controller → copied into NodeCache.spec |
-| Revisions a node should hold, plus who may mount them | `NodeCache.spec` | Controller: placement, by server-side apply. It creates the NodeCache, owned by its Node | That node's agent |
+| Revisions a node should hold, who may mount them, and whether a mount warms them | `NodeCache.spec` | Controller: placement, by server-side apply. It creates the NodeCache, owned by its Node | That node's agent |
 | What is actually on disk, in use, and free bytes | `NodeCache.status` | That node's agent | Controller |
 | Bytes and completion markers | Node disk `/var/lib/modelwarm` | Agent | Agent (`Scan()` on start), pods (read-only) |
 | Ready labels and the warming taint | `Node` labels and taints | Controller: placement. Labels by server-side apply as `modelwarm-placement`; the taint only removed, by a JSON patch that tests the taint list first | Scheduler, Karpenter |
 | Where a revision's verified copy is | `ModelRevision.status.mirror` | Controller | Agents |
 | Origin token for one mirror Job | Secret in `modelwarm-system`, deleted when the Job ends | Controller | That Job |
+| A warm in progress | Reader pod `mw-warm-<revision>-<node hash>` in `modelwarm-system`, owned by the agent pod, deleted when it finishes | Agent | Agent |
 | Revision a pod uses | Pod annotation `modelwarm.io/revision` | Webhook, at admission | CSI driver, cold-start reporter |
 | Cold-start breakdown | Pod annotation plus Prometheus histograms | Controller | `mwctl`, Grafana |
 
@@ -160,7 +161,8 @@ The agent DaemonSet tolerates `modelwarm.io/warming`, so it runs on a node that 
 
 ## 8. Security
 
-- **Agent RBAC.** It may get, list, and watch `NodeCache` and `ModelRevision`, and update and patch `nodecaches/status`. Its cache holds only its own `NodeCache` (field selector on its name). It has no Secret, Node, or Pod access. It reads the mirror with the node's cloud identity.
+- **Agent RBAC.** It may get, list, and watch `NodeCache` and `ModelRevision`, update and patch `nodecaches/status`, and create and patch Events. In its own namespace only (a Role), it may create, get, list, watch, and delete Pods: the warm-on-mount readers. Its caches hold only its own `NodeCache` (field selector on its name) and the readers on its own node (label and `spec.nodeName` selectors). It has no Secret or Node access. It reads the mirror with the node's cloud identity.
+- **Reader pods.** A reader runs the agent image as UID 65532 with every capability dropped, a read-only root filesystem, no service account token, and a read-only hostPath of one revision directory. It tolerates every taint, because it must run wherever a pod mounted the model. It has no memory limit, so its namespace must not set a default one through a LimitRange: a limit would cap how much of the model stays in the page cache.
 - **Agent privileges.** The agent container is privileged, runs as UID 0, and has a read-only root filesystem. Privileged is the least Kubernetes allows here: the mount needs `CAP_SYS_ADMIN`, the runtime's default seccomp and AppArmor profiles deny mount calls, and the API server accepts `mountPropagation: Bidirectional` (which carries the mount back to the kubelet) only for privileged containers. UID 0 is needed because the kubelet creates the hostPath dirs root-owned. Its hostPaths are the store, its own plugin dir, and the kubelet's `pods/` dir. The node-driver-registrar sidecar is not privileged: UID 0 with every capability dropped, writing only its socket into `plugins_registry/`. The image is distroless static; the mounts use syscalls, not a `mount` binary.
 - **The mount is read-only on the host too.** The agent clones the revision dir as a detached mount, sets it read-only, nosuid and nodev, and only then attaches it at the kubelet's target path (`open_tree`, `mount_setattr`, `move_mount`, Linux 5.12 or later). A bind followed by a remount would leave the copy that propagates to the host writable, because a remount's flags do not propagate. Inside the pod, the runtime mounts the volume again read-only, because the CSI volume says `readOnly: true`. That second mount does not keep nosuid and nodev. The store holds no setuid files or device nodes.
 - **Two access checks.** The webhook checks at admission and the CSI driver checks at mount. The CSI check is the one that matters.

@@ -75,6 +75,7 @@ type nodeState struct {
 	nc   *v1alpha1.NodeCache
 	have map[string]bool // revisions in the NodeCache spec now
 	want map[string]bool // revisions the plan puts there
+	warm map[string]bool // revisions some cache placing them there wants warmed on mount
 	stat map[string]v1alpha1.NodeRevisionStatus
 	// room is the free bytes left once every revision in the spec has finished fetching, known only once the agent
 	// has reported its disk.
@@ -107,7 +108,7 @@ func Plan(nodes []corev1.Node, caches []v1alpha1.ModelCache, revisions []v1alpha
 	ns := make([]*nodeState, 0, len(nodes))
 	byName := map[string]*nodeState{}
 	for i := range nodes {
-		n := &nodeState{obj: &nodes[i], have: map[string]bool{}, want: map[string]bool{}, stat: map[string]v1alpha1.NodeRevisionStatus{}}
+		n := &nodeState{obj: &nodes[i], have: map[string]bool{}, want: map[string]bool{}, warm: map[string]bool{}, stat: map[string]v1alpha1.NodeRevisionStatus{}}
 		ns = append(ns, n)
 		byName[n.obj.Name] = n
 	}
@@ -196,6 +197,10 @@ func Plan(nodes []corev1.Node, caches []v1alpha1.ModelCache, revisions []v1alpha
 			}
 			counts.Desired++
 			if n.want[p.rev] {
+				// The bytes and the node's RAM are shared, so one cache asking is enough.
+				if p.cache.Spec.Warm != v1alpha1.WarmNone {
+					n.warm[p.rev] = true
+				}
 				switch n.phase(p.rev) {
 				case v1alpha1.PhaseReady:
 					counts.Ready++
@@ -270,11 +275,14 @@ func status(c *v1alpha1.ModelCache, counts v1alpha1.NodeCounts, st metav1.Condit
 }
 
 // wantedRevisions is n's planned NodeCache spec, in name order. Each revision carries the namespaces its
-// ModelRevision authorizes, which the CSI driver checks at mount time.
+// ModelRevision authorizes, which the CSI driver checks at mount time, and whether the agent warms it on mount.
 func wantedRevisions(n *nodeState, revs map[string]*v1alpha1.ModelRevision) []v1alpha1.NodeRevision {
 	out := make([]v1alpha1.NodeRevision, 0, len(n.want))
 	for _, name := range slices.Sorted(maps.Keys(n.want)) {
-		r := v1alpha1.NodeRevision{Name: name}
+		r := v1alpha1.NodeRevision{Name: name, Warm: v1alpha1.WarmNone}
+		if n.warm[name] {
+			r.Warm = v1alpha1.WarmOnMount
+		}
 		if rev := revs[name]; rev != nil && len(rev.Status.AuthorizedNamespaces) > 0 {
 			r.AuthorizedNamespaces = slices.Sorted(slices.Values(rev.Status.AuthorizedNamespaces))
 		}
@@ -286,7 +294,7 @@ func wantedRevisions(n *nodeState, revs map[string]*v1alpha1.ModelRevision) []v1
 func normalized(rs []v1alpha1.NodeRevision) []v1alpha1.NodeRevision {
 	out := make([]v1alpha1.NodeRevision, len(rs))
 	for i, r := range rs {
-		out[i] = v1alpha1.NodeRevision{Name: r.Name}
+		out[i] = v1alpha1.NodeRevision{Name: r.Name, Warm: r.Warm}
 		if len(r.AuthorizedNamespaces) > 0 {
 			out[i].AuthorizedNamespaces = slices.Sorted(slices.Values(r.AuthorizedNamespaces))
 		}
@@ -296,7 +304,7 @@ func normalized(rs []v1alpha1.NodeRevision) []v1alpha1.NodeRevision {
 }
 
 func sameRevision(a, b v1alpha1.NodeRevision) bool {
-	return a.Name == b.Name && slices.Equal(a.AuthorizedNamespaces, b.AuthorizedNamespaces)
+	return a.Name == b.Name && a.Warm == b.Warm && slices.Equal(a.AuthorizedNamespaces, b.AuthorizedNamespaces)
 }
 
 // readyLabels labels the revisions Ready on n that it still holds. Past the cap, the ones that became Ready first

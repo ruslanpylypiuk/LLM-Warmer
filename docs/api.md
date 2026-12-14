@@ -20,7 +20,7 @@ Namespaced. A tenant's request to keep one model warm on a set of nodes. The use
 | `strategy` | `Prefetch` | `Prefetch` | Files are fetched before any pod asks for them. |
 | `rollout.maxConcurrentNodes` | int32, at least 1 | 4 | How many of the cache's nodes may hold its revision without being Ready there. The next nodes, in name order, are added as earlier ones become Ready. A `Failed` node keeps its slot. |
 | `integrity.verify` | `Checksum` | `Checksum` | Every fetched file is checked against its manifest digest. |
-| `warm` | `None` or `OnMount` | `OnMount` | `OnMount` reads the files into node RAM when a pod mounts the model. `None` leaves them on disk only. |
+| `warm` | `None` or `OnMount` | `OnMount` | `OnMount` reads the files into node RAM when a pod mounts the model (see [Warm-on-mount](#warm-on-mount)). `None` leaves them on disk only. Caches that share a revision on a node share its RAM, so the node warms it if any of them asks. |
 
 ### status
 
@@ -94,6 +94,7 @@ Placement creates a node's NodeCache when it first places a revision there, with
 | `revisions[]` | list, at most 64, keyed by `name` | The revisions this node should hold. |
 | `revisions[].name` | DNS-1123 label, required | A `ModelRevision` name. |
 | `revisions[].authorizedNamespaces` | set of strings | The namespaces whose pods may mount the revision. The CSI driver checks it at mount time. |
+| `revisions[].warm` | `None` or `OnMount`, default `OnMount` | `OnMount` when any `ModelCache` that placed the revision on this node has `warm: OnMount`. The agent reads it on every mount. |
 
 ### status
 
@@ -108,7 +109,7 @@ The agent writes status at most once every 5 seconds while any fetch runs. Other
 | `revisions[]` | One entry per `spec.revisions[]`, in spec order. A revision that leaves the spec loses its entry, and its files are deleted, unless a pod still mounts it. Then it keeps an entry after the spec's, with `inUse` and the message `not in spec; kept until no pod mounts it`, and its files are deleted after the last pod unmounts it. No new pod can mount it. |
 | `revisions[].phase` | `Pending`: the `ModelRevision` does not exist, or is not mirrored yet (see `message`). `Fetching`: the agent is reading from the mirror. `Ready`: every file is on disk and verified. `Failed`: the last attempt failed. The agent retries after 10 s, doubling up to 5 minutes. A `ModelRevision` whose manifest is invalid fails and is never fetched. |
 | `revisions[].bytes` | How much of the revision is on disk, including fetched chunks of files not yet verified. |
-| `revisions[].residentBytes` | For a `Ready` revision, how much of it is in the node's page cache. |
+| `revisions[].residentBytes` | For a `Ready` revision, how much of it is in the node's page cache, counted page by page with `mincore`. Refreshed every 30 seconds, and as soon as a warm finishes. |
 | `revisions[].verifiedAt` | When the store marked the revision complete, after verifying every file. |
 | `revisions[].fetchSeconds` | How long the last fetch took. After an agent restart, this covers only the resumed part. |
 | `revisions[].inUse` | How many pods mount the revision. The agent reads it from the node's mount table on every pass, so it survives an agent restart. |
@@ -134,6 +135,25 @@ The volume is a read-only view of the revision's directory, the files at their m
 | `FailedPrecondition` | The revision is in the spec but not complete on this node yet. The kubelet retries. |
 
 For example: `MountVolume.SetUp failed for volume "model" : rpc error: code = PermissionDenied desc = namespace mw-test-b may not mount revision hf-a77369b4fff58a82 on node ip-10-92-1-208`.
+
+### Warm-on-mount
+
+When a mount succeeds and the revision's `NodeCache.spec` entry says `warm: OnMount`, the agent reads the revision into the node's page cache, so the engine loads its weights from RAM. Mounting does not wait for this: the pod starts at once, and the warm races the engine's own start (about 55 s of imports and setup for vLLM before it reads weights). The agent starts no warm when less than 5% of the revision is out of the page cache, or when a warm of it already runs on the node.
+
+The agent does not read the files itself. Linux charges page cache to the cgroup that first reads a file, and the agent has a memory limit. It creates a reader pod instead:
+
+- named `mw-warm-<revision>-<8 hex of the node name>`, in the agent's namespace, on the agent's node (`nodeName`), owned by the agent's pod;
+- running the agent image's `warm` subcommand over a read-only hostPath of the revision directory, one file at a time in name order, which is the order engines load shards in;
+- with no memory limit (it requests 100m CPU and 32Mi), tolerating every taint, `restartPolicy: Never`, and an `activeDeadlineSeconds` of one hour.
+
+When the reader has finished, the agent deletes it, refreshes `residentBytes`, and records an Event on the node's `NodeCache` (in the `default` namespace, as for any cluster-scoped object):
+
+| Reason | Type | Example |
+|---|---|---|
+| `Warmed` | Normal | `Read 15.24 GB of revision hf-c30245698e321974 into the page cache in 45.0s, 46s after the mount; 15.24 GB of 15.24 GB resident` |
+| `WarmFailed` | Warning | `Revision hf-c30245698e321974: DeadlineExceeded` |
+
+The agent logs `warm started`, `warm skipped` (with the reason), and `warm finished` or `warm failed` with the same numbers. The chart turns warming on: the agent runs with `--warm-image` (its own image) and `--store-host-dir` (the store's path on the node).
 
 ## Placement
 

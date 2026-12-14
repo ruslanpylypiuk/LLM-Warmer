@@ -1,0 +1,296 @@
+// Package warm reads a revision into the node's page cache when a pod mounts it. Linux charges page cache to the
+// cgroup that first reads a file, so the agent, which has a memory limit, does not read the files itself. It starts a
+// short-lived reader pod with no memory limit on its own node, and deletes the pod once it has finished. The pages
+// stay cached after the pod exits, charged to the parent cgroup.
+package warm
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/csi"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
+)
+
+const (
+	// LabelRevision names the revision a reader pod warms.
+	LabelRevision = "modelwarm.io/revision"
+	// residentPercent is how much of a revision must be in the page cache already for a publish to start no reader.
+	residentPercent = 95
+	// readerDeadline bounds a reader that hangs on the disk. 140 GB at 345 MB/s takes 7 minutes.
+	readerDeadline = time.Hour
+	modelDir       = "/model"
+)
+
+var readerLabels = map[string]string{"app.kubernetes.io/name": "modelwarm-warm", "app.kubernetes.io/part-of": "modelwarm"}
+
+// Config is how reader pods run.
+type Config struct {
+	NodeName string
+	// Namespace holds the reader pods: the agent's own.
+	Namespace string
+	// Image is the agent image. A reader runs its "warm" subcommand.
+	Image string
+	// StoreDir is the store root as the agent sees it, and HostStoreDir the same directory on the node.
+	StoreDir, HostStoreDir string
+	// Owner is the agent's own pod, which owns every reader it starts, so removing the agent removes them. Nil
+	// leaves them unowned.
+	Owner *metav1.OwnerReference
+}
+
+// PodCache limits the agent's pod cache to the readers on its node, in its namespace.
+func (c Config) PodCache() cache.ByObject {
+	return cache.ByObject{
+		Namespaces: map[string]cache.Config{c.Namespace: {}},
+		Label:      labels.SelectorFromSet(readerLabels),
+		Field:      fields.OneTermEqualSelector("spec.nodeName", c.NodeName),
+	}
+}
+
+// Store is the part of the node store a warm reads.
+type Store interface {
+	// Path returns the directory of a complete revision.
+	Path(manifest.RevisionName) (string, error)
+	// Resident reports how many bytes of a complete revision are in the page cache, and its total.
+	Resident(manifest.RevisionName) (resident, total int64, err error)
+}
+
+// Result is what a reader writes to its termination log, for the agent to report.
+type Result struct {
+	Bytes   int64   `json:"bytes"`
+	Seconds float64 `json:"seconds"`
+}
+
+// Warmer starts a reader pod when a pod mounts a revision, and reports and deletes each reader once it has finished.
+type Warmer struct {
+	ctx    context.Context
+	client client.Client
+	store  Store
+	events events.EventRecorder
+	// notify is called after a reader is deleted, so the agent reports the revision's new residentBytes.
+	notify func()
+	cfg    Config
+	log    logr.Logger
+	starts sync.WaitGroup
+}
+
+// New returns a Warmer whose starts run until ctx ends. c reads this node's NodeCache and its reader pods, and
+// writes the pods.
+func New(ctx context.Context, c client.Client, st Store, rec events.EventRecorder, notify func(), cfg Config, log logr.Logger) *Warmer {
+	return &Warmer{ctx: ctx, client: c, store: st, events: rec, notify: notify, cfg: cfg, log: log}
+}
+
+// PodName is the reader of rev on node. It is the same for every publish, so two publishes start one reader. A pod
+// name is also its hostname, so it must fit a DNS label: a long revision name is hashed.
+func PodName(node string, rev manifest.RevisionName) string {
+	n := sha256.Sum256([]byte(node))
+	if name := "mw-warm-" + rev.String() + "-" + hex.EncodeToString(n[:4]); len(name) <= 63 {
+		return name
+	}
+	sum := sha256.Sum256([]byte(node + "/" + rev.String()))
+	return "mw-warm-" + hex.EncodeToString(sum[:8])
+}
+
+// OnPublish starts a reader for rev, unless its NodeCache entry says warm: None, a reader of it runs already, or most
+// of it is in the page cache already. It returns at once.
+func (w *Warmer) OnPublish(_ context.Context, rev manifest.RevisionName, pod csi.PodInfo) {
+	w.starts.Go(func() {
+		log := w.log.WithValues("revision", rev.String(), "pod", pod.Namespace+"/"+pod.Name)
+		if err := w.start(log, rev); err != nil {
+			log.Error(err, "warm not started")
+		}
+	})
+}
+
+func (w *Warmer) start(log logr.Logger, rev manifest.RevisionName) error {
+	var nc v1alpha1.NodeCache
+	if err := w.client.Get(w.ctx, client.ObjectKey{Name: w.cfg.NodeName}, &nc); err != nil {
+		return err
+	}
+	switch i := slices.IndexFunc(nc.Spec.Revisions, func(r v1alpha1.NodeRevision) bool { return r.Name == rev.String() }); {
+	case i < 0:
+		log.Info("warm skipped", "reason", "not in the NodeCache spec")
+		return nil
+	case nc.Spec.Revisions[i].Warm == v1alpha1.WarmNone:
+		log.Info("warm skipped", "reason", "warm is None")
+		return nil
+	}
+	name := PodName(w.cfg.NodeName, rev)
+	switch err := w.client.Get(w.ctx, client.ObjectKey{Namespace: w.cfg.Namespace, Name: name}, &corev1.Pod{}); {
+	case err == nil:
+		log.Info("warm skipped", "reason", "a reader runs", "readerPod", name)
+		return nil
+	case !apierrors.IsNotFound(err):
+		return err
+	}
+	resident, total, err := w.store.Resident(rev)
+	if err != nil {
+		return err
+	}
+	if resident*100 >= total*residentPercent {
+		log.Info("warm skipped", "reason", "resident", "residentBytes", resident, "bytes", total)
+		return nil
+	}
+	dir, err := w.store.Path(rev)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(w.cfg.StoreDir, dir)
+	if err != nil {
+		return err
+	}
+	// A publish that raced this one created it first.
+	if err := w.client.Create(w.ctx, w.readerPod(name, rev, filepath.Join(w.cfg.HostStoreDir, rel))); apierrors.IsAlreadyExists(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	log.Info("warm started", "readerPod", name, "residentBytes", resident, "bytes", total)
+	return nil
+}
+
+// readerPod reads hostDir on this node. It has no memory limit, so its reads are never reclaimed to fit one: they
+// fill the page cache up to what the node holds.
+func (w *Warmer) readerPod(name string, rev manifest.RevisionName, hostDir string) *corev1.Pod {
+	l := map[string]string{LabelRevision: rev.String()}
+	for k, v := range readerLabels {
+		l[k] = v
+	}
+	var owners []metav1.OwnerReference
+	if w.cfg.Owner != nil {
+		owners = []metav1.OwnerReference{*w.cfg.Owner}
+	}
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: w.cfg.Namespace, Labels: l, OwnerReferences: owners},
+		Spec: corev1.PodSpec{
+			NodeName:                      w.cfg.NodeName,
+			RestartPolicy:                 corev1.RestartPolicyNever,
+			ActiveDeadlineSeconds:         ptr.To(int64(readerDeadline.Seconds())),
+			TerminationGracePeriodSeconds: ptr.To[int64](1),
+			// It runs wherever a pod mounted the model, whatever that node's taints.
+			Tolerations:                  []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
+			AutomountServiceAccountToken: ptr.To(false),
+			EnableServiceLinks:           ptr.To(false),
+			SecurityContext: &corev1.PodSecurityContext{
+				RunAsNonRoot:   ptr.To(true),
+				RunAsUser:      ptr.To[int64](65532),
+				RunAsGroup:     ptr.To[int64](65532),
+				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+			},
+			Containers: []corev1.Container{{
+				Name:  "warm",
+				Image: w.cfg.Image,
+				Args:  []string{"warm", "--dir=" + modelDir, "--result-file=" + corev1.TerminationMessagePathDefault},
+				Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+					corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("32Mi"),
+				}},
+				VolumeMounts:             []corev1.VolumeMount{{Name: "model", MountPath: modelDir, ReadOnly: true}},
+				TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+				SecurityContext: &corev1.SecurityContext{
+					AllowPrivilegeEscalation: ptr.To(false),
+					ReadOnlyRootFilesystem:   ptr.To(true),
+					Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+				},
+			}},
+			Volumes: []corev1.Volume{{Name: "model", VolumeSource: corev1.VolumeSource{
+				HostPath: &corev1.HostPathVolumeSource{Path: hostDir, Type: ptr.To(corev1.HostPathDirectory)},
+			}}},
+		},
+	}
+}
+
+func (w *Warmer) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).Named("warm").For(&corev1.Pod{}).Complete(w)
+}
+
+// Reconcile deletes a finished reader, then reports it in a log line and an Event on the NodeCache.
+func (w *Warmer) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var p corev1.Pod
+	if err := w.client.Get(ctx, req.NamespacedName, &p); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	finished := p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
+	if p.Labels[LabelRevision] == "" || !finished || !p.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil
+	}
+	// Deleted before it is reported, so a reader is reported once even when a reconcile repeats.
+	if err := w.client.Delete(ctx, &p, client.Preconditions{UID: &p.UID}); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	w.report(ctx, &p)
+	w.notify()
+	return ctrl.Result{}, nil
+}
+
+func (w *Warmer) report(ctx context.Context, p *corev1.Pod) {
+	rev := p.Labels[LabelRevision]
+	kv := []any{"revision", rev, "readerPod", p.Name}
+	var res Result
+	var seconds float64
+	if term := terminated(p); term != nil {
+		seconds = term.FinishedAt.Sub(p.CreationTimestamp.Time).Seconds()
+		if p.Status.Phase == corev1.PodSucceeded {
+			_ = json.Unmarshal([]byte(term.Message), &res)
+		}
+	}
+	kv = append(kv, "bytes", res.Bytes, "readSeconds", res.Seconds, "seconds", seconds)
+	var resident, total int64
+	if name, err := manifest.ParseRevisionName(rev); err == nil {
+		resident, total, _ = w.store.Resident(name)
+		kv = append(kv, "residentBytes", resident, "totalBytes", total)
+	}
+
+	var nc v1alpha1.NodeCache
+	ncErr := w.client.Get(ctx, client.ObjectKey{Name: w.cfg.NodeName}, &nc)
+	if p.Status.Phase == corev1.PodSucceeded {
+		w.log.Info("warm finished", kv...)
+		if ncErr == nil {
+			w.events.Eventf(&nc, nil, corev1.EventTypeNormal, "Warmed", "Warm",
+				"Read %s of revision %s into the page cache in %.1fs, %.0fs after the mount; %s of %s resident",
+				gb(res.Bytes), rev, res.Seconds, seconds, gb(resident), gb(total))
+		}
+		return
+	}
+	why := cmp.Or(p.Status.Reason, p.Status.Message)
+	if term := terminated(p); term != nil {
+		why = cmp.Or(term.Message, term.Reason, why)
+	}
+	why = cmp.Or(why, "unknown")
+	w.log.Info("warm failed", append(kv, "reason", why)...)
+	if ncErr == nil {
+		w.events.Eventf(&nc, nil, corev1.EventTypeWarning, "WarmFailed", "Warm", "Revision %s: %s", rev, why)
+	}
+}
+
+func terminated(p *corev1.Pod) *corev1.ContainerStateTerminated {
+	for _, s := range p.Status.ContainerStatuses {
+		if s.State.Terminated != nil {
+			return s.State.Terminated
+		}
+	}
+	return nil
+}
+
+func gb(n int64) string { return fmt.Sprintf("%.2f GB", float64(n)/1e9) }
