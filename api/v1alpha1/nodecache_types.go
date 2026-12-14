@@ -36,9 +36,6 @@ type NodeRevision struct {
 	// +optional
 	// +listType=set
 	AuthorizedNamespaces []string `json:"authorizedNamespaces,omitempty"`
-	// CredentialsSecret names the controller-mirrored Secret in the agent's namespace that holds the fetch credentials.
-	// +optional
-	CredentialsSecret string `json:"credentialsSecret,omitempty"`
 }
 
 type NodeCacheStatus struct {

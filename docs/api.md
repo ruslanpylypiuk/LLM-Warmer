@@ -82,19 +82,23 @@ Cluster-scoped, named after its node. The controller writes `spec` with the revi
 | `revisions[]` | list, at most 64, keyed by `name` | The revisions this node should hold. |
 | `revisions[].name` | DNS-1123 label, required | A `ModelRevision` name. |
 | `revisions[].authorizedNamespaces` | set of strings | The namespaces whose pods may mount the revision. The CSI driver checks it at mount time. |
-| `revisions[].credentialsSecret` | string | The controller-mirrored Secret, in the agent's namespace, that holds the fetch credentials. |
 
 ### status
+
+The agent writes status at most once every 5 seconds while any fetch runs. Otherwise it writes on every change, and refreshes free space and `residentBytes` every 30 seconds. The agent does not create its `NodeCache`. Until the object exists, the agent leaves the disk alone.
 
 | Field | Meaning |
 |---|---|
 | `capacityBytes`, `freeBytes` | The size and free space of the store's filesystem. |
-| `io.diskReadBps`, `io.mirrorReadBps`, `io.measuredAt` | Read throughput from local disk and from the mirror, in bytes per second, measured once when the agent starts. |
-| `revisions[].name` | A revision the agent knows about, keyed by name. |
-| `revisions[].phase` | `Pending`, `Fetching`, `Ready`, or `Failed`. |
-| `revisions[].bytes` | How much of the revision is on disk. |
-| `revisions[].residentBytes` | How much of the revision is in the page cache. |
-| `revisions[].verifiedAt`, `.fetchSeconds` | When the files were last verified, and how long the fetch took. |
-| `revisions[].inUse` | How many pods have the revision mounted. |
-| `revisions[].message` | A human-readable reason, mostly for `Failed`. |
+| `io.diskReadBps` | Sustained read throughput of the store's disk, in bytes per second. At startup, the agent reads a 1 GiB probe file in the store root (`.probe`, written once and kept) with `O_DIRECT`, as 4 sequential streams of 1 MiB reads. It re-reads the file for 8 seconds and reports the last pass, because some disks read faster for a short while after being idle. Absent on systems without `O_DIRECT`. |
+| `io.mirrorReadBps` | Read throughput from the mirror, in bytes per second. The agent reads up to 512 MiB of the largest file of any mirrored revision in its spec, as `--workers` concurrent ranged reads. It does this once per start, before its first fetch. |
+| `io.measuredAt` | When the last of the two was measured. |
+| `revisions[]` | One entry per `spec.revisions[]`, in spec order. A revision that leaves the spec loses its entry, and its files are deleted. |
+| `revisions[].phase` | `Pending`: the `ModelRevision` does not exist, or is not mirrored yet (see `message`). `Fetching`: the agent is reading from the mirror. `Ready`: every file is on disk and verified. `Failed`: the last attempt failed. The agent retries after 10 s, doubling up to 5 minutes. A `ModelRevision` whose manifest is invalid fails and is never fetched. |
+| `revisions[].bytes` | How much of the revision is on disk, including fetched chunks of files not yet verified. |
+| `revisions[].residentBytes` | For a `Ready` revision, how much of it is in the node's page cache. |
+| `revisions[].verifiedAt` | When the store marked the revision complete, after verifying every file. |
+| `revisions[].fetchSeconds` | How long the last fetch took. After an agent restart, this covers only the resumed part. |
+| `revisions[].inUse` | How many pods have the revision mounted (from PR7). |
+| `revisions[].message` | A human-readable reason for `Pending` and `Failed`. |
 | `conditions` | Standard conditions, keyed by `type`. |

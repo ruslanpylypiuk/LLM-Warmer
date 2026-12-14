@@ -79,7 +79,9 @@ func LoadClient(ctx context.Context) (*s3api.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s3api.NewFromConfig(cfg), nil
+	// A ranged GET carries no whole-object checksum, and the SDK would log that for every read. Readers verify each
+	// blob's digest themselves.
+	return s3api.NewFromConfig(cfg, func(o *s3api.Options) { o.DisableLogOutputChecksumValidationSkipped = true }), nil
 }
 
 // Bucket reads and writes the blobs under one Location. It is safe for concurrent use.

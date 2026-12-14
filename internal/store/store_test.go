@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
@@ -404,7 +405,10 @@ func TestScanAfterReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Revision{{Name: done, Manifest: m.Digest(), Bytes: m.Size()}, {Name: partial, Bytes: 1500}}
+	if len(before) != 2 || time.Since(before[0].VerifiedAt) > time.Minute || !before[1].VerifiedAt.IsZero() {
+		t.Fatalf("Scan = %+v, want a fresh VerifiedAt on the complete revision only", before)
+	}
+	want := []Revision{{Name: done, Manifest: m.Digest(), Bytes: m.Size(), VerifiedAt: before[0].VerifiedAt}, {Name: partial, Bytes: 1500}}
 	if !slices.Equal(before, want) {
 		t.Errorf("Scan = %+v, want %+v", before, want)
 	}
@@ -462,5 +466,81 @@ func TestResidentAfterWarm(t *testing.T) {
 	}
 	if total != m.Size() || resident != total {
 		t.Errorf("Resident = %d of %d, want %d of %d", resident, total, m.Size(), m.Size())
+	}
+}
+
+func TestDropPartialsKeepsWantedDownloads(t *testing.T) {
+	src := t.TempDir()
+	keepData, dropData := randBytes(20, 4*testChunk), randBytes(21, 4*testChunk)
+	writeSource(t, src, map[string][]byte{"keep": keepData, "drop": dropData})
+	mKeep := manifestOf(t, map[string][]byte{"keep": keepData})
+	mDrop := manifestOf(t, map[string][]byte{"drop": dropData})
+	root := t.TempDir()
+	s := open(t, root)
+	// Each revision gets its first two chunks before the third read fails, leaving two partial downloads.
+	boom := errors.New("connection reset")
+	o := opts()
+	o.Workers = 1
+	for _, tc := range []struct {
+		name string
+		m    manifest.Manifest
+	}{{"r1", mKeep}, {"r2", mDrop}} {
+		failing := &countingSource{src: dir.New(src), fail: func(_ manifest.File, off int64) error {
+			if off >= 2*testChunk {
+				return boom
+			}
+			return nil
+		}}
+		if err := s.Ensure(context.Background(), rev(t, tc.name), tc.m, failing, o); !errors.Is(err, boom) {
+			t.Fatalf("%s: err = %v, want %v", tc.name, err, boom)
+		}
+	}
+	keep := mKeep.Files()[0].Digest
+	if entries, _ := os.ReadDir(filepath.Join(root, "tmp")); len(entries) != 2 {
+		t.Fatalf("tmp holds %v, want two partial downloads", entries)
+	}
+
+	n, err := s.DropPartials(func(d manifest.Digest) bool { return d == keep })
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(filepath.Join(root, "tmp"))
+	if n != 1 || len(entries) != 1 || entries[0].Name() != filepath.Base(s.tmpDir(keep)) {
+		t.Fatalf("DropPartials dropped %d, tmp holds %v; want 1 dropped and only the kept blob left", n, entries)
+	}
+
+	cs := &countingSource{src: dir.New(src)}
+	if err := s.Ensure(context.Background(), rev(t, "r1"), mKeep, cs, opts()); err != nil {
+		t.Fatal(err)
+	}
+	if got := cs.count(); got != 2 {
+		t.Errorf("resuming the kept blob made %d reads, want 2 (chunks 2 and 3)", got)
+	}
+	assertRevision(t, s, rev(t, "r1"), map[string][]byte{"keep": keepData})
+}
+
+func TestUsage(t *testing.T) {
+	s := open(t, t.TempDir())
+	capacity, free, err := s.Usage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if capacity <= 0 || free <= 0 || free > capacity {
+		t.Errorf("Usage = %d capacity, %d free; want 0 < free <= capacity", capacity, free)
+	}
+}
+
+func TestOpenRefusesTmpOnAnotherFilesystem(t *testing.T) {
+	root := t.TempDir()
+	other, err := os.MkdirTemp("/dev/shm", "modelwarm-test-")
+	if err != nil {
+		t.Skipf("no second filesystem to test with: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(other) })
+	if err := os.Symlink(other, filepath.Join(root, "tmp")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(root); !errors.Is(err, ErrCrossDevice) {
+		t.Fatalf("Open with tmp on another filesystem: err = %v, want ErrCrossDevice", err)
 	}
 }

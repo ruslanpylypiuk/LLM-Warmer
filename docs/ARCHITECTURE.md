@@ -21,8 +21,9 @@ flowchart LR
   agent --> disk
   kubelet -->|NodePublishVolume| agent
   pod -.ro bind mount.-> disk
-  agent -->|HTTPS range GET| origin[(Hugging Face Hub<br/>later: S3, OCI, peers)]
-  ctrl -->|resolve revision, auth check| origin
+  agent -->|ranged GET, node identity| mirror[(regional mirror<br/>S3, in the nodes' region)]
+  ctrl -->|resolve revision, auth check| origin[(Hugging Face Hub)]
+  ctrl -->|one mirror Job per revision| mirror
   prom[Prometheus] --> ctrl & agent
 ```
 
@@ -30,8 +31,8 @@ There are two binaries and one CLI. Nothing else runs in the cluster.
 
 | Binary | Runs as | Owns |
 |---|---|---|
-| `modelwarm-controller` | Deployment, 2 replicas | Revision resolution, authorization, placement, node labels and taints, credential mirroring, pod webhook, cold-start reporting |
-| `modelwarm-agent` | DaemonSet on nodes matching any placement (privileged, mount propagation `Bidirectional`) | Node store, fetching, verification, CSI node service, inventory status |
+| `modelwarm-controller` | Deployment, 2 replicas | Revision resolution, authorization, the regional mirror (one Job per revision), placement, node labels and taints, pod webhook, cold-start reporting |
+| `modelwarm-agent` | DaemonSet on nodes matching any placement (privileged, mount propagation `Bidirectional`, from PR7) | Node store, fetching from the mirror, verification, CSI node service, inventory status |
 | `mwctl` | Laptop or CI | Cold-start tracing, status, explain |
 
 ## 2. Two shapes considered
@@ -62,7 +63,8 @@ Each row has exactly one writer. This is the core invariant. Anything that needs
 | What is actually on disk, in use, and free bytes | `NodeCache.status` | That node's agent | Controller |
 | Bytes and completion markers | Node disk `/var/lib/modelwarm` | Agent | Agent (`Scan()` on start), pods (read-only) |
 | Ready labels and the warming taint | `Node` labels and taints | Controller (one SSA field manager) | Scheduler, Karpenter |
-| Origin tokens for fetching | Secret in `modelwarm-system`, one per revision | Controller | Agents |
+| Where a revision's verified copy is | `ModelRevision.status.mirror` | Controller | Agents |
+| Origin token for one mirror Job | Secret in `modelwarm-system`, deleted when the Job ends | Controller | That Job |
 | Revision a pod uses | Pod annotation `modelwarm.io/revision` | Webhook, at admission | CSI driver, cold-start reporter |
 | Cold-start breakdown | Pod annotation plus Prometheus histograms | Controller | `mwctl`, Grafana |
 
@@ -98,19 +100,26 @@ sequenceDiagram
   participant U as User
   participant C as Controller
   participant H as HF Hub
+  participant J as Mirror Job
+  participant M as Regional mirror (S3)
   participant A as Agent (node N)
   U->>C: create ModelCache (team-a)
   C->>H: resolve revision with team-a token
   H-->>C: commit + file list (sha256 / gitsha1)
   C->>C: create ModelRevision (name = hash), add team-a to authorizedNamespaces
-  C->>C: mirror token to modelwarm-system/mw-cred-<rev>
+  C->>J: start mirror Job (token copied for this Job only)
+  J->>H: download each file once
+  J->>M: upload, visible only after its digest matches
+  C->>C: ModelRevision.status.mirror = s3://bucket/prefix, Mirrored=True
   C->>C: placement.Plan → wave of maxConcurrentNodes
   C->>A: patch NodeCache(N).spec += rev
-  A->>H: ranged GETs, chunked, resumable
+  A->>M: ranged GETs with the node's cloud identity, chunked, resumable
   A->>A: verify, rename into blobs/, link revision, write .complete
   A->>C: NodeCache(N).status rev=Ready
   C->>C: label node rev.modelwarm.io/<h>=ready, next wave, ModelCache.status
 ```
+
+Only the mirror Job talks to the origin and only it ever holds a token. Agents read the mirror with the node's own identity (the instance role, or IRSA on EKS), so a token never reaches a node, and a revision placed on 100 nodes is downloaded from the origin once.
 
 ### 5.2 Pod admission and mount
 
@@ -122,17 +131,19 @@ sequenceDiagram
 
 ### 5.3 New node (autoscaling)
 
-Karpenter creates a GPU node with the `modelwarm.io/warming:NoSchedule` startup taint. The agent starts and creates its `NodeCache` if missing. Placement picks it up, the agent fetches, and the controller removes the taint once every placed revision is Ready. Pending pods then schedule onto a warm node.
+Karpenter creates a GPU node with the `modelwarm.io/warming:NoSchedule` startup taint. The agent starts and waits for its `NodeCache`, which placement creates when it picks the node (the agent has no create right). The agent then fetches, and the controller removes the taint once every placed revision is Ready. Pending pods then schedule onto a warm node.
 
 ## 6. Failure modes
 
 | Failure | Effect | Recovery |
 |---|---|---|
 | Agent crash mid-download | Partial chunks in `tmp/` | Restart, `Scan()`, resume completed chunks only |
+| Revision leaves the spec mid-fetch | The fetch is cancelled | Once the fetch returns, the revision and the partial downloads no wanted revision needs are deleted |
 | Agent crash with pods mounted | Mounts survive (kernel bind mounts) | `inUse` rebuilt from mountinfo |
 | Controller leader loss | Reconciles pause. Webhook keeps serving from the other replica | Lease failover (about 15s) |
 | Both controller replicas down | Annotated pods are rejected (`Fail`). Others are unaffected | PDB, alert on webhook errors |
-| HF 429 or 5xx | Wave stalls | Exponential backoff per node, `Degraded` condition, wave size unchanged |
+| Mirror read fails (403, 5xx, missing object) | That revision is `Failed` on the node, with the error as its message | The agent retries with backoff from 10 s up to 5 min. Other revisions keep fetching |
+| HF 429 or 5xx | The mirror Job fails, nodes wait in `Pending` | A new Job after 10 minutes |
 | Disk full | `Ensure` fails before writing | Placement skips nodes without free bytes. LRU GC in Phase 2 |
 | Corrupt blob on disk | Verify fails on `Scan()` or a periodic re-verify | Blob deleted, revision drops to Fetching, then refetched |
 | Token revoked | Next 24h auth check fails | Namespace removed from `authorizedNamespaces`. New mounts are refused and existing ones kept |
@@ -145,8 +156,8 @@ Karpenter creates a GPU node with the `modelwarm.io/warming:NoSchedule` startup 
 
 ## 8. Security
 
-- **Agent RBAC.** It may get, list, and watch `NodeCache` and update `nodecaches/status`. It may get `ModelRevision`, and get Secrets in `modelwarm-system` only. It has no Node, Pod, or cluster-wide Secret access.
-- **Agent privileges.** It runs privileged for bind mounts, which is the standard for a CSI node plugin. Its image is minimal (distroless plus mount utils).
+- **Agent RBAC.** It may get, list, and watch `NodeCache` and `ModelRevision`, and update and patch `nodecaches/status`. Its cache holds only its own `NodeCache` (field selector on its name). It has no Secret, Node, or Pod access. It reads the mirror with the node's cloud identity.
+- **Agent privileges.** Until PR7 it runs as UID 0 with every capability dropped and a read-only root filesystem. Root is needed only because the hostPath store directory is created root-owned by the kubelet. From PR7 it runs privileged for bind mounts, which is the standard for a CSI node plugin. Its image is minimal (distroless plus mount utils).
 - **Two access checks.** The webhook checks at admission and the CSI driver checks at mount. The CSI check is the one that matters.
 - **Read-only for pods.** Model files are mounted read-only. Pods never get write access to the store.
 

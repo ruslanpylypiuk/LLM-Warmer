@@ -4,6 +4,30 @@ metadata:
   name: modelwarm-agent
   labels: {{- include "modelwarm.labels" . | nindent 4 }}
 ---
+# The agent reads its own NodeCache (its cache is limited to it by a field selector) and the ModelRevisions, and
+# writes only that NodeCache's status. It reads the mirror with the node's cloud identity, so it needs no Secrets.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: modelwarm-agent
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [modelwarm.io]
+    resources: [nodecaches, modelrevisions]
+    verbs: [get, list, watch]
+  - apiGroups: [modelwarm.io]
+    resources: [nodecaches/status]
+    verbs: [update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: modelwarm-agent
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: modelwarm-agent}
+subjects:
+  - {kind: ServiceAccount, name: modelwarm-agent, namespace: {{ .Release.Namespace }}}
+---
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -21,17 +45,26 @@ spec:
       serviceAccountName: modelwarm-agent
       nodeSelector: {{- toYaml .Values.agent.nodeSelector | nindent 8 }}
       tolerations: {{- toYaml .Values.agent.tolerations | nindent 8 }}
+      securityContext: {seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: agent
           image: {{ include "modelwarm.image" (dict "root" . "name" "agent") }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          args: [--store-dir=/var/lib/modelwarm]
+          args: [--store-dir=/var/lib/modelwarm, --workers={{ .Values.agent.workers }}]
           env:
             - name: NODE_NAME
               valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
           ports: [{name: health, containerPort: 8081}]
           {{- include "modelwarm.probes" . | nindent 10 }}
           resources: {{- toYaml .Values.agent.resources | nindent 12 }}
+          # UID 0 only because the kubelet creates the hostPath store directory root-owned. Every capability is
+          # dropped: the agent writes only files it created itself.
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: store, mountPath: /var/lib/modelwarm}
       volumes:

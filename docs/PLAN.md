@@ -30,7 +30,7 @@ Phase 0 changed what the MVP must do. See [baseline.md](baseline.md) and [decisi
 | PR2 API types | done (uncommitted) | `ModelCache` (+`spec.warm: None\|OnMount`), `ModelRevision` (+`status.mirror`), `NodeCache` (+`status.io`, `revisions[].residentBytes`) | invalid objects rejected by the API server |
 | PR3a resolver | done (uncommitted) | `internal/controller/modelcache`: `ModelCache` → shared `ModelRevision` named `hf-<16hex>`, per-namespace authorization (own token, 24 h recheck, revoke on 401/404), Pin, unreferenced-revision GC | live: two namespaces share one revision; gated repo without a token is Unauthorized; GC deletes the revision after the caches go |
 | PR3b mirror | done (uncommitted) | `internal/controller/mirror`: one Job per revision (`controller mirror`) copies origin to `s3://<bucket>/<prefix>/blobs/<alg>/<hex>`, verifying each digest before the object becomes visible; `internal/source/s3` (ranged reads, verified multipart puts); `ModelRevision.status.mirror` and the `Mirrored` condition | live: Qwen2.5-0.5B mirrored by an in-cluster Job, `Mirrored=True`, 7 blobs in the bucket; a second Job uploads nothing |
-| PR5 agent | | `NodeCache` reconciler fetching from the mirror; `diskReadBps`/`mirrorReadBps` probe at startup | kill mid-fetch resumes and reaches Ready |
+| PR5 agent | done (uncommitted) | `internal/agent/nodecache`: the node's `NodeCache` spec drives `store.Ensure` from the mirror, one fetch goroutine per revision sharing `--workers` node-wide read slots, retry with backoff (10 s doubling to 5 min), status at most every 5 s while fetching; `store.DropPartials`, `Usage`, and a one-filesystem check in `Open`; disk and mirror probes; `NodeCache.spec.revisions[].credentialsSecret` removed; agent RBAC without Secrets | live, g5.2xlarge, Qwen2.5-7B-Instruct (15.24 GB): Fetching → Ready; agent pod killed at 9.5 GB, the next pod read only 5.16 GB from the mirror and reached Ready; a shard's sha256 on the node matches the manifest; removal from the spec deletes every blob |
 | PR6 placement + labels | | waves, ready labels, startup taint | as below |
 | PR7 CSI | | read-only bind mount, namespace check | as below |
 | PR7b warm-on-mount | | publish starts a reader pod (no memory limit) that runs `store.Warm`; `residentBytes` reported | vLLM weight load ≤ 2 s; total ≤ 104 s (arm h) |
@@ -39,6 +39,14 @@ Phase 0 changed what the MVP must do. See [baseline.md](baseline.md) and [decisi
 | PR10 MVP proof | | e2e + benchmark | ≤ 104 s and ≥ 15 s better than arm b, same node class |
 
 Mirror throughput: the Job streams each file from the origin as one request, so a revision takes as long as its largest file at single-stream speed. Measured on the playground server (t3.large): 50 MB/s for Qwen2.5-0.5B's 988 MB weights, the same as `curl` of that file (49–53 MB/s). Parallel ranged reads per file, as the node store does, are the next step if mirroring large models is too slow.
+
+Agent throughput, measured live on g5.2xlarge with Qwen2.5-7B-Instruct:
+
+- **Mirror to NVMe** downloads at 147–156 MB/s, then verifies for 33 s. The disk's write cap explains this: `fio` with direct I/O writes 166–175 MB/s at queue depth 1 or 32. Fetching is bound by NVMe writes, not by S3. An uninterrupted 15.24 GB fetch takes about 130 s.
+- **`diskReadBps` = 325 MB/s.** That matches `fio` (335–383 MB/s) and the Phase 0 number (345 MB/s). The first version of the probe read 1 GiB once and reported 466–768 MB/s over 3 starts. `fio` showed why: after an idle spell, the device reads the first GiB or so at up to 770 MB/s, then sustains about 340 MB/s. The probe now re-reads its file for 8 s and reports the last pass.
+- **`mirrorReadBps` = 522–679 MB/s** over 3 agent starts: 512 MiB as 8 concurrent ranged reads, about 1 s per measurement, so the number varies. S3 is not the bottleneck either way.
+- **`residentBytes` = 0.99 GB right after the fetch.** That is page cache charged to the agent pod (512 MiB limit) and to the killed pod, as decision 0001 predicts. Warming belongs to PR7b's reader pod.
+- **Mirror Job**: 15.24 GB from Hugging Face in 359 s (42 MB/s), on the GPU node.
 
 Gated repos: the HF model API returns 200 and the full file list without a token. Only file downloads return 401 (`X-Error-Code: GatedRepo`). So `hf.Resolve` also HEADs one file for gated repos, and PR3's per-namespace authorization must rely on that, not on the API call.
 
@@ -126,7 +134,6 @@ spec:
   revisions:
     - name: hf-3f9a1c7d2e44b0a1
       authorizedNamespaces: [team-a, team-b]     # checked by the CSI driver at mount time
-      credentialsSecret: mw-cred-hf-3f9a1c7d     # controller-mirrored copy in modelwarm-system, see Security
 status:
   capacityBytes: 1800000000000
   freeBytes: 1200000000000
@@ -267,7 +274,7 @@ After PR0, PR1, PR2, and PR4 can run in parallel. PR8 changes the user-facing in
 ### PR5: Agent, NodeCache reconciler
 - [ ] Depends on: PR2, PR4
 - [ ] Files: `cmd/agent/`, `internal/agent/nodecache/`, chart DaemonSet
-- [ ] Change: Watch only its own `NodeCache`, diff `spec.revisions` against `store.Scan()`, fetch what is missing (reading the token from the controller-mirrored Secret in `modelwarm-system`. The agent's RBAC allows Secret reads only in that namespace), report phase, bytes, and free space in status. Status writes are rate-limited (at most 1 per 5s while fetching).
+- [ ] Change: Watch only its own `NodeCache`, diff `spec.revisions` against `store.Scan()`, fetch what is missing from the regional mirror (`ModelRevision.status.mirror`) with the node's cloud identity. The agent reads no Secrets. Report phase, bytes, and free space in status. Status writes are rate-limited (at most 1 per 5s while fetching).
 - [ ] Result: hand-writing a `NodeCache.spec` makes the files appear and the status go Ready
 - [ ] Verify: unit with a fake store. Live: kind, delete the agent pod mid-download, and it resumes and reaches Ready. Perf: n/a (covered by PR4)
 
@@ -338,7 +345,7 @@ After PR0, PR1, PR2, and PR4 can run in parallel. PR8 changes the user-facing in
 
 ## Open risks
 
-- **HF rate limits** for 100 GB+ models over many nodes. The Phase 1 mitigation is waves, and Phase 3 is the real fix.
-- **Token handling.** Decided for Phase 1. The agent never reads Secrets outside `modelwarm-system`. The controller mirrors one token per revision there, taken from an authorized namespace. Every agent can still read every mirrored token. Narrowing that to per-node access is open. Options are short-lived signed download URLs minted by the controller, or per-node Secrets checked through bound ServiceAccount token node claims.
+- **HF rate limits** are gone for nodes: only one mirror Job per revision reads the origin. Mirror throughput for 100 GB+ models is the open part (single stream per file today).
+- **Token handling.** Decided by [0001](decisions/0001-warm-the-start-path.md). Agents never hold a token: they read the regional mirror with the node's cloud identity. A token is copied only for the one mirror Job that needs it, and deleted when the Job ends. The open part is per-node scoping of mirror reads: every node's identity can read every mirrored revision, and access is enforced at mount time by the CSI namespace check.
 - **Hardlinks** need blobs and revisions on one filesystem. The agent checks this at startup and refuses to run otherwise.
 - **GPU budget for perf boxes.** PR1 and PR4 need one g6.2xlarge (L4). PR6's live test, PR8, and PR10 need two, because "scale onto the warm node and skip the cold one" needs a cold one. See ARCHITECTURE.md section 9 for the environment and costs.
