@@ -10,6 +10,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -39,6 +42,11 @@ func resolvedRevisionOf(o client.Object) []string {
 	}
 	return nil
 }
+
+// FieldManager owns, through server-side apply, the ModelCache status fields this reconciler writes:
+// observedGeneration, resolvedRevision, commit, totalBytes and the Resolved condition. Placement applies nodes and
+// the Ready condition under its own manager.
+const FieldManager = "modelwarm-modelcache"
 
 // Reconciler resolves each ModelCache with its own token and binds it to a shared ModelRevision. It only does
 // I/O; decide makes every choice.
@@ -128,9 +136,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		logger.Info("deauthorized namespace", "revision", p.deauthorize, "reason", p.err)
 	}
 	if !equality.Semantic.DeepEqual(c.Status, p.status) {
-		patch := client.MergeFrom(c.DeepCopy())
-		c.Status = p.status
-		if err := r.Client.Status().Patch(ctx, &c, patch); err != nil {
+		ac, err := statusApply(&c, p.status)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.Client.Status().Apply(ctx, ac, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -138,6 +148,34 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, p.err
 	}
 	return ctrl.Result{RequeueAfter: p.requeueAfter}, nil
+}
+
+// statusApply carries only the status fields this reconciler owns. A field left out because it is empty is
+// removed, since this manager is its only writer.
+func statusApply(c *v1alpha1.ModelCache, st v1alpha1.ModelCacheStatus) (runtime.ApplyConfiguration, error) {
+	status := map[string]any{"observedGeneration": st.ObservedGeneration}
+	if st.ResolvedRevision != "" {
+		status["resolvedRevision"] = st.ResolvedRevision
+	}
+	if st.Commit != "" {
+		status["commit"] = st.Commit
+	}
+	if st.TotalBytes != 0 {
+		status["totalBytes"] = st.TotalBytes
+	}
+	if cond := meta.FindStatusCondition(st.Conditions, ConditionResolved); cond != nil {
+		u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(cond)
+		if err != nil {
+			return nil, err
+		}
+		status["conditions"] = []any{u}
+	}
+	u := &unstructured.Unstructured{Object: map[string]any{"status": status}}
+	u.SetAPIVersion(v1alpha1.GroupVersion.String())
+	u.SetKind("ModelCache")
+	u.SetNamespace(c.Namespace)
+	u.SetName(c.Name)
+	return client.ApplyConfigurationFromUnstructured(u), nil
 }
 
 func (r *Reconciler) resolve(ctx context.Context, c *v1alpha1.ModelCache) resolution {

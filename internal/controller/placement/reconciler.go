@@ -1,0 +1,182 @@
+package placement
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"slices"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+)
+
+// FieldManager owns, through server-side apply, every NodeCache spec, the ready labels on each Node, and
+// status.nodes plus the Ready condition of each ModelCache. The modelcache reconciler applies the rest of that
+// status under its own manager, so neither writer can overwrite the other's fields.
+const FieldManager = "modelwarm-placement"
+
+// everything is the one request every event maps to: Plan reads the whole cluster, so a burst of events collapses
+// into one run.
+var everything = reconcile.Request{NamespacedName: types.NamespacedName{Name: "placement"}}
+
+// Reconciler applies Plan. It only does I/O; Plan makes every choice.
+type Reconciler struct {
+	Client client.Client
+	Now    func() time.Time
+}
+
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	all := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
+		return []reconcile.Request{everything}
+	})
+	// Kubelet status writes change neither labels nor taints, and Plan reads nothing else of a Node.
+	nodeChanged := predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		o, n := e.ObjectOld.(*corev1.Node), e.ObjectNew.(*corev1.Node)
+		return !maps.Equal(o.Labels, n.Labels) || !equality.Semantic.DeepEqual(o.Spec.Taints, n.Spec.Taints) ||
+			!o.DeletionTimestamp.Equal(n.DeletionTimestamp)
+	}}
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("placement").
+		Watches(&v1alpha1.ModelCache{}, all).
+		Watches(&v1alpha1.ModelRevision{}, all).
+		Watches(&v1alpha1.NodeCache{}, all).
+		Watches(&corev1.Node{}, all, builder.WithPredicates(nodeChanged)).
+		Complete(r)
+}
+
+func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
+	var nodes corev1.NodeList
+	var caches v1alpha1.ModelCacheList
+	var revs v1alpha1.ModelRevisionList
+	var ncs v1alpha1.NodeCacheList
+	for _, l := range []client.ObjectList{&nodes, &caches, &revs, &ncs} {
+		if err := r.Client.List(ctx, l); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	ch := Plan(nodes.Items, caches.Items, revs.Items, ncs.Items, r.Now())
+
+	logger := log.FromContext(ctx)
+	var errs []error
+	// Labels go before the NodeCache specs, so a node stops advertising a revision before its agent deletes it.
+	for _, l := range ch.Labels {
+		ac := corev1ac.Node(l.Node).WithLabels(l.Labels)
+		if err := r.Client.Apply(ctx, ac, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		logger.Info("set ready labels", "node", l.Node, "labels", slices.Sorted(maps.Keys(l.Labels)))
+	}
+	for _, name := range ch.Untaint {
+		i := slices.IndexFunc(nodes.Items, func(n corev1.Node) bool { return n.Name == name })
+		if err := r.untaint(ctx, &nodes.Items[i]); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		logger.Info("removed warming taint", "node", name)
+	}
+	for _, s := range ch.NodeCaches {
+		if err := r.Client.Apply(ctx, nodeCacheApply(s), client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		names := make([]string, len(s.Revisions))
+		for i, rev := range s.Revisions {
+			names[i] = rev.Name
+		}
+		logger.Info("set NodeCache revisions", "node", s.Node, "revisions", names)
+	}
+	for _, s := range ch.Statuses {
+		ac, err := statusApply(s)
+		if err == nil {
+			err = r.Client.Status().Apply(ctx, ac, client.FieldOwner(FieldManager), client.ForceOwnership)
+		}
+		if client.IgnoreNotFound(err) != nil {
+			errs = append(errs, err)
+		}
+	}
+	return ctrl.Result{}, errors.Join(errs...)
+}
+
+// untaint removes the warming taint. Taints are an atomic list, which server-side apply cannot edit one entry of,
+// so this is a JSON patch that first tests the list is still the one Plan saw. If it changed, the patch fails and
+// the next run decides again.
+func (r *Reconciler) untaint(ctx context.Context, n *corev1.Node) error {
+	keep := slices.DeleteFunc(slices.Clone(n.Spec.Taints), isWarming)
+	patch, err := json.Marshal([]map[string]any{
+		{"op": "test", "path": "/spec/taints", "value": n.Spec.Taints},
+		{"op": "replace", "path": "/spec/taints", "value": keep},
+	})
+	if err != nil {
+		return err
+	}
+	return r.Client.Patch(ctx, n, client.RawPatch(types.JSONPatchType, patch))
+}
+
+func nodeCacheApply(s NodeCacheSpec) runtime.ApplyConfiguration {
+	u := &unstructured.Unstructured{}
+	u.SetAPIVersion(v1alpha1.GroupVersion.String())
+	u.SetKind("NodeCache")
+	u.SetName(s.Node)
+	// The NodeCache goes when its Node does.
+	u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: s.Node, UID: s.NodeUID}})
+	revs := make([]any, 0, len(s.Revisions))
+	for _, rev := range s.Revisions {
+		m := map[string]any{"name": rev.Name}
+		if len(rev.AuthorizedNamespaces) > 0 {
+			m["authorizedNamespaces"] = toAny(rev.AuthorizedNamespaces)
+		}
+		revs = append(revs, m)
+	}
+	// An empty list still states that placement owns no revision there, so the ones it placed before go.
+	u.Object["spec"] = map[string]any{"revisions": revs}
+	return client.ApplyConfigurationFromUnstructured(u)
+}
+
+// statusApply carries only the status fields placement owns.
+func statusApply(s CacheStatus) (runtime.ApplyConfiguration, error) {
+	cond, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&s.Ready)
+	if err != nil {
+		return nil, err
+	}
+	u := &unstructured.Unstructured{}
+	u.SetAPIVersion(v1alpha1.GroupVersion.String())
+	u.SetKind("ModelCache")
+	u.SetNamespace(s.Namespace)
+	u.SetName(s.Name)
+	u.Object["status"] = map[string]any{
+		"nodes": map[string]any{
+			"desired":  int64(s.Nodes.Desired),
+			"ready":    int64(s.Nodes.Ready),
+			"fetching": int64(s.Nodes.Fetching),
+			"failed":   int64(s.Nodes.Failed),
+		},
+		"conditions": []any{cond},
+	}
+	return client.ApplyConfigurationFromUnstructured(u), nil
+}
+
+func toAny(ss []string) []any {
+	out := make([]any, len(ss))
+	for i, s := range ss {
+		out[i] = s
+	}
+	return out
+}

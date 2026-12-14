@@ -31,7 +31,7 @@ Phase 0 changed what the MVP must do. See [baseline.md](baseline.md) and [decisi
 | PR3a resolver | done (uncommitted) | `internal/controller/modelcache`: `ModelCache` → shared `ModelRevision` named `hf-<16hex>`, per-namespace authorization (own token, 24 h recheck, revoke on 401/404), Pin, unreferenced-revision GC | live: two namespaces share one revision; gated repo without a token is Unauthorized; GC deletes the revision after the caches go |
 | PR3b mirror | done (uncommitted) | `internal/controller/mirror`: one Job per revision (`controller mirror`) copies origin to `s3://<bucket>/<prefix>/blobs/<alg>/<hex>`, verifying each digest before the object becomes visible; `internal/source/s3` (ranged reads, verified multipart puts); `ModelRevision.status.mirror` and the `Mirrored` condition | live: Qwen2.5-0.5B mirrored by an in-cluster Job, `Mirrored=True`, 7 blobs in the bucket; a second Job uploads nothing |
 | PR5 agent | done (uncommitted) | `internal/agent/nodecache`: the node's `NodeCache` spec drives `store.Ensure` from the mirror, one fetch goroutine per revision sharing `--workers` node-wide read slots, retry with backoff (10 s doubling to 5 min), status at most every 5 s while fetching; `store.DropPartials`, `Usage`, and a one-filesystem check in `Open`; disk and mirror probes; `NodeCache.spec.revisions[].credentialsSecret` removed; agent RBAC without Secrets | live, g5.2xlarge, Qwen2.5-7B-Instruct (15.24 GB): Fetching → Ready; agent pod killed at 9.5 GB, the next pod read only 5.16 GB from the mirror and reached Ready; a shard's sha256 on the node matches the manifest; removal from the spec deletes every blob |
-| PR6 placement + labels | | waves, ready labels, startup taint | as below |
+| PR6 placement + labels | done (uncommitted); kwok perf box and the two-node test open | `internal/controller/placement`: pure `Plan(nodes, caches, revisions, nodeCaches, now) Changes`, one reconciler on one queue key; NodeCaches created and written by server-side apply, owned by their Node; waves of `maxConcurrentNodes`; free-space check; ready labels `rev.modelwarm.io/<revision>=ready` by SSA, capped at 16 (earliest Ready kept); warming taint removed by a JSON patch that tests the taint list; `ModelCache.status.nodes` and `Ready`; `ModelCache.status` split between two SSA field managers; agent DaemonSet tolerates the warming taint | live, k3s server node, Qwen2.5-0.5B: Resolved → Mirrored → NodeCache created by the controller → Fetching → Ready in 15 s, `nodes` 1/1, `Ready=True`, label set; the warming taint added during Fetching stayed until Ready and went in the same reconcile as the label; a taint on a node no cache targets went within 1 s; deleting the cache emptied the spec, removed the label, and the agent deleted the files; managedFields show `Resolved` and `Ready` owned by separate managers |
 | PR7 CSI | | read-only bind mount, namespace check | as below |
 | PR7b warm-on-mount | | publish starts a reader pod (no memory limit) that runs `store.Warm`; `residentBytes` reported | vLLM weight load ≤ 2 s; total ≤ 104 s (arm h) |
 | PR8 webhook | review-gated | annotation contract | as below |
@@ -78,7 +78,7 @@ Each object has one writer per field set. No two actors write the same object se
 
 | Object | Scope | Spec written by | Status written by | Count |
 |---|---|---|---|---|
-| `ModelCache` | Namespaced (the tenant's intent) | User | Controller | One per model a tenant wants warm |
+| `ModelCache` | Namespaced (the tenant's intent) | User | Controller: the resolver and placement, each applying its own fields | One per model a tenant wants warm |
 | `ModelRevision` | Cluster (immutable artifact identity) | Controller, once | Controller | One per (source, resolved commit, file filter) |
 | `NodeCache` | Cluster, named after the node | Controller (desired revisions) | That node's agent only | One per node in scope |
 | Node labels `rev.modelwarm.io/<hash>=ready` | Node | Controller only | n/a | One label per (node, ready revision) |
@@ -199,7 +199,7 @@ cmd/agent/                 DaemonSet: fetcher, store, CSI node plugin
 cmd/mwctl/                 CLI: coldstart tracer, status, explain
 internal/source/hf/        revision resolution, manifests, ranged downloads
 internal/store/            content-addressed node store (pure library)
-internal/controller/       modelcache, placement, nodelabels, coldstart
+internal/controller/       modelcache, mirror, placement (with node labels and the taint), coldstart
 internal/agent/            nodecache reconciler, csi server
 internal/webhook/          pod mutation and validation
 charts/modelwarm/          Helm chart
@@ -280,8 +280,8 @@ After PR0, PR1, PR2, and PR4 can run in parallel. PR8 changes the user-facing in
 
 ### PR6: Placement controller and node labels
 - [ ] Depends on: PR3, PR5
-- [ ] Files: `internal/controller/placement/`, `internal/controller/nodelabels/`
-- [ ] Change: For each `ModelCache`, select nodes by `placement.nodeSelector`, skip nodes without enough free bytes, and add the revision to their `NodeCache.spec` in waves of `maxConcurrentNodes`. Aggregate `NodeCache.status` into `ModelCache.status.nodes`. Project Ready entries onto node labels with server-side apply under one field manager. Remove the `modelwarm.io/warming` startup taint once every cache placed on the node is Ready. Mirror one credential Secret per revision into `modelwarm-system`, and write `authorizedNamespaces` into `NodeCache.spec`. Removing a `ModelCache` removes its revision from specs once no other cache references it.
+- [ ] Files: `internal/controller/placement/` (pure `Plan` plus one reconciler for specs, labels, the taint and status), chart RBAC
+- [ ] Change: For each `ModelCache`, select nodes by `placement.nodeSelector`, skip nodes without enough free bytes, and add the revision to their `NodeCache.spec` in waves of `maxConcurrentNodes`. Aggregate `NodeCache.status` into `ModelCache.status.nodes`. Project Ready entries onto node labels with server-side apply under one field manager. Remove the `modelwarm.io/warming` startup taint once every cache placed on the node is Ready. Write `authorizedNamespaces` into `NodeCache.spec`. Agents need no credential: they read the mirror with the node's identity ([0001](decisions/0001-warm-the-start-path.md)). Removing a `ModelCache` removes its revision from specs once no other cache references it.
 - [ ] Result: one `ModelCache` warms every matching node, wave by wave, and labels them
 - [ ] Verify: unit (placement as a pure function: nodes plus caches in, desired specs out). Live: kind with 3 workers, 2 labelled `gpu`, so exactly 2 get the label. A pod requiring the cache with 0 warm nodes plus a new tainted node does not deadlock. The node warms, the taint lifts, and the pod schedules. Perf: kwok with 1000 nodes, 200 caches, and up to 16 ready labels per node. Measure initial-sync time, apiserver write QPS, and Node watch events per second during a full rollout wave (every cache bumps revision). Fail if steady-state writes are above 5 QPS with no changes, full convergence takes over 60s (agents simulated), or a rollout wave produces more than 2 Node patches per node per revision change.
 
@@ -317,7 +317,7 @@ After PR0, PR1, PR2, and PR4 can run in parallel. PR8 changes the user-facing in
 
 **Phase 2: lifecycle and scheduling coordination**
 - Rollout detection. Watch workloads that carry the annotation (Deployment, StatefulSet, LWS, KServe ISVC). When the template points to a new revision, prefetch it to the nodes running the old one before pods roll. A scheduling gate (`modelwarm.io/model-ready`) holds new pods until the revision is Ready on enough nodes.
-- Autoscaling. A `modelwarm.io/warming:NoSchedule` startup taint (Karpenter `startupTaints`) on new GPU nodes, removed by the controller when required caches are Ready. Nodes then join already warm.
+- Autoscaling. Karpenter `startupTaints` put `modelwarm.io/warming:NoSchedule` on new GPU nodes, and the controller removes it when the caches placed there are Ready (built in PR6, tested with Karpenter here). Nodes then join already warm.
 - Capacity and GC. LRU eviction of unpinned revisions that are not in use, with watermarks and a per-cache `priority`.
 - `strategy: OnDemand`. CSI publish triggers the fetch on a miss and returns retryable until done.
 - `revisionPolicy: Track`, with old revisions kept until no pod pins them. Pinning at pod admission means one ReplicaSet can mix revisions when the cache moves mid-scale. Track mode instead pins on the workload template (the controller writes `modelwarm.io/revision` into the pod template), so a new revision is a normal rollout. In Phase 1, changing `spec.source.revision` on a live `ModelCache` has the same skew. It is documented as unsupported, and the fix is to create a new cache.

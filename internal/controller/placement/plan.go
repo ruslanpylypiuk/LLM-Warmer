@@ -1,0 +1,352 @@
+// Package placement decides which nodes hold which model revision, rolls each cache out in waves, sums node
+// progress into ModelCache status, and projects readiness onto node labels and the startup taint. Plan makes every
+// choice from the cluster's current objects with no I/O, so a scale harness can drive it without an API server.
+package placement
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+)
+
+const (
+	// LabelPrefix starts each ready label, rev.modelwarm.io/<revision>=ready. A revision name is a DNS-1123 label,
+	// so it is a valid label name as it is.
+	LabelPrefix = "rev.modelwarm.io/"
+	LabelValue  = "ready"
+	// LabelCap is the most ready labels one node carries. Every Node patch reaches every Node watcher.
+	LabelCap = 16
+	// WarmingTaint is the startup taint (Karpenter startupTaints or a kubelet flag) that keeps pods off a node
+	// until every cache placed on it is Ready there. Placement only removes it.
+	WarmingTaint = "modelwarm.io/warming"
+	// MaxRevisionsPerNode is NodeCache.spec.revisions' MaxItems.
+	MaxRevisionsPerNode = 64
+
+	ConditionReady = "Ready"
+
+	ReasonReady   = "Ready"
+	ReasonWarming = "Warming"
+	ReasonNoNodes = "NoNodes"
+	ReasonPending = "Pending"
+)
+
+// NodeCacheSpec is a NodeCache to apply: one a node needs and lacks, or one whose revisions change.
+type NodeCacheSpec struct {
+	Node      string
+	NodeUID   types.UID
+	Revisions []v1alpha1.NodeRevision
+}
+
+// NodeLabels is every ready label a node should carry, given only when that differs from what it carries.
+type NodeLabels struct {
+	Node   string
+	Labels map[string]string
+}
+
+// CacheStatus is the part of a ModelCache's status placement owns, given only when it changes.
+type CacheStatus struct {
+	Namespace, Name string
+	Nodes           v1alpha1.NodeCounts
+	Ready           metav1.Condition
+}
+
+// Changes is the writes that bring the cluster to the plan. Empty when it is there already.
+type Changes struct {
+	NodeCaches []NodeCacheSpec
+	Labels     []NodeLabels
+	// Untaint names the nodes whose warming taint goes.
+	Untaint  []string
+	Statuses []CacheStatus
+}
+
+type nodeState struct {
+	obj  *corev1.Node
+	nc   *v1alpha1.NodeCache
+	have map[string]bool // revisions in the NodeCache spec now
+	want map[string]bool // revisions the plan puts there
+	stat map[string]v1alpha1.NodeRevisionStatus
+	// room is the free bytes left once every revision in the spec has finished fetching, known only once the agent
+	// has reported its disk.
+	room      int64
+	roomKnown bool
+	// cold is set when some cache targeting the node is not Ready there yet.
+	cold bool
+}
+
+func (n *nodeState) phase(rev string) v1alpha1.RevisionPhase { return n.stat[rev].Phase }
+
+// Plan returns the writes that place every placeable cache's revision on its nodes.
+//
+// A cache is placeable once it has a resolved revision that is mirrored. It targets each node its selector matches
+// that holds its revision already or has room for it. Unknown free space counts as room: the agent reports Failed
+// if the disk fills. At most rollout.maxConcurrentNodes of a cache's targets hold its revision without being Ready
+// there, and the next targets, in name order, join as earlier ones become Ready. A node's NodeCache lists every
+// revision some cache placed there, and a revision leaves it once no cache does. The NodeCache stays when its list
+// empties, so the agent deletes the files.
+func Plan(nodes []corev1.Node, caches []v1alpha1.ModelCache, revisions []v1alpha1.ModelRevision, nodeCaches []v1alpha1.NodeCache, now time.Time) Changes {
+	revs := map[string]*v1alpha1.ModelRevision{}
+	size := map[string]int64{}
+	for i := range revisions {
+		r := &revisions[i]
+		revs[r.Name] = r
+		for _, f := range r.Spec.Files {
+			size[r.Name] += f.Size
+		}
+	}
+	ns := make([]*nodeState, 0, len(nodes))
+	byName := map[string]*nodeState{}
+	for i := range nodes {
+		n := &nodeState{obj: &nodes[i], have: map[string]bool{}, want: map[string]bool{}, stat: map[string]v1alpha1.NodeRevisionStatus{}}
+		ns = append(ns, n)
+		byName[n.obj.Name] = n
+	}
+	slices.SortFunc(ns, func(a, b *nodeState) int { return cmp.Compare(a.obj.Name, b.obj.Name) })
+	for i := range nodeCaches {
+		nc := &nodeCaches[i]
+		n := byName[nc.Name]
+		if n == nil {
+			continue
+		}
+		n.nc = nc
+		for _, r := range nc.Spec.Revisions {
+			n.have[r.Name] = true
+		}
+		for _, s := range nc.Status.Revisions {
+			n.stat[s.Name] = s
+		}
+		if nc.Status.CapacityBytes > 0 {
+			n.roomKnown, n.room = true, nc.Status.FreeBytes
+			for r := range n.have {
+				if s := n.stat[r]; s.Phase != v1alpha1.PhaseReady {
+					n.room -= max(0, size[r]-s.Bytes)
+				}
+			}
+		}
+	}
+
+	type placed struct {
+		cache   *v1alpha1.ModelCache
+		rev     string
+		matches []*nodeState
+	}
+	order := make([]*v1alpha1.ModelCache, 0, len(caches))
+	for i := range caches {
+		order = append(order, &caches[i])
+	}
+	slices.SortFunc(order, func(a, b *v1alpha1.ModelCache) int {
+		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
+	})
+	var ch Changes
+	var all []placed
+	for _, c := range order {
+		if !c.DeletionTimestamp.IsZero() {
+			continue
+		}
+		rev := revs[c.Status.ResolvedRevision]
+		if why := unplaceable(c, rev); why != "" {
+			if s, changed := status(c, v1alpha1.NodeCounts{}, metav1.ConditionFalse, ReasonPending, why, now); changed {
+				ch.Statuses = append(ch.Statuses, s)
+			}
+			continue
+		}
+		sel := labels.SelectorFromSet(c.Spec.Placement.NodeSelector)
+		p := placed{cache: c, rev: rev.Name}
+		for _, n := range ns {
+			if n.obj.DeletionTimestamp.IsZero() && sel.Matches(labels.Set(n.obj.Labels)) {
+				p.matches = append(p.matches, n)
+				// A node keeps what it holds, whatever its free space says now.
+				if n.have[p.rev] {
+					n.want[p.rev] = true
+				}
+			}
+		}
+		all = append(all, p)
+	}
+
+	for _, p := range all {
+		inflight := 0
+		for _, n := range p.matches {
+			if n.want[p.rev] && n.phase(p.rev) != v1alpha1.PhaseReady {
+				inflight++
+			}
+		}
+		limit := max(1, int(p.cache.Spec.Rollout.MaxConcurrentNodes))
+		var counts v1alpha1.NodeCounts
+		for _, n := range p.matches {
+			if !n.want[p.rev] {
+				if len(n.want) >= MaxRevisionsPerNode || n.roomKnown && n.room < size[p.rev] {
+					continue
+				}
+				if inflight < limit {
+					n.want[p.rev] = true
+					n.room -= size[p.rev]
+					inflight++
+				}
+			}
+			counts.Desired++
+			if n.want[p.rev] {
+				switch n.phase(p.rev) {
+				case v1alpha1.PhaseReady:
+					counts.Ready++
+					continue
+				case v1alpha1.PhaseFetching:
+					counts.Fetching++
+				case v1alpha1.PhaseFailed:
+					counts.Failed++
+				}
+			}
+			n.cold = true
+		}
+		st, reason, msg := metav1.ConditionFalse, ReasonWarming,
+			fmt.Sprintf("%d of %d nodes ready, %d fetching, %d failed", counts.Ready, counts.Desired, counts.Fetching, counts.Failed)
+		switch {
+		case counts.Desired == 0:
+			reason = ReasonNoNodes
+			msg = fmt.Sprintf("no node matches placement.nodeSelector with room for %d bytes", size[p.rev])
+		case counts.Ready == counts.Desired:
+			st, reason = metav1.ConditionTrue, ReasonReady
+		}
+		if s, changed := status(p.cache, counts, st, reason, msg, now); changed {
+			ch.Statuses = append(ch.Statuses, s)
+		}
+	}
+
+	for _, n := range ns {
+		if !n.obj.DeletionTimestamp.IsZero() {
+			continue
+		}
+		want := wantedRevisions(n, revs)
+		if n.nc == nil && len(want) > 0 || n.nc != nil && !slices.EqualFunc(want, normalized(n.nc.Spec.Revisions), sameRevision) {
+			ch.NodeCaches = append(ch.NodeCaches, NodeCacheSpec{Node: n.obj.Name, NodeUID: n.obj.UID, Revisions: want})
+		}
+		if l := readyLabels(n); !maps.Equal(l, ownLabels(n.obj.Labels)) {
+			ch.Labels = append(ch.Labels, NodeLabels{Node: n.obj.Name, Labels: l})
+		}
+		if !n.cold && slices.ContainsFunc(n.obj.Spec.Taints, isWarming) {
+			ch.Untaint = append(ch.Untaint, n.obj.Name)
+		}
+	}
+	return ch
+}
+
+// unplaceable says why a cache cannot be placed yet, or "" when it can. A cache keeps its resolved revision through
+// transient resolve errors and loses it when its namespace loses access, so the binding, not the Resolved
+// condition, decides: a rate limit never pulls a model off its nodes.
+func unplaceable(c *v1alpha1.ModelCache, rev *v1alpha1.ModelRevision) string {
+	switch {
+	case c.Status.ResolvedRevision == "":
+		return "the cache has no resolved revision"
+	case rev == nil:
+		return fmt.Sprintf("ModelRevision %s does not exist", c.Status.ResolvedRevision)
+	case rev.Status.Mirror == nil:
+		return fmt.Sprintf("waiting for ModelRevision %s to be mirrored", rev.Name)
+	}
+	return ""
+}
+
+// status returns c's placement status, and whether it differs from what c has.
+func status(c *v1alpha1.ModelCache, counts v1alpha1.NodeCounts, st metav1.ConditionStatus, reason, msg string, now time.Time) (CacheStatus, bool) {
+	conds := slices.Clone(c.Status.Conditions)
+	meta.SetStatusCondition(&conds, metav1.Condition{
+		Type: ConditionReady, Status: st, Reason: reason, Message: msg,
+		ObservedGeneration: c.Generation, LastTransitionTime: metav1.NewTime(now).Rfc3339Copy(),
+	})
+	ready := *meta.FindStatusCondition(conds, ConditionReady)
+	old := meta.FindStatusCondition(c.Status.Conditions, ConditionReady)
+	same := old != nil && old.Status == ready.Status && old.Reason == ready.Reason && old.Message == ready.Message &&
+		old.ObservedGeneration == ready.ObservedGeneration && old.LastTransitionTime.Equal(&ready.LastTransitionTime)
+	return CacheStatus{Namespace: c.Namespace, Name: c.Name, Nodes: counts, Ready: ready}, !same || c.Status.Nodes != counts
+}
+
+// wantedRevisions is n's planned NodeCache spec, in name order. Each revision carries the namespaces its
+// ModelRevision authorizes, which the CSI driver checks at mount time.
+func wantedRevisions(n *nodeState, revs map[string]*v1alpha1.ModelRevision) []v1alpha1.NodeRevision {
+	out := make([]v1alpha1.NodeRevision, 0, len(n.want))
+	for _, name := range slices.Sorted(maps.Keys(n.want)) {
+		r := v1alpha1.NodeRevision{Name: name}
+		if rev := revs[name]; rev != nil && len(rev.Status.AuthorizedNamespaces) > 0 {
+			r.AuthorizedNamespaces = slices.Sorted(slices.Values(rev.Status.AuthorizedNamespaces))
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func normalized(rs []v1alpha1.NodeRevision) []v1alpha1.NodeRevision {
+	out := make([]v1alpha1.NodeRevision, len(rs))
+	for i, r := range rs {
+		out[i] = v1alpha1.NodeRevision{Name: r.Name}
+		if len(r.AuthorizedNamespaces) > 0 {
+			out[i].AuthorizedNamespaces = slices.Sorted(slices.Values(r.AuthorizedNamespaces))
+		}
+	}
+	slices.SortFunc(out, func(a, b v1alpha1.NodeRevision) int { return cmp.Compare(a.Name, b.Name) })
+	return out
+}
+
+func sameRevision(a, b v1alpha1.NodeRevision) bool {
+	return a.Name == b.Name && slices.Equal(a.AuthorizedNamespaces, b.AuthorizedNamespaces)
+}
+
+// readyLabels labels the revisions Ready on n that it still holds. Past the cap, the ones that became Ready first
+// keep their labels, so a new revision never displaces a label pods may already rely on.
+func readyLabels(n *nodeState) map[string]string {
+	var ready []v1alpha1.NodeRevisionStatus
+	for name := range n.want {
+		if s := n.stat[name]; s.Phase == v1alpha1.PhaseReady {
+			ready = append(ready, s)
+		}
+	}
+	slices.SortFunc(ready, func(a, b v1alpha1.NodeRevisionStatus) int {
+		return cmp.Or(compareTime(a.VerifiedAt, b.VerifiedAt), cmp.Compare(a.Name, b.Name))
+	})
+	out := map[string]string{}
+	for _, s := range ready[:min(len(ready), LabelCap)] {
+		out[LabelPrefix+s.Name] = LabelValue
+	}
+	return out
+}
+
+// compareTime orders times oldest first, with a missing time last.
+func compareTime(a, b *metav1.Time) int {
+	switch {
+	case a == nil || b == nil:
+		return cmp.Compare(btoi(a == nil), btoi(b == nil))
+	case a.Before(b):
+		return -1
+	case b.Before(a):
+		return 1
+	}
+	return 0
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// ownLabels is the subset of a node's labels placement writes.
+func ownLabels(l map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range l {
+		if strings.HasPrefix(k, LabelPrefix) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func isWarming(t corev1.Taint) bool { return t.Key == WarmingTaint }

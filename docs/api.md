@@ -16,9 +16,9 @@ Namespaced. A tenant's request to keep one model warm on a set of nodes. The use
 | `source.huggingFace.include` | []string, at most 64 | all files | Glob patterns of repo paths to fetch. |
 | `source.huggingFace.tokenSecretRef` | `{name, key}` | | A Secret in the same namespace that holds a Hugging Face token. |
 | `revisionPolicy` | `Pin` | `Pin` | `Pin` resolves the revision to a commit once. Changing `source.huggingFace.revision` on a live cache is unsupported in v1alpha1. Create a new cache instead. |
-| `placement.nodeSelector` | map, required | | Node labels that pick the nodes to hold the model. An empty map picks every node. |
+| `placement.nodeSelector` | map, required | | Node labels that pick the nodes to hold the model. An empty map picks every node. A node without room for the revision is skipped (see [Placement](#placement)). |
 | `strategy` | `Prefetch` | `Prefetch` | Files are fetched before any pod asks for them. |
-| `rollout.maxConcurrentNodes` | int32, at least 1 | 4 | How many nodes fetch this model at the same time. |
+| `rollout.maxConcurrentNodes` | int32, at least 1 | 4 | How many of the cache's nodes may hold its revision without being Ready there. The next nodes, in name order, are added as earlier ones become Ready. A `Failed` node keeps its slot. |
 | `integrity.verify` | `Checksum` | `Checksum` | Every fetched file is checked against its manifest digest. |
 | `warm` | `None` or `OnMount` | `OnMount` | `OnMount` reads the files into node RAM when a pod mounts the model. `None` leaves them on disk only. |
 
@@ -30,8 +30,18 @@ Namespaced. A tenant's request to keep one model warm on a set of nodes. The use
 | `resolvedRevision` | The name of the `ModelRevision` the cache uses. |
 | `commit` | The source commit the revision was resolved to. |
 | `totalBytes` | The size of all files in the revision. |
-| `nodes.desired`, `.ready`, `.fetching`, `.failed` | Node counts, summed by the controller from `NodeCache` status. |
+| `nodes.desired` | The nodes the cache targets: its selector matches them, and they hold the revision already or have room for it. |
+| `nodes.ready`, `.fetching`, `.failed` | Of the targeted nodes whose `NodeCache.spec` lists the revision, how many report that phase. |
 | `conditions` | Standard conditions, keyed by `type`. |
+
+Two parts of the controller write this status, each by server-side apply of only its own fields, so neither overwrites the other. The resolver (field manager `modelwarm-modelcache`) owns `observedGeneration`, `resolvedRevision`, `commit`, `totalBytes`, and the `Resolved` condition. Placement (`modelwarm-placement`) owns `nodes` and the `Ready` condition.
+
+Conditions:
+
+| Type | Meaning |
+|---|---|
+| `Resolved` | `True` (`Resolved`) once the source resolved to a commit with this namespace's own token. `False` with `Unauthorized`, `NotFound`, `RateLimited` or `Error` otherwise. A namespace loses `resolvedRevision` only on `Unauthorized` and `NotFound`, so a rate limit never pulls a model off its nodes. |
+| `Ready` | `True` (`Ready`) when `nodes.ready == nodes.desired > 0`. `False` with `Warming` while some targeted node is not Ready, `NoNodes` when no node matches with room, and `Pending` until the cache has a resolved revision that is mirrored. |
 
 `kubectl get mc` shows Revision, Desired, Ready, and Age.
 
@@ -75,6 +85,8 @@ The controller sets `mirror` only when it runs with `--mirror-bucket`. It starts
 
 Cluster-scoped, named after its node. The controller writes `spec` with the revisions the node should hold. Only that node's agent writes `status`. Short name `nc`.
 
+Placement creates a node's NodeCache when it first places a revision there, with an ownerReference to the Node, so the NodeCache goes when the node does. Once nothing is placed on the node it keeps the NodeCache with an empty list, so the agent deletes the files.
+
 ### spec
 
 | Field | Type | Meaning |
@@ -102,3 +114,20 @@ The agent writes status at most once every 5 seconds while any fetch runs. Other
 | `revisions[].inUse` | How many pods have the revision mounted (from PR7). |
 | `revisions[].message` | A human-readable reason for `Pending` and `Failed`. |
 | `conditions` | Standard conditions, keyed by `type`. |
+
+## Placement
+
+The controller decides which nodes hold which revision, from the objects above.
+
+- **Which caches.** A cache is placed once its `resolvedRevision` exists and is mirrored (`ModelRevision.status.mirror`).
+- **Which nodes.** It targets every node its `placement.nodeSelector` matches that holds the revision already or has room for it. Room is `NodeCache.status.freeBytes` minus what the revisions in the spec still have to fetch. A node whose agent has not reported its disk counts as having room; the agent reports `Failed` if the disk fills. A node holds at most 64 revisions, the limit of `NodeCache.spec.revisions`.
+- **Waves.** See `rollout.maxConcurrentNodes`. Caches that share a revision share its slots: a node fetching it counts against each of them.
+- **Removal.** A revision leaves a node's spec once no cache targeting that node uses it: the cache was deleted, lost its revision, or stopped matching the node.
+
+### Node labels
+
+`rev.modelwarm.io/<revision>=ready` marks each revision that is `Ready` on a node and still in its spec, for a preferred `nodeAffinity`. A node carries at most 16. Past that, the revisions that became Ready first keep their labels, so a new revision never takes a label away. The controller writes these labels by server-side apply under one field manager and never touches other labels.
+
+### The warming taint
+
+A node may join with the startup taint `modelwarm.io/warming:NoSchedule` (Karpenter `startupTaints`, or a kubelet flag). The controller removes it once every cache targeting the node is Ready there, or at once when no cache targets it. The controller never adds it. The agent tolerates it.

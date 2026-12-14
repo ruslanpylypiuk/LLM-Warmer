@@ -56,13 +56,14 @@ Each row has exactly one writer. This is the core invariant. Anything that needs
 | State | Lives in | Writer | Readers |
 |---|---|---|---|
 | Desired model (repo, revision, placement, policy) | `ModelCache.spec` (namespaced) | User | Controller |
-| Resolved revision, node counts, conditions | `ModelCache.status` | Controller | User, webhook |
+| Resolved revision, commit, size, the `Resolved` condition | `ModelCache.status` | Controller: the resolver, by server-side apply as `modelwarm-modelcache` | User, webhook, placement |
+| Node counts and the `Ready` condition | `ModelCache.status` | Controller: placement, by server-side apply as `modelwarm-placement` | User |
 | File manifest of one commit | `ModelRevision.spec` (cluster, immutable) | Controller, once | Controller, agent |
 | Namespaces proven to have origin access | `ModelRevision.status.authorizedNamespaces` | Controller | Controller → copied into NodeCache.spec |
-| Revisions a node should hold, plus who may mount them | `NodeCache.spec` | Controller | That node's agent |
+| Revisions a node should hold, plus who may mount them | `NodeCache.spec` | Controller: placement, by server-side apply. It creates the NodeCache, owned by its Node | That node's agent |
 | What is actually on disk, in use, and free bytes | `NodeCache.status` | That node's agent | Controller |
 | Bytes and completion markers | Node disk `/var/lib/modelwarm` | Agent | Agent (`Scan()` on start), pods (read-only) |
-| Ready labels and the warming taint | `Node` labels and taints | Controller (one SSA field manager) | Scheduler, Karpenter |
+| Ready labels and the warming taint | `Node` labels and taints | Controller: placement. Labels by server-side apply as `modelwarm-placement`; the taint only removed, by a JSON patch that tests the taint list first | Scheduler, Karpenter |
 | Where a revision's verified copy is | `ModelRevision.status.mirror` | Controller | Agents |
 | Origin token for one mirror Job | Secret in `modelwarm-system`, deleted when the Job ends | Controller | That Job |
 | Revision a pod uses | Pod annotation `modelwarm.io/revision` | Webhook, at admission | CSI driver, cold-start reporter |
@@ -78,7 +79,7 @@ internal/manifest       type Manifest { Source Ref; Commit string; Files []File;
                         type File { Path string; Size int64; Digest Digest }   Digest = {Alg, Hex}
 internal/store          type Store; Scan() Inventory; Ensure(ctx, Manifest, Source, Cred, Progress) error
                         Publish(rev, target) / Unpublish(target); Remove(rev) error; Usage() (cap, free)
-internal/placement      Plan(Snapshot) map[NodeName]NodeCacheSpec   (pure; no client calls)
+internal/controller/placement  Plan(nodes, caches, revisions, nodeCaches, now) Changes   (pure; no client calls)
 internal/coldstart      Build(Pod, []Event, LogLines) Timeline       (pure)
 internal/controller/*   thin reconcilers: read informers → call pure function → apply diff
 internal/agent/*        nodecache reconciler (calls store.Ensure), csi server (calls store.Publish)
@@ -112,7 +113,7 @@ sequenceDiagram
   J->>M: upload, visible only after its digest matches
   C->>C: ModelRevision.status.mirror = s3://bucket/prefix, Mirrored=True
   C->>C: placement.Plan → wave of maxConcurrentNodes
-  C->>A: patch NodeCache(N).spec += rev
+  C->>A: apply NodeCache(N).spec += rev
   A->>M: ranged GETs with the node's cloud identity, chunked, resumable
   A->>A: verify, rename into blobs/, link revision, write .complete
   A->>C: NodeCache(N).status rev=Ready
@@ -132,6 +133,8 @@ Only the mirror Job talks to the origin and only it ever holds a token. Agents r
 ### 5.3 New node (autoscaling)
 
 Karpenter creates a GPU node with the `modelwarm.io/warming:NoSchedule` startup taint. The agent starts and waits for its `NodeCache`, which placement creates when it picks the node (the agent has no create right). The agent then fetches, and the controller removes the taint once every placed revision is Ready. Pending pods then schedule onto a warm node.
+
+The agent DaemonSet tolerates `modelwarm.io/warming`, so it runs on a node that is still warming. A cache targets a node when its revision is resolved and mirrored, its selector matches the node, and the node holds the revision already or has room for it. The taint goes once every cache targeting the node is Ready there, which includes caches still waiting for their wave to reach the node. A node no cache targets loses the taint at once, and so does a node whose only caches are still resolving or mirroring: the taint holds pods off a node that is about to warm, never off one with nothing to warm.
 
 ## 6. Failure modes
 

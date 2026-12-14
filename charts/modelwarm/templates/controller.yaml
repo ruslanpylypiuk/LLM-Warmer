@@ -23,6 +23,15 @@ rules:
   - apiGroups: [modelwarm.io]
     resources: [modelrevisions/status]
     verbs: [patch]
+  # Placement writes each NodeCache's spec by server-side apply, which also creates it. A NodeCache is owned by its
+  # Node, so the garbage collector deletes it and the controller never does.
+  - apiGroups: [modelwarm.io]
+    resources: [nodecaches]
+    verbs: [get, list, watch, create, patch]
+  # Ready labels by server-side apply, and removing the warming taint.
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch, patch]
   # Each ModelCache's token Secret is read by name, uncached. No list or watch, so the controller never holds every Secret.
   - apiGroups: [""]
     resources: [secrets]

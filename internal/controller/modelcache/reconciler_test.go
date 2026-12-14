@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -126,6 +127,8 @@ type env struct {
 	now    time.Time
 	mu     sync.Mutex
 	writes []string
+	// applied holds each server-side apply body, in order.
+	applied [][]byte
 }
 
 func newEnv(t *testing.T, objs ...client.Object) *env {
@@ -172,6 +175,17 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
 				record("patch/"+sub, obj)
 				return c.SubResource(sub).Patch(ctx, obj, p, opts...)
+			},
+			SubResourceApply: func(ctx context.Context, c client.Client, sub string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+				b, err := json.Marshal(obj)
+				if err != nil {
+					return err
+				}
+				e.mu.Lock()
+				e.writes = append(e.writes, "apply/"+sub+" "+string(b))
+				e.applied = append(e.applied, b)
+				e.mu.Unlock()
+				return c.SubResource(sub).Apply(ctx, obj, opts...)
 			},
 		}).
 		Build()
@@ -365,6 +379,41 @@ func TestReconcileTwiceWritesNothingTheSecondTime(t *testing.T) {
 	e.reconcile("team-b", "llama")
 	if len(e.writes) != 0 {
 		t.Errorf("a repeat reconcile wrote %v", e.writes)
+	}
+}
+
+// Placement applies status.nodes and the Ready condition under its own field manager. The API server keeps them only
+// if this reconciler's apply never names them, whatever status it read.
+func TestStatusApplyNamesOnlyItsOwnFields(t *testing.T) {
+	e := newEnv(t)
+	c := newCache("team-a", "qwen", qwen, "")
+	e.apply(c)
+	c.Status.Nodes = v1alpha1.NodeCounts{Desired: 2, Ready: 1}
+	c.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: "Warming", LastTransitionTime: metav1.NewTime(t0)}}
+	if err := e.c.Status().Update(e.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.reconcile("team-a", "qwen"); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.applied) != 1 {
+		t.Fatalf("%d status applies, want 1", len(e.applied))
+	}
+	var body struct {
+		Status map[string]json.RawMessage `json:"status"`
+	}
+	if err := json.Unmarshal(e.applied[0], &body); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := slices.Sorted(maps.Keys(body.Status)), []string{"commit", "conditions", "observedGeneration", "resolvedRevision", "totalBytes"}; !slices.Equal(got, want) {
+		t.Errorf("status fields applied = %v, want %v", got, want)
+	}
+	var conds []metav1.Condition
+	if err := json.Unmarshal(body.Status["conditions"], &conds); err != nil {
+		t.Fatal(err)
+	}
+	if len(conds) != 1 || conds[0].Type != ConditionResolved || conds[0].Status != metav1.ConditionTrue {
+		t.Errorf("conditions applied = %+v, want only Resolved=True", conds)
 	}
 }
 

@@ -1,0 +1,590 @@
+package placement
+
+import (
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+)
+
+var t0 = time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+
+const gb = int64(1) << 30
+
+var gpu = map[string]string{"gpu": "true"}
+
+type world struct {
+	nodes  []corev1.Node
+	caches []v1alpha1.ModelCache
+	revs   []v1alpha1.ModelRevision
+	ncs    []v1alpha1.NodeCache
+}
+
+func (w world) plan() Changes { return Plan(w.nodes, w.caches, w.revs, w.ncs, t0) }
+
+func node(name string, labels map[string]string, taints ...string) corev1.Node {
+	n := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name), Labels: maps.Clone(labels)}}
+	for _, k := range taints {
+		n.Spec.Taints = append(n.Spec.Taints, corev1.Taint{Key: k, Effect: corev1.TaintEffectNoSchedule})
+	}
+	return n
+}
+
+// labelled adds ready labels for revs to a copy of labels.
+func labelled(labels map[string]string, revs ...string) map[string]string {
+	out := maps.Clone(labels)
+	if out == nil {
+		out = map[string]string{}
+	}
+	for _, r := range revs {
+		out[LabelPrefix+r] = LabelValue
+	}
+	return out
+}
+
+func cache(ns, name, rev string, maxNodes int32, sel map[string]string) v1alpha1.ModelCache {
+	return v1alpha1.ModelCache{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Generation: 1},
+		Spec: v1alpha1.ModelCacheSpec{
+			Placement: v1alpha1.Placement{NodeSelector: sel},
+			Rollout:   v1alpha1.Rollout{MaxConcurrentNodes: maxNodes},
+		},
+		Status: v1alpha1.ModelCacheStatus{ResolvedRevision: rev},
+	}
+}
+
+func revision(name string, size int64, namespaces ...string) v1alpha1.ModelRevision {
+	return v1alpha1.ModelRevision{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       v1alpha1.ModelRevisionSpec{Files: []v1alpha1.RevisionFile{{Path: "model.safetensors", Size: size}}},
+		Status: v1alpha1.ModelRevisionStatus{
+			AuthorizedNamespaces: namespaces,
+			Mirror:               &v1alpha1.Mirror{URI: "s3://mirror/modelwarm"},
+		},
+	}
+}
+
+// held is one revision in a NodeCache: in its spec, and in its status unless phase is empty.
+type held struct {
+	name     string
+	phase    v1alpha1.RevisionPhase
+	bytes    int64
+	verified time.Time
+}
+
+func ready(name string) held { return held{name: name, phase: v1alpha1.PhaseReady, verified: t0} }
+
+func fetching(name string) held { return held{name: name, phase: v1alpha1.PhaseFetching} }
+
+// nodeCache is a node's NodeCache. free < 0 means the agent has not reported its disk yet.
+func nodeCache(name string, free int64, revs ...held) v1alpha1.NodeCache {
+	nc := v1alpha1.NodeCache{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	if free >= 0 {
+		nc.Status.CapacityBytes, nc.Status.FreeBytes = 1000*gb, free
+	}
+	for _, h := range revs {
+		nc.Spec.Revisions = append(nc.Spec.Revisions, v1alpha1.NodeRevision{Name: h.name})
+		if h.phase == "" {
+			continue
+		}
+		s := v1alpha1.NodeRevisionStatus{Name: h.name, Phase: h.phase, Bytes: h.bytes}
+		if h.phase == v1alpha1.PhaseReady {
+			at := metav1.NewTime(h.verified)
+			s.VerifiedAt = &at
+		}
+		nc.Status.Revisions = append(nc.Status.Revisions, s)
+	}
+	return nc
+}
+
+// summary is Changes in a shape a table can spell out.
+type summary struct {
+	Specs    map[string]string // node: its revisions, comma-separated
+	Labels   map[string]string // node: its ready-label revisions, comma-separated
+	Untaint  []string
+	Statuses map[string]string // ns/name: "desired/ready/fetching/failed Ready=<status>/<reason>"
+}
+
+func summarize(ch Changes) summary {
+	s := summary{Specs: map[string]string{}, Labels: map[string]string{}, Untaint: ch.Untaint, Statuses: map[string]string{}}
+	for _, nc := range ch.NodeCaches {
+		var names []string
+		for _, r := range nc.Revisions {
+			names = append(names, r.Name)
+		}
+		s.Specs[nc.Node] = strings.Join(names, ",")
+	}
+	for _, l := range ch.Labels {
+		var revs []string
+		for _, k := range slices.Sorted(maps.Keys(l.Labels)) {
+			revs = append(revs, strings.TrimPrefix(k, LabelPrefix))
+		}
+		s.Labels[l.Node] = strings.Join(revs, ",")
+	}
+	for _, st := range ch.Statuses {
+		n := st.Nodes
+		s.Statuses[st.Namespace+"/"+st.Name] = fmt.Sprintf("%d/%d/%d/%d Ready=%s/%s", n.Desired, n.Ready, n.Fetching, n.Failed, st.Ready.Status, st.Ready.Reason)
+	}
+	return s
+}
+
+func TestPlan(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		w    world
+		want summary
+	}{
+		{
+			name: "selector picks the matching nodes and creates their NodeCaches",
+			w: world{
+				nodes:  []corev1.Node{node("a", gpu), node("b", nil), node("c", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb, "team-a")},
+			},
+			want: summary{
+				Specs:    map[string]string{"a": "r1", "c": "r1"},
+				Statuses: map[string]string{"team-a/qwen": "2/0/0/0 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "an empty selector picks every node",
+			w: world{
+				nodes:  []corev1.Node{node("a", gpu), node("b", nil)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, nil)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+			},
+			want: summary{
+				Specs:    map[string]string{"a": "r1", "b": "r1"},
+				Statuses: map[string]string{"team-a/qwen": "2/0/0/0 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "a node without room is skipped, and unknown free space counts as room",
+			w: world{
+				nodes:  []corev1.Node{node("full", gpu), node("roomy", gpu), node("unreported", gpu), node("new", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", 10*gb)},
+				ncs:    []v1alpha1.NodeCache{nodeCache("full", 9*gb), nodeCache("roomy", 10*gb), nodeCache("unreported", -1)},
+			},
+			want: summary{
+				Specs:    map[string]string{"new": "r1", "roomy": "r1", "unreported": "r1"},
+				Statuses: map[string]string{"team-a/qwen": "3/0/0/0 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "bytes a revision in the spec still has to fetch are not room",
+			w: world{
+				nodes:  []corev1.Node{node("a", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "big", "r1", 4, gpu), cache("team-a", "next", "r2", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", 10*gb), revision("r2", 7*gb)},
+				// 12 GB free, but r1 needs 6 more, so r2 (7 GB) does not fit in the 6 left after it.
+				ncs: []v1alpha1.NodeCache{nodeCache("a", 12*gb, held{name: "r1", phase: v1alpha1.PhaseFetching, bytes: 4 * gb})},
+			},
+			want: summary{
+				Specs: map[string]string{},
+				Statuses: map[string]string{
+					"team-a/big":  "1/0/1/0 Ready=False/Warming",
+					"team-a/next": "0/0/0/0 Ready=False/NoNodes",
+				},
+			},
+		},
+		{
+			name: "a node keeps a revision it holds even once its disk fills",
+			w: world{
+				nodes:  []corev1.Node{node("a", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", 10*gb)},
+				ncs:    []v1alpha1.NodeCache{nodeCache("a", 0, fetching("r1"))},
+			},
+			want: summary{
+				Specs:    map[string]string{},
+				Statuses: map[string]string{"team-a/qwen": "1/0/1/0 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "the first wave fills maxConcurrentNodes, in name order",
+			w: world{
+				nodes:  []corev1.Node{node("e", gpu), node("d", gpu), node("c", gpu), node("b", gpu), node("a", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 2, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+			},
+			want: summary{
+				Specs:    map[string]string{"a": "r1", "b": "r1"},
+				Statuses: map[string]string{"team-a/qwen": "5/0/0/0 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "a full wave adds nothing",
+			w: world{
+				nodes:  []corev1.Node{node("a", gpu), node("b", gpu), node("c", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 2, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+				ncs:    []v1alpha1.NodeCache{nodeCache("a", -1, fetching("r1")), nodeCache("b", -1, held{name: "r1"})},
+			},
+			want: summary{
+				Specs:    map[string]string{},
+				Statuses: map[string]string{"team-a/qwen": "3/0/1/0 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "a node turning Ready admits the next one",
+			w: world{
+				nodes:  []corev1.Node{node("a", gpu), node("b", gpu), node("c", gpu), node("d", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 2, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+				ncs:    []v1alpha1.NodeCache{nodeCache("a", -1, ready("r1")), nodeCache("b", -1, fetching("r1"))},
+			},
+			want: summary{
+				Specs:    map[string]string{"c": "r1"},
+				Labels:   map[string]string{"a": "r1"},
+				Statuses: map[string]string{"team-a/qwen": "4/1/1/0 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "a failed node holds its slot in the wave",
+			w: world{
+				nodes:  []corev1.Node{node("a", gpu), node("b", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 1, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+				ncs:    []v1alpha1.NodeCache{nodeCache("a", -1, held{name: "r1", phase: v1alpha1.PhaseFailed})},
+			},
+			want: summary{
+				Specs:    map[string]string{},
+				Statuses: map[string]string{"team-a/qwen": "2/0/0/1 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "every target Ready makes the cache Ready and labels the nodes",
+			w: world{
+				nodes:  []corev1.Node{node("a", gpu), node("b", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 1, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+				ncs:    []v1alpha1.NodeCache{nodeCache("a", -1, ready("r1")), nodeCache("b", -1, ready("r1"))},
+			},
+			want: summary{
+				Specs:    map[string]string{},
+				Labels:   map[string]string{"a": "r1", "b": "r1"},
+				Statuses: map[string]string{"team-a/qwen": "2/2/0/0 Ready=True/Ready"},
+			},
+		},
+		{
+			name: "a deleted cache's revision leaves the spec and its label goes",
+			w: world{
+				nodes: []corev1.Node{node("a", labelled(gpu, "r1"))},
+				revs:  []v1alpha1.ModelRevision{revision("r1", gb)},
+				ncs:   []v1alpha1.NodeCache{nodeCache("a", -1, ready("r1"))},
+			},
+			want: summary{
+				Specs:  map[string]string{"a": ""},
+				Labels: map[string]string{"a": ""},
+			},
+		},
+		{
+			name: "a cache being deleted places nothing",
+			w: world{
+				nodes: []corev1.Node{node("a", gpu)},
+				caches: []v1alpha1.ModelCache{func() v1alpha1.ModelCache {
+					c := cache("team-a", "qwen", "r1", 4, gpu)
+					c.DeletionTimestamp = &metav1.Time{Time: t0}
+					return c
+				}()},
+				revs: []v1alpha1.ModelRevision{revision("r1", gb)},
+				ncs:  []v1alpha1.NodeCache{nodeCache("a", -1, fetching("r1"))},
+			},
+			want: summary{Specs: map[string]string{"a": ""}},
+		},
+		{
+			name: "two caches sharing a revision put it on a node once",
+			w: world{
+				nodes: []corev1.Node{node("a", gpu)},
+				caches: []v1alpha1.ModelCache{
+					cache("team-a", "qwen", "r1", 4, gpu),
+					cache("team-b", "qwen", "r1", 4, nil),
+				},
+				revs: []v1alpha1.ModelRevision{revision("r1", gb, "team-b", "team-a")},
+			},
+			want: summary{
+				Specs: map[string]string{"a": "r1"},
+				Statuses: map[string]string{
+					"team-a/qwen": "1/0/0/0 Ready=False/Warming",
+					"team-b/qwen": "1/0/0/0 Ready=False/Warming",
+				},
+			},
+		},
+		{
+			name: "a shared revision stays while one of its caches remains",
+			w: world{
+				nodes:  []corev1.Node{node("a", labelled(gpu, "r1"))},
+				caches: []v1alpha1.ModelCache{cache("team-b", "qwen", "r1", 4, nil)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+				ncs:    []v1alpha1.NodeCache{nodeCache("a", -1, ready("r1"))},
+			},
+			want: summary{
+				Specs:    map[string]string{},
+				Statuses: map[string]string{"team-b/qwen": "1/1/0/0 Ready=True/Ready"},
+			},
+		},
+		{
+			name: "a shared revision's slots in a wave count for both caches",
+			w: world{
+				nodes: []corev1.Node{node("a", gpu), node("b", gpu), node("c", gpu)},
+				caches: []v1alpha1.ModelCache{
+					cache("team-a", "qwen", "r1", 1, gpu),
+					cache("team-b", "qwen", "r1", 1, gpu),
+				},
+				revs: []v1alpha1.ModelRevision{revision("r1", gb)},
+			},
+			want: summary{
+				Specs: map[string]string{"a": "r1"},
+				Statuses: map[string]string{
+					"team-a/qwen": "3/0/0/0 Ready=False/Warming",
+					"team-b/qwen": "3/0/0/0 Ready=False/Warming",
+				},
+			},
+		},
+		{
+			name: "a node that stops matching loses the revision and its label",
+			w: world{
+				nodes:  []corev1.Node{node("a", labelled(nil, "r1")), node("b", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+				ncs:    []v1alpha1.NodeCache{nodeCache("a", -1, ready("r1")), nodeCache("b", -1, ready("r1"))},
+			},
+			want: summary{
+				Specs:    map[string]string{"a": ""},
+				Labels:   map[string]string{"a": "", "b": "r1"},
+				Statuses: map[string]string{"team-a/qwen": "1/1/0/0 Ready=True/Ready"},
+			},
+		},
+		{
+			name: "the warming taint stays while any targeting cache is not Ready",
+			w: world{
+				nodes: []corev1.Node{node("a", gpu, WarmingTaint)},
+				caches: []v1alpha1.ModelCache{
+					cache("team-a", "one", "r1", 4, gpu),
+					cache("team-a", "two", "r2", 4, gpu),
+				},
+				revs: []v1alpha1.ModelRevision{revision("r1", gb), revision("r2", gb)},
+				ncs:  []v1alpha1.NodeCache{nodeCache("a", -1, ready("r1"), fetching("r2"))},
+			},
+			want: summary{
+				Specs:  map[string]string{},
+				Labels: map[string]string{"a": "r1"},
+				Statuses: map[string]string{
+					"team-a/one": "1/1/0/0 Ready=True/Ready",
+					"team-a/two": "1/0/1/0 Ready=False/Warming",
+				},
+			},
+		},
+		{
+			name: "the warming taint goes once every targeting cache is Ready",
+			w: world{
+				nodes: []corev1.Node{node("a", gpu, "other", WarmingTaint)},
+				caches: []v1alpha1.ModelCache{
+					cache("team-a", "one", "r1", 4, gpu),
+					cache("team-a", "two", "r2", 4, gpu),
+				},
+				revs: []v1alpha1.ModelRevision{revision("r1", gb), revision("r2", gb)},
+				ncs:  []v1alpha1.NodeCache{nodeCache("a", -1, ready("r1"), ready("r2"))},
+			},
+			want: summary{
+				Specs:   map[string]string{},
+				Labels:  map[string]string{"a": "r1,r2"},
+				Untaint: []string{"a"},
+				Statuses: map[string]string{
+					"team-a/one": "1/1/0/0 Ready=True/Ready",
+					"team-a/two": "1/1/0/0 Ready=True/Ready",
+				},
+			},
+		},
+		{
+			name: "the warming taint goes from a node no cache targets",
+			w: world{
+				nodes:  []corev1.Node{node("cpu", nil, WarmingTaint), node("gpu", gpu, WarmingTaint)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+			},
+			want: summary{
+				Specs:    map[string]string{"gpu": "r1"},
+				Untaint:  []string{"cpu"},
+				Statuses: map[string]string{"team-a/qwen": "1/0/0/0 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "the warming taint stays on a node waiting for its wave",
+			w: world{
+				nodes:  []corev1.Node{node("a", gpu), node("b", gpu, WarmingTaint)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 1, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+				ncs:    []v1alpha1.NodeCache{nodeCache("a", -1, fetching("r1"))},
+			},
+			want: summary{
+				Specs:    map[string]string{},
+				Statuses: map[string]string{"team-a/qwen": "2/0/1/0 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "a cache that is not resolved or not mirrored places nothing and holds no taint",
+			w: world{
+				nodes: []corev1.Node{node("a", gpu, WarmingTaint)},
+				caches: []v1alpha1.ModelCache{
+					cache("team-a", "unresolved", "", 4, gpu),
+					cache("team-a", "unmirrored", "r1", 4, gpu),
+					cache("team-a", "gone", "r9", 4, gpu),
+				},
+				revs: []v1alpha1.ModelRevision{func() v1alpha1.ModelRevision {
+					r := revision("r1", gb)
+					r.Status.Mirror = nil
+					return r
+				}()},
+			},
+			want: summary{
+				Specs:   map[string]string{},
+				Untaint: []string{"a"},
+				Statuses: map[string]string{
+					"team-a/unresolved": "0/0/0/0 Ready=False/Pending",
+					"team-a/unmirrored": "0/0/0/0 Ready=False/Pending",
+					"team-a/gone":       "0/0/0/0 Ready=False/Pending",
+				},
+			},
+		},
+		{
+			name: "no matching node leaves the cache not Ready",
+			w: world{
+				nodes:  []corev1.Node{node("a", nil)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+			},
+			want: summary{
+				Specs:    map[string]string{},
+				Statuses: map[string]string{"team-a/qwen": "0/0/0/0 Ready=False/NoNodes"},
+			},
+		},
+		{
+			name: "a node being deleted gets no writes",
+			w: world{
+				nodes: []corev1.Node{func() corev1.Node {
+					n := node("a", labelled(gpu, "r1"), WarmingTaint)
+					n.DeletionTimestamp = &metav1.Time{Time: t0}
+					return n
+				}()},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+				ncs:    []v1alpha1.NodeCache{nodeCache("a", -1, ready("r1"))},
+			},
+			want: summary{
+				Specs:    map[string]string{},
+				Statuses: map[string]string{"team-a/qwen": "0/0/0/0 Ready=False/NoNodes"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := summarize(tc.w.plan())
+			if tc.want.Specs == nil {
+				tc.want.Specs = map[string]string{}
+			}
+			if tc.want.Labels == nil {
+				tc.want.Labels = map[string]string{}
+			}
+			if tc.want.Statuses == nil {
+				tc.want.Statuses = map[string]string{}
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got  %+v\nwant %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLabelCapKeepsTheOldestReady(t *testing.T) {
+	var w world
+	n := node("a", gpu)
+	var holds []held
+	for i := range LabelCap + 4 {
+		name := fmt.Sprintf("r%02d", i)
+		w.caches = append(w.caches, cache("team-a", name, name, 4, gpu))
+		w.revs = append(w.revs, revision(name, gb))
+		// r00 became Ready last, so it is the one past the cap along with the 3 newest after r16.
+		at := t0.Add(time.Duration(i) * time.Minute)
+		if i == 0 {
+			at = t0.Add(time.Hour)
+		}
+		holds = append(holds, held{name: name, phase: v1alpha1.PhaseReady, verified: at})
+	}
+	w.nodes = []corev1.Node{n}
+	w.ncs = []v1alpha1.NodeCache{nodeCache("a", -1, holds...)}
+
+	ch := w.plan()
+	if len(ch.Labels) != 1 {
+		t.Fatalf("%d label changes, want 1", len(ch.Labels))
+	}
+	var want []string
+	for i := 1; i <= LabelCap; i++ {
+		want = append(want, fmt.Sprintf("%sr%02d", LabelPrefix, i))
+	}
+	if got := slices.Sorted(maps.Keys(ch.Labels[0].Labels)); !slices.Equal(got, want) {
+		t.Errorf("labels = %v\nwant     %v", got, want)
+	}
+}
+
+func TestNodeCacheSpecCarriesOwnerAndAuthorizedNamespaces(t *testing.T) {
+	w := world{
+		nodes:  []corev1.Node{node("a", gpu)},
+		caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+		revs:   []v1alpha1.ModelRevision{revision("r1", gb, "team-b", "team-a")},
+	}
+	ch := w.plan()
+	want := []NodeCacheSpec{{Node: "a", NodeUID: "uid-a", Revisions: []v1alpha1.NodeRevision{
+		{Name: "r1", AuthorizedNamespaces: []string{"team-a", "team-b"}},
+	}}}
+	if !reflect.DeepEqual(ch.NodeCaches, want) {
+		t.Errorf("NodeCaches = %+v, want %+v", ch.NodeCaches, want)
+	}
+
+	// A namespace authorized later rewrites the spec.
+	w.ncs = []v1alpha1.NodeCache{{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: v1alpha1.NodeCacheSpec{Revisions: want[0].Revisions}}}
+	w.revs[0].Status.AuthorizedNamespaces = append(w.revs[0].Status.AuthorizedNamespaces, "team-c")
+	if ch := w.plan(); len(ch.NodeCaches) != 1 || len(ch.NodeCaches[0].Revisions[0].AuthorizedNamespaces) != 3 {
+		t.Errorf("NodeCaches after team-c = %+v, want r1 with 3 namespaces", ch.NodeCaches)
+	}
+}
+
+// A cluster that is where the plan wants it gets no writes, so a quiet cluster costs the API server nothing.
+func TestConvergedClusterGetsNoWrites(t *testing.T) {
+	w := world{
+		nodes: []corev1.Node{node("a", labelled(gpu, "r1")), node("b", nil)},
+		caches: []v1alpha1.ModelCache{
+			cache("team-a", "qwen", "r1", 1, gpu),
+			cache("team-a", "later", "r2", 1, gpu),
+		},
+		revs: []v1alpha1.ModelRevision{revision("r1", gb, "team-a"), revision("r2", gb)},
+		ncs: []v1alpha1.NodeCache{
+			{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: v1alpha1.NodeCacheSpec{Revisions: []v1alpha1.NodeRevision{
+				{Name: "r2"}, {Name: "r1", AuthorizedNamespaces: []string{"team-a"}},
+			}}},
+		},
+	}
+	w.ncs[0].Status.Revisions = []v1alpha1.NodeRevisionStatus{
+		{Name: "r1", Phase: v1alpha1.PhaseReady, VerifiedAt: &metav1.Time{Time: t0}},
+		{Name: "r2", Phase: v1alpha1.PhaseFetching},
+	}
+	// Apply the plan's statuses, as the reconciler would, then plan again at a later time.
+	for _, s := range w.plan().Statuses {
+		i := slices.IndexFunc(w.caches, func(c v1alpha1.ModelCache) bool { return c.Name == s.Name })
+		w.caches[i].Status.Nodes = s.Nodes
+		w.caches[i].Status.Conditions = []metav1.Condition{s.Ready}
+	}
+	ch := Plan(w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour))
+	if !reflect.DeepEqual(ch, Changes{}) {
+		t.Errorf("a converged cluster got writes: %+v", summarize(ch))
+	}
+}

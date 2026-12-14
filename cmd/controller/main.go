@@ -27,6 +27,7 @@ import (
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/mirror"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/modelcache"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/placement"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/hf"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/s3"
 )
@@ -169,6 +170,9 @@ func run(o options) error {
 		return err
 	}
 	if err := (&modelcache.GC{Client: mgr.GetClient(), TTL: o.revisionTTL, Now: time.Now}).SetupWithManager(mgr); err != nil {
+		return err
+	}
+	if err := (&placement.Reconciler{Client: mgr.GetClient(), Now: time.Now}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	mirrorURI := "off"

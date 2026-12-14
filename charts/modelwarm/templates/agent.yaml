@@ -44,7 +44,12 @@ spec:
     spec:
       serviceAccountName: modelwarm-agent
       nodeSelector: {{- toYaml .Values.agent.nodeSelector | nindent 8 }}
-      tolerations: {{- toYaml .Values.agent.tolerations | nindent 8 }}
+      tolerations:
+        # The agent must run on a node that is still warming, or the taint would never lift.
+        - {key: modelwarm.io/warming, operator: Exists, effect: NoSchedule}
+        {{- with .Values.agent.tolerations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       securityContext: {seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: agent

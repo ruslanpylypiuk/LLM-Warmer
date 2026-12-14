@@ -1,0 +1,282 @@
+package placement
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+)
+
+type env struct {
+	t      *testing.T
+	ctx    context.Context
+	c      client.Client
+	r      *Reconciler
+	writes []string
+	// statusApplies holds each ModelCache status apply body.
+	statusApplies [][]byte
+}
+
+func newEnv(t *testing.T, objs ...client.Object) *env {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	e := &env{t: t, ctx: context.Background()}
+	e.c = fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(objs...).
+		WithStatusSubresource(&v1alpha1.ModelCache{}, &v1alpha1.ModelRevision{}, &v1alpha1.NodeCache{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+				e.writes = append(e.writes, "apply "+kindName(e.t, obj))
+				return c.Apply(ctx, obj, opts...)
+			},
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+				e.writes = append(e.writes, fmt.Sprintf("patch %T %s", obj, obj.GetName()))
+				return c.Patch(ctx, obj, p, opts...)
+			},
+			SubResourceApply: func(ctx context.Context, c client.Client, sub string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+				e.writes = append(e.writes, "apply/"+sub+" "+kindName(e.t, obj))
+				b, err := json.Marshal(obj)
+				if err != nil {
+					return err
+				}
+				e.statusApplies = append(e.statusApplies, b)
+				return c.SubResource(sub).Apply(ctx, obj, opts...)
+			},
+		}).
+		Build()
+	e.r = &Reconciler{Client: e.c, Now: func() time.Time { return t0 }}
+	return e
+}
+
+func kindName(t *testing.T, obj runtime.ApplyConfiguration) string {
+	t.Helper()
+	b, err := json.Marshal(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var o struct {
+		Kind     string                `json:"kind"`
+		Metadata struct{ Name string } `json:"metadata"`
+	}
+	if err := json.Unmarshal(b, &o); err != nil {
+		t.Fatal(err)
+	}
+	return o.Kind + " " + o.Metadata.Name
+}
+
+func (e *env) reconcile() {
+	e.t.Helper()
+	e.writes, e.statusApplies = nil, nil
+	if _, err := e.r.Reconcile(e.ctx, ctrl.Request{NamespacedName: everything.NamespacedName}); err != nil {
+		e.t.Fatalf("reconcile: %v", err)
+	}
+}
+
+func (e *env) node(name string) *corev1.Node {
+	e.t.Helper()
+	var n corev1.Node
+	if err := e.c.Get(e.ctx, types.NamespacedName{Name: name}, &n); err != nil {
+		e.t.Fatal(err)
+	}
+	return &n
+}
+
+func (e *env) nodeCache(name string) *v1alpha1.NodeCache {
+	e.t.Helper()
+	var nc v1alpha1.NodeCache
+	if err := e.c.Get(e.ctx, types.NamespacedName{Name: name}, &nc); err != nil {
+		e.t.Fatal(err)
+	}
+	return &nc
+}
+
+func (e *env) cache(ns, name string) *v1alpha1.ModelCache {
+	e.t.Helper()
+	var c v1alpha1.ModelCache
+	if err := e.c.Get(e.ctx, types.NamespacedName{Namespace: ns, Name: name}, &c); err != nil {
+		e.t.Fatal(err)
+	}
+	return &c
+}
+
+// agentReports sets a NodeCache's status as its agent would.
+func (e *env) agentReports(name string, phase v1alpha1.RevisionPhase, revs ...string) {
+	e.t.Helper()
+	nc := e.nodeCache(name)
+	nc.Status = v1alpha1.NodeCacheStatus{}
+	for _, r := range revs {
+		s := v1alpha1.NodeRevisionStatus{Name: r, Phase: phase}
+		if phase == v1alpha1.PhaseReady {
+			s.VerifiedAt = &metav1.Time{Time: t0}
+		}
+		nc.Status.Revisions = append(nc.Status.Revisions, s)
+	}
+	if err := e.c.Status().Update(e.ctx, nc); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func revisionNames(nc *v1alpha1.NodeCache) []string {
+	var out []string
+	for _, r := range nc.Spec.Revisions {
+		out = append(out, r.Name)
+	}
+	return out
+}
+
+func TestReconcilePlacesLabelsUntaintsAndRemoves(t *testing.T) {
+	gpuNode := func(name string) *corev1.Node {
+		n := node(name, map[string]string{"gpu": "true", "team": "ml"}, "other", WarmingTaint)
+		return &n
+	}
+	cpu := node("cpu", nil)
+	c := cache("team-a", "qwen", "r1", 4, gpu)
+	rev := revision("r1", gb, "team-a")
+	e := newEnv(t, gpuNode("g1"), gpuNode("g2"), &cpu, &c, &rev)
+
+	e.reconcile()
+	for _, name := range []string{"g1", "g2"} {
+		nc := e.nodeCache(name)
+		if got := revisionNames(nc); !slices.Equal(got, []string{"r1"}) {
+			t.Errorf("%s revisions = %v, want [r1]", name, got)
+		}
+		if ns := nc.Spec.Revisions[0].AuthorizedNamespaces; !slices.Equal(ns, []string{"team-a"}) {
+			t.Errorf("%s authorizedNamespaces = %v, want [team-a]", name, ns)
+		}
+		want := []metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: name, UID: types.UID("uid-" + name)}}
+		if !slices.Equal(nc.OwnerReferences, want) {
+			t.Errorf("%s ownerReferences = %+v, want %+v", name, nc.OwnerReferences, want)
+		}
+	}
+	var ncs v1alpha1.NodeCacheList
+	if err := e.c.List(e.ctx, &ncs); err != nil || len(ncs.Items) != 2 {
+		t.Errorf("%d NodeCaches (err %v), want 2: none for the cpu node", len(ncs.Items), err)
+	}
+	st := e.cache("team-a", "qwen").Status
+	if st.Nodes != (v1alpha1.NodeCounts{Desired: 2}) {
+		t.Errorf("nodes = %+v, want desired 2", st.Nodes)
+	}
+	if cond := meta.FindStatusCondition(st.Conditions, ConditionReady); cond == nil || cond.Status != metav1.ConditionFalse {
+		t.Errorf("Ready = %+v, want False", cond)
+	}
+	if taints := e.node("g1").Spec.Taints; len(taints) != 2 {
+		t.Errorf("g1 taints = %v, want both kept while warming", taints)
+	}
+
+	e.agentReports("g1", v1alpha1.PhaseReady, "r1")
+	e.agentReports("g2", v1alpha1.PhaseFetching, "r1")
+	e.reconcile()
+	g1, g2 := e.node("g1"), e.node("g2")
+	if want := map[string]string{"gpu": "true", "team": "ml", LabelPrefix + "r1": LabelValue}; !maps.Equal(g1.Labels, want) {
+		t.Errorf("g1 labels = %v, want %v", g1.Labels, want)
+	}
+	if want := []corev1.Taint{{Key: "other", Effect: corev1.TaintEffectNoSchedule}}; !slices.Equal(g1.Spec.Taints, want) {
+		t.Errorf("g1 taints = %v, want only the warming taint removed", g1.Spec.Taints)
+	}
+	if _, ok := g2.Labels[LabelPrefix+"r1"]; ok || len(g2.Spec.Taints) != 2 {
+		t.Errorf("g2, still fetching, has labels %v and taints %v, want no ready label and both taints", g2.Labels, g2.Spec.Taints)
+	}
+	if st := e.cache("team-a", "qwen").Status.Nodes; st != (v1alpha1.NodeCounts{Desired: 2, Ready: 1, Fetching: 1}) {
+		t.Errorf("nodes = %+v, want 2 desired, 1 ready, 1 fetching", st)
+	}
+
+	e.agentReports("g2", v1alpha1.PhaseReady, "r1")
+	e.reconcile()
+	st = e.cache("team-a", "qwen").Status
+	if cond := meta.FindStatusCondition(st.Conditions, ConditionReady); st.Nodes.Ready != 2 || cond == nil || cond.Status != metav1.ConditionTrue {
+		t.Errorf("status = %+v, want 2 ready and Ready=True", st)
+	}
+
+	e.reconcile()
+	if len(e.writes) != 0 {
+		t.Errorf("a converged cluster got writes %v", e.writes)
+	}
+
+	if err := e.c.Delete(e.ctx, &c); err != nil {
+		t.Fatal(err)
+	}
+	e.reconcile()
+	for _, name := range []string{"g1", "g2"} {
+		if got := revisionNames(e.nodeCache(name)); len(got) != 0 {
+			t.Errorf("%s revisions = %v after the cache went, want none", name, got)
+		}
+		if want := map[string]string{"gpu": "true", "team": "ml"}; !maps.Equal(e.node(name).Labels, want) {
+			t.Errorf("%s labels = %v, want only the labels placement does not own", name, e.node(name).Labels)
+		}
+	}
+}
+
+// The API server keeps the modelcache reconciler's status fields only if placement's apply never names them.
+func TestStatusApplyNamesOnlyNodesAndReady(t *testing.T) {
+	n := node("g1", gpu)
+	c := cache("team-a", "qwen", "r1", 4, gpu)
+	c.Status.Commit, c.Status.TotalBytes = "abc", gb
+	c.Status.Conditions = []metav1.Condition{{Type: "Resolved", Status: metav1.ConditionTrue, Reason: "Resolved", LastTransitionTime: metav1.NewTime(t0)}}
+	rev := revision("r1", gb)
+	e := newEnv(t, &n, &c, &rev)
+	e.reconcile()
+	if len(e.statusApplies) != 1 {
+		t.Fatalf("%d status applies, want 1", len(e.statusApplies))
+	}
+	var body struct {
+		Status map[string]json.RawMessage `json:"status"`
+	}
+	if err := json.Unmarshal(e.statusApplies[0], &body); err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Sorted(maps.Keys(body.Status)); !slices.Equal(got, []string{"conditions", "nodes"}) {
+		t.Errorf("status fields applied = %v, want [conditions nodes]", got)
+	}
+	var conds []metav1.Condition
+	if err := json.Unmarshal(body.Status["conditions"], &conds); err != nil {
+		t.Fatal(err)
+	}
+	if len(conds) != 1 || conds[0].Type != ConditionReady {
+		t.Errorf("conditions applied = %+v, want only Ready", conds)
+	}
+}
+
+// A taint list that changed after Plan read it fails the patch's test, so a taint someone just added is never lost.
+func TestUntaintFailsWhenTheTaintsChanged(t *testing.T) {
+	n := node("cpu", nil, WarmingTaint)
+	e := newEnv(t, &n)
+	stale := n.DeepCopy()
+	fresh := e.node("cpu")
+	fresh.Spec.Taints = append(fresh.Spec.Taints, corev1.Taint{Key: "added", Effect: corev1.TaintEffectNoSchedule})
+	if err := e.c.Update(e.ctx, fresh); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.r.untaint(e.ctx, stale); err == nil {
+		t.Fatal("untaint with a stale taint list succeeded")
+	}
+	if got := len(e.node("cpu").Spec.Taints); got != 2 {
+		t.Errorf("%d taints, want both kept", got)
+	}
+	e.reconcile()
+	if want := []corev1.Taint{{Key: "added", Effect: corev1.TaintEffectNoSchedule}}; !slices.Equal(e.node("cpu").Spec.Taints, want) {
+		t.Errorf("taints after a fresh reconcile = %v, want %v", e.node("cpu").Spec.Taints, want)
+	}
+}

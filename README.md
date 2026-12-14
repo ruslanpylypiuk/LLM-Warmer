@@ -89,7 +89,7 @@ What this taught us, and what ModelWarm now targets ([decision 0001](docs/decisi
 
 # Try what works today
 
-ModelWarm is pre-alpha. The pieces below are built and tested, and so is the node agent that fills each node's store from the regional mirror. The placement controller, CSI driver and webhook are next.
+ModelWarm is pre-alpha. The pieces below are built and tested, and so are the node agent that fills each node's store from the regional mirror and the placement controller that rolls a model out to its nodes in waves, labels the nodes that hold it, and lifts their startup taint. The CSI driver and webhook are next.
 
 **Trace any pod's cold start** (works on any cluster, no install):
 
