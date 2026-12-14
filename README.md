@@ -1,5 +1,188 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<div align="center">
+
+<img src="assets/icon.svg" width="150" alt="ModelWarm logo">
 
 # ModelWarm
 
-Created in [T3 Code](https://t3.codes).
+**Get LLM inference pods to Ready faster by having the model already in node RAM when the engine asks for it.**
+
+<pre>
+✅ Kubernetes-native CRDs         ✅ Any engine, plain file path     ✅ Content-addressed node store
+✅ Checksum-verified weights      ✅ Crash-safe, resumable fetches   ✅ Per-namespace access to gated models
+✅ Cold-start tracer (mwctl)      ✅ Measured on a real GPU node     ✅ Hugging Face source, S3 mirror next
+</pre>
+
+---
+
+[![CI](https://github.com/ruslanpylypiuk/LLM-Warmer/actions/workflows/ci.yaml/badge.svg)](https://github.com/ruslanpylypiuk/LLM-Warmer/actions/workflows/ci.yaml)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-1.37-326CE5?logo=kubernetes&logoColor=white)
+![Status](https://img.shields.io/badge/status-pre--alpha-orange)
+
+<p align="center">
+  <a href="#why">Why</a> •
+  <a href="#measured-results">Results</a> •
+  <a href="#how-it-works">How it works</a> •
+  <a href="#try-what-works-today">Try it</a> •
+  <a href="#api">API</a> •
+  <a href="#roadmap">Roadmap</a> •
+  <a href="docs/ARCHITECTURE.md">Architecture</a>
+</p>
+
+&nbsp;
+
+</div>
+
+# Why
+
+A vLLM pod that starts on a fresh GPU node spends two to three minutes before it serves a token. Downloading weights is only part of that. Python imports, reading weights from disk, `torch.compile`, CUDA graph capture and engine init each cost tens of seconds. ModelWarm is not another model cache. It is the orchestration and observability layer around model preparation:
+
+✅ **Decide where models go -** A `ModelCache` names a model and a node selector. ModelWarm pins the revision and places it on matching nodes in waves.</br>
+✅ **Warm, not just downloaded -** Weights are fetched and verified on the node's local disk ahead of time, then read into the page cache when a pod mounts them, so the engine loads from RAM.</br>
+✅ **Engine-agnostic -** Pods get a read-only directory through a CSI volume. vLLM, SGLang, TGI or anything else that reads files works unchanged.</br>
+✅ **Safe sharing -** Two namespaces caching the same commit share one copy on disk, but each namespace must prove access to a gated model with its own token.</br>
+✅ **Measured -** `mwctl coldstart` breaks any pod's start into phases, so every claim here comes with a number.</br>
+
+&nbsp;
+
+# Measured results
+
+vLLM 0.35.0, Qwen2.5-7B-Instruct (15.2 GB), one g5.2xlarge (A10G 24 GB, local NVMe), page cache dropped before each run, median of 3 to 5 runs. Full method and spreads are in [docs/baseline.md](docs/baseline.md).
+
+| Arm | How the weights reach the GPU | Weight load | Pod start to Ready |
+|---|---|---:|---:|
+| a | Hugging Face download at start | 97 s download | 202 s |
+| c | Local NVMe copy, read cold | 45 s | 147 s |
+| b | In-region S3 with `runai_streamer` | 14 s | 120 s |
+| h | Local NVMe copy, warmed into RAM by a reader pod at pod creation | **1.9 s** | **104 s** |
+| f | S3 streamer plus a kept `torch.compile` cache | 14 s | 104 s |
+| g | Arm f plus the container image's files already in RAM | 14 s | **76 s** |
+
+What this taught us, and what ModelWarm now targets ([decision 0001](docs/decisions/0001-warm-the-start-path.md)):
+
+- On this instance, in-region S3 (1.2 GB/s) beats a cold read from local NVMe (345 MB/s, measured with `fio`). Local disk wins only when the bytes are **already in RAM** before the engine asks, which a warm-on-mount reader pod achieves even from the slow disk.
+- After the weights, the biggest wins are the **compile cache** (16 s) and **warm image files** (28 s). Both are on the roadmap directly after the MVP.
+
+&nbsp;
+
+# How it works
+
+```mermaid
+flowchart LR
+  U[ModelCache<br/>namespace team-a] --> C[controller]
+  C -->|resolve with team-a's token| HF[(Hugging Face)]
+  C -->|create once, shared| R[ModelRevision<br/>files + checksums]
+  C -->|desired revisions| N[NodeCache<br/>one per node]
+  N --> A[node agent<br/>DaemonSet]
+  A -->|fetch + verify| D[(node NVMe<br/>content-addressed store)]
+  P[inference pod] -->|CSI read-only mount| A
+  A -->|reader pod warms page cache| M[(node RAM)]
+```
+
+1. **Resolve.** The controller resolves a `ModelCache` to an exact commit and a file manifest with checksums, using that namespace's own token, and creates a cluster-scoped `ModelRevision`. The same commit and file filter always produce the same revision name, so namespaces share it.
+2. **Place.** The controller writes the revision into the `NodeCache` of each matching node, a few nodes at a time, and labels nodes once they are ready.
+3. **Fetch.** Each node agent fetches only what is missing into a content-addressed store: parallel ranged reads written in place, one sequential checksum pass, then rename. A crash at any point resumes cleanly.
+4. **Mount and warm.** A pod gets the revision as a read-only CSI volume. On mount, a short-lived reader pod with no memory limit reads the files into the page cache. A separate pod is needed because Linux charges page cache to the cgroup that reads the file first.
+5. **Measure.** `mwctl coldstart` attributes the pod's start to scheduling, image pull, imports, weight load, compile and engine init.
+
+[Read the architecture](docs/ARCHITECTURE.md) • [Read the plan](docs/PLAN.md)
+
+&nbsp;
+
+# Try what works today
+
+ModelWarm is pre-alpha. The pieces below are built and tested; the agent, CSI driver and webhook are next.
+
+**Trace any pod's cold start** (works on any cluster, no install):
+
+```bash
+go install github.com/ruslanpylypiuk/LLM-Warmer/cmd/mwctl@latest
+mwctl coldstart -n my-namespace pod/my-vllm-pod
+mwctl coldstart -n my-namespace -o json pod/my-vllm-pod
+```
+
+**Fetch a model into a node store** with the same library the agent uses:
+
+```bash
+go run ./hack/storefetch --repo Qwen/Qwen2.5-0.5B \
+  --include '*.json,*.safetensors,*.txt' --root /tmp/mw-store
+# a second run reads nothing from the network
+```
+
+**Install the CRDs and run the resolver controller** against your current kubeconfig:
+
+```bash
+kubectl apply -f charts/modelwarm/crds/
+kubectl create namespace modelwarm-system
+go run ./cmd/controller --leader-election-namespace=modelwarm-system
+```
+
+```yaml
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelCache
+metadata: {name: qwen, namespace: team-a}
+spec:
+  source:
+    huggingFace:
+      repo: Qwen/Qwen2.5-0.5B
+      include: ["*.json", "*.safetensors", "*.txt"]
+      # tokenSecretRef: {name: hf-token, key: token}   # for gated repos
+  placement:
+    nodeSelector: {nvidia.com/gpu.present: "true"}
+```
+
+```bash
+kubectl get modelcache -A
+kubectl get modelrevision
+```
+
+## Test locally
+
+```bash
+make check      # gofmt, vet, unit tests (incl. a 200-kill crash test of the store), generated-file freshness, helm lint
+make crdcheck   # valid and invalid objects against a real API server (uses your kubeconfig)
+```
+
+&nbsp;
+
+# API
+
+Three objects, each with one writer per section. Full reference in [docs/api.md](docs/api.md).
+
+| Object | Scope | Spec written by | Status written by |
+|---|---|---|---|
+| `ModelCache` | Namespaced | User | Controller |
+| `ModelRevision` | Cluster, immutable spec | Controller, once | Controller (authorized namespaces, mirror) |
+| `NodeCache` | Cluster, one per node | Controller | That node's agent (bytes, resident bytes, disk speed) |
+
+&nbsp;
+
+# Roadmap
+
+- [x] **Phase 0.** Scaffold, `mwctl coldstart` tracer, GPU baseline (8 arms) and the warm-the-start-path decision
+- [x] **Node store.** Content-addressed, crash-safe, resumable store with page-cache warming and residency reporting
+- [x] **API types.** `ModelCache`, `ModelRevision`, `NodeCache` with CEL validation
+- [x] **Resolver controller.** Pinned revisions, per-namespace authorization, revision GC
+- [ ] **Regional mirror.** One origin download per revision into in-region object storage
+- [ ] **Node agent, placement, CSI driver, warm-on-mount, webhook, metrics.** The MVP. Pass mark: ≤ 104 s and at least 15 s faster than S3 streaming
+- [ ] **Compile cache and image warming.** The next 16 s and 28 s
+- [ ] **Lifecycle and distribution.** Rollout-aware prefetch, autoscaling with a startup taint, GC, peer-to-peer fetch
+
+&nbsp;
+
+# Documentation
+
+| Document | What's in it |
+|---|---|
+| [Architecture](docs/ARCHITECTURE.md) | Components, state ownership, flows, failure modes, GPU testbed |
+| [Plan](docs/PLAN.md) | Data shapes, phases, PR landing order and pass marks |
+| [Baseline](docs/baseline.md) | The cold-start measurements and how to rerun them |
+| [Decision 0001](docs/decisions/0001-warm-the-start-path.md) | Why warm the start path on the node, filled from a regional mirror |
+| [API reference](docs/api.md) | Every field of the three CRDs |
+
+&nbsp;
+
+### License
+
+ModelWarm is released under the [Apache 2.0](LICENSE) license.
