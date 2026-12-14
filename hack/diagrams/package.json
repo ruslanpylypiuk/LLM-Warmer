@@ -1,0 +1,7 @@
+{
+  "name": "modelwarm-diagrams",
+  "private": true,
+  "type": "module",
+  "scripts": { "render": "node render.mjs" },
+  "dependencies": { "roughjs": "4.6.6" }
+}

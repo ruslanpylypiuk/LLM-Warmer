@@ -68,17 +68,14 @@ What this taught us, and what ModelWarm now targets ([decision 0001](docs/decisi
 
 # How it works
 
-```mermaid
-flowchart LR
-  U[ModelCache<br/>namespace team-a] --> C[controller]
-  C -->|resolve with team-a's token| HF[(Hugging Face)]
-  C -->|create once, shared| R[ModelRevision<br/>files + checksums]
-  C -->|desired revisions| N[NodeCache<br/>one per node]
-  N --> A[node agent<br/>DaemonSet]
-  A -->|fetch + verify| D[(node NVMe<br/>content-addressed store)]
-  P[inference pod] -->|CSI read-only mount| A
-  A -->|reader pod warms page cache| M[(node RAM)]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/how-it-works-dark.svg">
+    <img src="docs/diagrams/how-it-works-light.svg" alt="A ModelCache in namespace team-a goes to the controller, which resolves it on Hugging Face with team-a's token, creates one shared ModelRevision with files and checksums, and writes the desired revisions into a NodeCache per node. The node agent DaemonSet fetches and verifies the files into the node's content-addressed NVMe store. An inference pod mounts them read-only through CSI, and a reader pod warms them into node RAM. Numbered badges mark the five steps below." width="100%">
+  </picture>
+</p>
+
+<sub>Edit the diagram in <a href="https://excalidraw.com">Excalidraw</a> from <a href="docs/diagrams/how-it-works.excalidraw"><code>docs/diagrams/how-it-works.excalidraw</code></a>, or change the scene in <a href="hack/diagrams/render.mjs"><code>hack/diagrams/render.mjs</code></a> and run <code>npm run render</code> there.</sub>
 
 1. **Resolve.** The controller resolves a `ModelCache` to an exact commit and a file manifest with checksums, using that namespace's own token, and creates a cluster-scoped `ModelRevision`. The same commit and file filter always produce the same revision name, so namespaces share it.
 2. **Place.** The controller writes the revision into the `NodeCache` of each matching node, a few nodes at a time, and labels nodes once they are ready.
