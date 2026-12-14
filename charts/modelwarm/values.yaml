@@ -1,0 +1,21 @@
+image:
+  registry: ghcr.io/ruslanpylypiuk/llm-warmer
+  tag: ""            # defaults to .Chart.AppVersion
+  pullPolicy: IfNotPresent
+
+controller:
+  replicas: 2
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+agent:
+  # The node store. On the playground this is the instance-store NVMe (wiped on stop).
+  storeHostPath: /mnt/nvme/modelwarm
+  nodeSelector:
+    nvidia.com/gpu.present: "true"
+  tolerations:
+    - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 512Mi}

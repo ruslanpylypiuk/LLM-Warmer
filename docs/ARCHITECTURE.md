@@ -1,0 +1,215 @@
+# ModelWarm architecture (v0.1 target)
+
+This document describes the shape of the system. [PLAN.md](PLAN.md) gives the order it is built in. If the two disagree on a type or an owner, this document wins and the plan gets fixed.
+
+## 1. Context
+
+```mermaid
+flowchart LR
+  user[Platform user] -->|ModelCache, annotated Deployment| api[(kube-apiserver)]
+  subgraph cp[modelwarm-system]
+    ctrl[modelwarm-controller x2<br/>reconcilers: leader only<br/>webhook + metrics: all replicas]
+  end
+  subgraph node[Each GPU node]
+    agent[modelwarm-agent DaemonSet<br/>fetcher + store + CSI node]
+    disk[(local NVMe<br/>/var/lib/modelwarm)]
+    pod[inference pod<br/>vLLM, SGLang, ...]
+    kubelet[kubelet]
+  end
+  api <--> ctrl
+  api <--> agent
+  agent --> disk
+  kubelet -->|NodePublishVolume| agent
+  pod -.ro bind mount.-> disk
+  agent -->|HTTPS range GET| origin[(Hugging Face Hub<br/>later: S3, OCI, peers)]
+  ctrl -->|resolve revision, auth check| origin
+  prom[Prometheus] --> ctrl & agent
+```
+
+There are two binaries and one CLI. Nothing else runs in the cluster.
+
+| Binary | Runs as | Owns |
+|---|---|---|
+| `modelwarm-controller` | Deployment, 2 replicas | Revision resolution, authorization, placement, node labels and taints, credential mirroring, pod webhook, cold-start reporting |
+| `modelwarm-agent` | DaemonSet on nodes matching any placement (privileged, mount propagation `Bidirectional`) | Node store, fetching, verification, CSI node service, inventory status |
+| `mwctl` | Laptop or CI | Cold-start tracing, status, explain |
+
+## 2. Two shapes considered
+
+**Shape A (chosen): two binaries, push placement.** The controller decides which revisions every node should hold and writes them into `NodeCache.spec`. The agent only carries out its own spec. The fetcher and the CSI server live in one agent process.
+
+**Shape B: four binaries, pull placement.** Separate webhook and controller Deployments. The agent is split into a fetcher container and a CSI container. Each agent watches every `ModelCache` and decides for itself whether its node should hold the model.
+
+Why A wins:
+- **One owner per piece of state.** In B, placement is decided by N agents at once. Concurrency limits ("4 nodes at a time") and capacity checks then need distributed coordination. In A, placement is a pure function in one leader.
+- **Store lock and mount refcount share one process.** `Remove(rev)` must exclude `NodePublishVolume`. In B, two containers sharing a hostPath need a file lock protocol. In A it is one in-process mutex per revision, and mountinfo stays the recovery source.
+- **The webhook reads what the controller already caches.** Pinning a pod to a revision needs the `ModelCache` and `ModelRevision` informers. A separate webhook duplicates those caches and can disagree with the controller for a moment.
+- **Watch cost.** In B every agent watches every `ModelCache` (N×M events). In A each agent watches one object.
+
+What A costs: the webhook shares a process with reconcilers, so a crashing reconciler takes the webhook down with it. Mitigation: 2 replicas, the webhook served by every replica (not leader-gated), a PodDisruptionBudget, and `failurePolicy: Fail` scoped by `matchConditions` to annotated pods only.
+
+## 3. State and owners
+
+Each row has exactly one writer. This is the core invariant. Anything that needs to write a row it does not own sends a request through the row's owner.
+
+| State | Lives in | Writer | Readers |
+|---|---|---|---|
+| Desired model (repo, revision, placement, policy) | `ModelCache.spec` (namespaced) | User | Controller |
+| Resolved revision, node counts, conditions | `ModelCache.status` | Controller | User, webhook |
+| File manifest of one commit | `ModelRevision.spec` (cluster, immutable) | Controller, once | Controller, agent |
+| Namespaces proven to have origin access | `ModelRevision.status.authorizedNamespaces` | Controller | Controller → copied into NodeCache.spec |
+| Revisions a node should hold, plus who may mount them | `NodeCache.spec` | Controller | That node's agent |
+| What is actually on disk, in use, and free bytes | `NodeCache.status` | That node's agent | Controller |
+| Bytes and completion markers | Node disk `/var/lib/modelwarm` | Agent | Agent (`Scan()` on start), pods (read-only) |
+| Ready labels and the warming taint | `Node` labels and taints | Controller (one SSA field manager) | Scheduler, Karpenter |
+| Origin tokens for fetching | Secret in `modelwarm-system`, one per revision | Controller | Agents |
+| Revision a pod uses | Pod annotation `modelwarm.io/revision` | Webhook, at admission | CSI driver, cold-start reporter |
+| Cold-start breakdown | Pod annotation plus Prometheus histograms | Controller | `mwctl`, Grafana |
+
+## 4. Module boundaries
+
+```
+internal/source         interface Source { Resolve(ctx, Ref, Cred) (Manifest, error)
+                                           Open(ctx, File, Range, Cred) (io.ReadCloser, error) }
+  └─ hf/                Hugging Face implementation (later: s3/, oci/, peer/)
+internal/manifest       type Manifest { Source Ref; Commit string; Files []File; Digest Digest }
+                        type File { Path string; Size int64; Digest Digest }   Digest = {Alg, Hex}
+internal/store          type Store; Scan() Inventory; Ensure(ctx, Manifest, Source, Cred, Progress) error
+                        Publish(rev, target) / Unpublish(target); Remove(rev) error; Usage() (cap, free)
+internal/placement      Plan(Snapshot) map[NodeName]NodeCacheSpec   (pure; no client calls)
+internal/coldstart      Build(Pod, []Event, LogLines) Timeline       (pure)
+internal/controller/*   thin reconcilers: read informers → call pure function → apply diff
+internal/agent/*        nodecache reconciler (calls store.Ensure), csi server (calls store.Publish)
+internal/webhook        Mutate(Pod, Lookup) (Patch, error)            (pure, given a lookup)
+api/v1alpha1            CRD types only
+```
+
+Rules that keep it this way:
+- Only `internal/controller/*`, `internal/agent/*`, and `cmd/*` import client-go. Everything with logic is a pure function over plain types, so the hard parts are unit-tested without envtest.
+- `Digest` is a branded type carrying its algorithm. A sha256 can never be compared with a git sha1 by mistake.
+- `source.Source` is the only place that knows any origin's HTTP API. Adding S3 in Phase 3 touches nothing outside `internal/source/s3`.
+
+## 5. Key flows
+
+### 5.1 Prefetch
+
+```mermaid
+sequenceDiagram
+  participant U as User
+  participant C as Controller
+  participant H as HF Hub
+  participant A as Agent (node N)
+  U->>C: create ModelCache (team-a)
+  C->>H: resolve revision with team-a token
+  H-->>C: commit + file list (sha256 / gitsha1)
+  C->>C: create ModelRevision (name = hash), add team-a to authorizedNamespaces
+  C->>C: mirror token to modelwarm-system/mw-cred-<rev>
+  C->>C: placement.Plan → wave of maxConcurrentNodes
+  C->>A: patch NodeCache(N).spec += rev
+  A->>H: ranged GETs, chunked, resumable
+  A->>A: verify, rename into blobs/, link revision, write .complete
+  A->>C: NodeCache(N).status rev=Ready
+  C->>C: label node rev.modelwarm.io/<h>=ready, next wave, ModelCache.status
+```
+
+### 5.2 Pod admission and mount
+
+1. The user's Deployment pod carries `modelwarm.io/cache: llama-8b`.
+2. The webhook (any replica) looks up the cache and its current revision, and checks the namespace is in `authorizedNamespaces`. It then patches in the CSI volume, the mount, the env, the required affinity on the placement selector, the preferred affinity on the ready label, and the `modelwarm.io/revision` annotation.
+3. The scheduler places the pod. Warming taints keep it off cold nodes.
+4. The kubelet calls `NodePublishVolume`. The agent checks the pod namespace (`podInfoOnMount`) against `NodeCache.spec`, then checks `.complete`, then bind-mounts read-only and records the mount.
+5. The engine starts from `$(MODELWARM_MODEL_PATH)` with `HF_HUB_OFFLINE=1`.
+
+### 5.3 New node (autoscaling)
+
+Karpenter creates a GPU node with the `modelwarm.io/warming:NoSchedule` startup taint. The agent starts and creates its `NodeCache` if missing. Placement picks it up, the agent fetches, and the controller removes the taint once every placed revision is Ready. Pending pods then schedule onto a warm node.
+
+## 6. Failure modes
+
+| Failure | Effect | Recovery |
+|---|---|---|
+| Agent crash mid-download | Partial chunks in `tmp/` | Restart, `Scan()`, resume completed chunks only |
+| Agent crash with pods mounted | Mounts survive (kernel bind mounts) | `inUse` rebuilt from mountinfo |
+| Controller leader loss | Reconciles pause. Webhook keeps serving from the other replica | Lease failover (about 15s) |
+| Both controller replicas down | Annotated pods are rejected (`Fail`). Others are unaffected | PDB, alert on webhook errors |
+| HF 429 or 5xx | Wave stalls | Exponential backoff per node, `Degraded` condition, wave size unchanged |
+| Disk full | `Ensure` fails before writing | Placement skips nodes without free bytes. LRU GC in Phase 2 |
+| Corrupt blob on disk | Verify fails on `Scan()` or a periodic re-verify | Blob deleted, revision drops to Fetching, then refetched |
+| Token revoked | Next 24h auth check fails | Namespace removed from `authorizedNamespaces`. New mounts are refused and existing ones kept |
+
+## 7. Observability
+
+- **Agent.** `modelwarm_fetch_bytes_total`, `modelwarm_fetch_duration_seconds{rev}`, `modelwarm_verify_failures_total`, `modelwarm_store_free_bytes`, `modelwarm_mounts{rev}`.
+- **Controller.** `modelwarm_cache_nodes{cache,phase}`, `modelwarm_cache_time_to_ready_seconds`, `modelwarm_coldstart_phase_seconds{phase,cache}`, `modelwarm_webhook_requests_total{result}`.
+- **Pods.** The breakdown annotation `modelwarm.io/coldstart`, with phases scheduling, image, model-mount, engine-load, and engine-compile. The last two come from engine log parsers.
+
+## 8. Security
+
+- **Agent RBAC.** It may get, list, and watch `NodeCache` and update `nodecaches/status`. It may get `ModelRevision`, and get Secrets in `modelwarm-system` only. It has no Node, Pod, or cluster-wide Secret access.
+- **Agent privileges.** It runs privileged for bind mounts, which is the standard for a CSI node plugin. Its image is minimal (distroless plus mount utils).
+- **Two access checks.** The webhook checks at admission and the CSI driver checks at mount. The CSI check is the one that matters.
+- **Read-only for pods.** Model files are mounted read-only. Pods never get write access to the store.
+
+## 9. Test environment on AWS with L4 GPUs
+
+> **What was actually built (14 Dec 2026).** The testbed is k3s, not EKS. It lives in the shared `ruslan-playground-vms` cluster (a personal AWS playground account, us-east-1a), which ModelWarm shares with LLMChaos. It has a t3.large server and one **g5.2xlarge (A10G 24 GB)** GPU node, both on-demand. There was no g6 (L4) capacity in us-east-1, us-east-2, or us-west-2 on that day. The A10G has the same VRAM and the same CPU, RAM, and NVMe shape, so the sizing below still holds. The ModelWarm node store is `/mnt/nvme/modelwarm` (412 GB NVMe, wiped on every stop). The Karpenter new-node flow cannot be tested on k3s, so PR6's taint test uses a manually started second node.
+
+### What the L4 limits mean
+
+The L4 has 24 GB of memory. On EC2 it comes as the g6 family.
+
+| Instance | vCPU | RAM | Local NVMe | On-demand, us-east-1 (from memory, check the pricing page) |
+|---|---|---|---|---|
+| g6.xlarge | 4 | 16 GB | 250 GB | about $0.80/h |
+| **g6.2xlarge** (recommended) | 8 | 32 GB | 450 GB | about $0.98/h |
+| g6.4xlarge | 16 | 64 GB | 600 GB | about $1.32/h |
+
+- 8B in bf16 is about 16 GB, so it fits with a short context (`--max-model-len 8192`). This is the main benchmark model.
+- 70B cannot load on an L4. Large-artifact tests (about 140 GB) measure only fetch, verify, and mount, with no GPU load. The 450 GB NVMe on g6.2xlarge holds that plus the 8B model.
+- g6.xlarge's 16 GB of RAM is tight for loading 16 GB of weights through the page cache, so it is not recommended.
+
+### What 1 VM vs 2 VMs proves
+
+| Capability | 1 × g6.2xlarge | 2 × g6.2xlarge |
+|---|---|---|
+| Phase 0 baseline, all three arms | yes | yes |
+| PR4 throughput, crash tests on real NVMe | yes | yes |
+| Warm vs cold on one node (clear the cache between runs) | yes | yes |
+| Placement picks the warm node over the cold one | no | **yes** |
+| Scale 1 → 2 replicas with one warm node (the MVP's headline scenario) | no | **yes** |
+| Startup taint and Karpenter new-node flow | partly (scale 0 → 1) | **yes** |
+| Phase 3 peer transfer | no | **yes** |
+
+The recommendation is to start with one node and let Karpenter add the second only for PR6, PR8, and PR10 runs. Both scale to zero between sessions, so two nodes cost about what one costs.
+
+### Recommended setup: EKS with Karpenter
+
+- **EKS control plane.** About $0.10/h.
+- **One system node.** A t3.large or m7i.large, on-demand, for the controller, Prometheus, Grafana, and Karpenter.
+- **Karpenter NodePool `gpu`.** It allows g6.2xlarge only, with a limit of `nvidia.com/gpu: 2`. It uses spot first with an on-demand fallback, consolidates when empty after 10 minutes, and carries the startup taint `modelwarm.io/warming`.
+- **EC2NodeClass.** It uses the AL2023 NVIDIA AMI with `instanceStorePolicy: RAID0`, so the local NVMe backs both containerd and `/var/lib/modelwarm`. A 100 GB gp3 root volume holds images (the vLLM image is about 10 GB).
+- **NVIDIA device plugin.** Install the device plugin, or the GPU Operator with the driver disabled, because the AMI already has one.
+- **Networking.** Add an S3 gateway VPC endpoint, which is free and keeps streamer traffic off NAT. HF downloads go through NAT, at about $0.045/GB processed (from memory). A 16 GB model fetched 20 times costs about $15. A public subnet for GPU nodes avoids that during development.
+- **Supporting resources.** ECR repos `modelwarm/controller` and `modelwarm/agent`. An S3 bucket in the same region holding the 8B weights for the streamer arm. Pod Identity for S3 read.
+- **IaC.** Terragrunt, matching your other projects, in a new `infra/` folder or a separate repo.
+
+A cheaper alternative is k3s on 1 or 2 plain g6.2xlarge instances. It has no EKS fee and is simpler, but it cannot test the Karpenter new-node flow. It is fine for Phase 0 and PR4, but not for PR6 or PR10.
+
+### Rough cost (from memory, verify)
+
+| Use | Hours | Cost |
+|---|---|---|
+| Always on: EKS plus system node | 730 h/month | about $135/month |
+| GPU, Phase 0 plus Phase 1 benchmarks | about 60 GPU-hours | about $60 on-demand, about $25 on spot |
+| Storage, S3 plus ECR | | under $5/month |
+
+Phase 0 needs only the GPU and can run on a k3s VM. The EKS setup can then go up just before PR6.
+
+### What I need from you
+
+1. **AWS account and profile name**, plus the region. us-east-1 or us-west-2 have the best g6 spot availability.
+2. **Service Quotas.** "Running On-Demand G and VT instances" of at least 24 vCPU (2 × 8, plus headroom) and "All G and VT Spot Instance Requests" of at least 16. New accounts often start at 0, so request this first.
+3. **A Hugging Face token** with the Llama 3.1 license accepted, given through a secret prompt and not chat. Without it, the gated-model tests use only an ungated equivalent (Qwen2.5-7B-Instruct, also about 15 GB).
+4. **Your choice:** EKS with Karpenter (recommended, covers everything) or k3s on VMs (cheaper, Phase 0 and PR4 only).
+5. **A monthly spending limit**, which goes into an AWS Budget alert in the IaC.
+6. **Where the IaC lives**, in this repo under `infra/` or in a separate repo.

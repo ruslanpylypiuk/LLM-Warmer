@@ -1,0 +1,70 @@
+{
+  "pod": "modelwarm-bench/baseline-a-3",
+  "node": "ip-10-92-1-179",
+  "container": "vllm",
+  "created": "2026-12-14T17:03:41+02:00",
+  "ready": "2026-12-14T17:07:02+02:00",
+  "total": 201000000000,
+  "phases": [
+    {
+      "phase": "scheduling",
+      "duration": 0,
+      "source": "condition PodScheduled"
+    },
+    {
+      "phase": "image-pull",
+      "duration": 0,
+      "source": "event Pulled: image already present"
+    },
+    {
+      "phase": "init",
+      "duration": 0,
+      "source": "initContainerStatuses"
+    },
+    {
+      "phase": "pod-setup",
+      "duration": 2000000000,
+      "source": "remainder until container start"
+    },
+    {
+      "phase": "runtime-import",
+      "duration": 24509234163,
+      "source": "vllm log: first log line"
+    },
+    {
+      "phase": "engine-init",
+      "duration": 2760025000,
+      "source": "vllm log: initializing model"
+    },
+    {
+      "phase": "model-download",
+      "duration": 96614207000,
+      "source": "vllm log: weights download"
+    },
+    {
+      "phase": "weight-load",
+      "duration": 1760438000,
+      "source": "vllm log: loading weights, model loading"
+    },
+    {
+      "phase": "compile",
+      "duration": 22390000000,
+      "source": "vllm log: torch.compile"
+    },
+    {
+      "phase": "engine-init",
+      "duration": 20760000000,
+      "source": "vllm log: cuda graphs, init engine"
+    },
+    {
+      "phase": "engine-other",
+      "duration": 28627914637,
+      "source": "remainder until last engine marker"
+    },
+    {
+      "phase": "ready-wait",
+      "duration": 1578181200,
+      "source": "until condition Ready"
+    }
+  ]
+}

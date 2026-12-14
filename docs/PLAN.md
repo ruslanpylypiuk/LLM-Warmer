@@ -1,0 +1,342 @@
+# ModelWarm plan: MVP first, built to scale
+
+## Goal
+
+ModelWarm is a Kubernetes-native layer that prepares model artifacts before an inference pod needs them. It decides which nodes should hold which model revision. It makes sure those nodes have the files, checks them, and tells the scheduler. It also measures where cold-start time goes.
+
+It does not invent a new storage system. Bytes sit on node-local disk in the MVP, and later on peers, object storage, or OCI volumes. ModelWarm owns the coordination between artifacts, nodes, storage, and workloads, plus the evidence that this coordination saved time.
+
+**MVP in one sentence.** You declare a `ModelCache` for a Hugging Face model. ModelWarm pins the revision, prefetches and verifies it on the matching nodes, and exposes it read-only to any pod that asks with one annotation. That pod is placed on a warm node and starts without downloading anything. A built-in tracer shows the cold-start breakdown before and after.
+
+## Revision after Phase 0 (14 Dec 2026)
+
+Phase 0 changed what the MVP must do. See [baseline.md](baseline.md) and [decisions/0001](decisions/0001-warm-the-start-path.md). These points and the landing order below override the PR sections further down wherever the two disagree. Those sections keep the detail (verify steps, edge cases) that still applies.
+
+- **New goal.** Everything a start reads is in node RAM when the engine asks for it. "Starts without downloading" is no longer enough. The baseline to beat is in-region S3 with runai_streamer (120 s on g5.2xlarge), not a Hugging Face download (202 s).
+- **PR3.** Adds the **regional mirror**: a one-shot controller Job copies a revision from origin to an in-region bucket and verifies checksums. `internal/source/s3` moves from Phase 3 into Phase 1. The agent (PR5) fetches from the mirror only.
+- **PR4.** Adds `Warm(rev)` and `Resident(rev)`. The agent reports `diskReadBps` and `mirrorReadBps`, measured once at startup.
+- **New PR7b, warm-on-mount.** `NodePublishVolume` starts a reader pod with no memory limit. It is a separate pod because page cache is charged to the cgroup that first reads it. Pass mark: arm h (104 s) or better.
+- **The compile cache moves from Phase 4 to right after the MVP** (measured at 16 s). The **image-file warming experiment** goes there too (measured at 28 s).
+- **PR10.** Passes at ≤ 104 s, and at least 15 s better than arm b, on the same node class.
+- **The S3 streamer** stays as an opt-in fallback, per node pool, for when a warm cannot finish within the engine's lead time (large models on slow disks).
+
+### Phase 1 landing order (current)
+
+| PR | Status | What lands | Pass mark |
+|---|---|---|---|
+| PR0 scaffold | done (uncommitted) | binaries, chart, Makefile, ECR images, k3s playground | both pods Running on the GPU cluster |
+| PR1 tracer + baseline | done (uncommitted) | `mwctl coldstart`, arms a–h | baseline.md |
+| PR4 node store | done (uncommitted) | `internal/manifest`, `internal/source{,/dir,/hf}`, `internal/store` with `Ensure`, `Scan`, `Path`, `Lock`, `Remove`, `Resident`, `Warm`; `hack/storefetch` | crash test converges over 200 kills; second fetch does no reads; checksums match HF |
+| PR2 API types | done (uncommitted) | `ModelCache` (+`spec.warm: None\|OnMount`), `ModelRevision` (+`status.mirror`), `NodeCache` (+`status.io`, `revisions[].residentBytes`) | invalid objects rejected by the API server |
+| PR3a resolver | done (uncommitted) | `internal/controller/modelcache`: `ModelCache` → shared `ModelRevision` named `hf-<16hex>`, per-namespace authorization (own token, 24 h recheck, revoke on 401/404), Pin, unreferenced-revision GC | live: two namespaces share one revision; gated repo without a token is Unauthorized; GC deletes the revision after the caches go |
+| PR3b mirror | next | mirror Job copies origin to the in-region bucket and verifies; `internal/source/s3`; `ModelRevision.status.mirror` | revision Ready with `status.mirror` set |
+| PR5 agent | | `NodeCache` reconciler fetching from the mirror; `diskReadBps`/`mirrorReadBps` probe at startup | kill mid-fetch resumes and reaches Ready |
+| PR6 placement + labels | | waves, ready labels, startup taint | as below |
+| PR7 CSI | | read-only bind mount, namespace check | as below |
+| PR7b warm-on-mount | | publish starts a reader pod (no memory limit) that runs `store.Warm`; `residentBytes` reported | vLLM weight load ≤ 2 s; total ≤ 104 s (arm h) |
+| PR8 webhook | review-gated | annotation contract | as below |
+| PR9 metrics | | per-pod coldstart | as below |
+| PR10 MVP proof | | e2e + benchmark | ≤ 104 s and ≥ 15 s better than arm b, same node class |
+
+Gated repos: the HF model API returns 200 and the full file list without a token. Only file downloads return 401 (`X-Error-Code: GatedRepo`). So `hf.Resolve` also HEADs one file for gated repos, and PR3's per-namespace authorization must rely on that, not on the API call.
+
+Store change from the original PR4 text: chunks are written in place into one preallocated `tmp/<blob>/data` file with per-chunk `.done` markers, then hashed in one sequential pass. Concatenating `.part` files would double the writes on a disk that only does 345 MB/s.
+
+Directly after PR10: compile cache (`CompileCache`, measured 16 s), then the image-file warming experiment (measured 28 s).
+
+
+
+| Existing | What it does | Where ModelWarm differs |
+|---|---|---|
+| Hugging Face Hub cache | Per-process cache on one filesystem | No cluster view, placement, or scheduling |
+| KServe `LocalModelCache` | Node-group prefetch for KServe `InferenceService` | Works only with KServe. ModelWarm works with any engine and workload kind (Deployment, LWS, llm-d, KServe) and adds rollout coordination and cold-start tracing |
+| llm-d | Inference routing and serving | Has no artifact lifecycle. ModelWarm should sit below it as a complement |
+| Dragonfly, Fluid | P2P or dataset distribution | Could become a ModelWarm transport backend. They are not competitors at the orchestration layer |
+| AWS EKS GenAI cold-start sample | Reference architecture | A pattern, not a controller |
+| Kubernetes `ImageVolume` plus OCI model artifacts (KServe Modelcars) | Read-only mount of an OCI artifact. The runtime handles dedup and registry auth | A transport that needs models repackaged as OCI. It has no placement, prefetch waves, or tracing. ModelWarm should use it as a backend, not compete with it |
+| Run:ai Model Streamer (`vllm --load-format runai_streamer`) | Streams safetensors from S3/GCS directly into GPU memory | Can make node-local caching unnecessary for in-region object storage. This is the strongest threat to the premise |
+
+Premise risk: KServe's LocalModelCache already covers part of steps 2 and 5, and Run:ai Model Streamer may make local copies unnecessary when weights sit in-region in object storage. The wedge is engine-agnostic coordination plus measurement. Phase 0 tests this premise first. It runs three arms: cold HF download, in-region S3 with `runai_streamer`, and a warm local copy. If the streamer arm comes close to the warm arm, node-local prefetch is not the wedge, and priorities move to compile caches, rollout coordination, and tracing.
+
+## Core data shapes
+
+Every later phase depends on these, so they come first.
+
+### Objects and who writes them
+
+Each object has one writer per field set. No two actors write the same object section.
+
+| Object | Scope | Spec written by | Status written by | Count |
+|---|---|---|---|---|
+| `ModelCache` | Namespaced (the tenant's intent) | User | Controller | One per model a tenant wants warm |
+| `ModelRevision` | Cluster (immutable artifact identity) | Controller, once | Controller | One per (source, resolved commit, file filter) |
+| `NodeCache` | Cluster, named after the node | Controller (desired revisions) | That node's agent only | One per node in scope |
+| Node labels `rev.modelwarm.io/<hash>=ready` | Node | Controller only | n/a | One label per (node, ready revision) |
+
+Why this shape:
+- **ModelRevision is the dedup key.** Two namespaces caching the same repo at the same commit share one revision and one copy of the bytes on disk. The name is `hash(source, commit, include filter)`, so creating it twice changes nothing.
+- **NodeCache gives each agent its own object.** Each agent watches one object (field selector `metadata.name=<node>`) and writes only its status. With 1000 nodes this means 1000 small watches and no shared status lists. The controller aggregates counts into `ModelCache.status`.
+- **No per-file or per-(model, node) objects.** File manifests live inside `ModelRevision` (a typical model has under 100 files). Per-node state is a list inside `NodeCache`. This keeps etcd object counts at O(nodes + revisions).
+- **Node labels are a projection** of `NodeCache.status`, written by the controller. The agent never gets node patch rights. Standard `nodeAffinity` then works with no custom scheduler. A label exists only for revisions some live `ModelCache` currently needs, and each node is capped (default 16). Every Node patch fans out to all Node watchers, so label churn is a cost to measure (PR6), not free.
+- **Authorization is per namespace, not per revision.** Sharing bytes across namespaces is safe only if each namespace proves origin access with its own token before it binds to a shared `ModelRevision`. The controller keeps the list of authorized namespaces in `ModelRevision.status.authorizedNamespaces`.
+- **`ModelRevision` lifetime is refcounted by the controller.** A cluster-scoped object cannot take an ownerReference to a namespaced one. The controller deletes a revision once no `ModelCache` references it and no pod pins it, after a TTL.
+
+### API sketch (v1alpha1)
+
+```yaml
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelCache
+metadata: {name: llama-8b, namespace: team-a}
+spec:
+  source:
+    huggingFace:
+      repo: meta-llama/Llama-3.1-8B
+      revision: main                     # branch, tag, or commit
+      include: ["*.safetensors", "*.json", "tokenizer*"]
+      tokenSecretRef: {name: hf-token, key: token}
+  revisionPolicy: Pin                    # Pin: resolve once. Track (Phase 2): re-resolve on an interval
+  placement:
+    nodeSelector: {nvidia.com/gpu.present: "true"}
+  strategy: Prefetch                     # OnDemand comes in Phase 2
+  rollout: {maxConcurrentNodes: 4}       # limits origin load and rate limiting
+  integrity: {verify: Checksum}          # Signature comes in Phase 5
+status:
+  resolvedRevision: modelrevision/hf-3f9a1c...   # ModelRevision name
+  commit: 0e9e39f249a16976918f6564b8830bc894c89659
+  totalBytes: 16060522496
+  nodes: {desired: 12, ready: 9, fetching: 2, failed: 1}
+  conditions: [Resolved, Ready, Degraded]
+---
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelRevision                       # cluster-scoped, immutable spec
+metadata: {name: hf-3f9a1c7d2e44b0a1}
+spec:
+  source: {huggingFace: {repo: meta-llama/Llama-3.1-8B, commit: 0e9e39f...}}
+  files:
+    - {path: model-00001-of-00004.safetensors, size: 4976698672, digest: "sha256:..."}
+    - {path: config.json, size: 826, digest: "gitsha1:..."}   # non-LFS files carry a git blob sha1
+  manifestDigest: sha256:...              # digest of the canonical file list
+---
+apiVersion: modelwarm.io/v1alpha1
+kind: NodeCache                           # cluster-scoped, name == node name
+metadata: {name: ip-10-0-3-17}
+spec:
+  revisions:
+    - name: hf-3f9a1c7d2e44b0a1
+      authorizedNamespaces: [team-a, team-b]     # checked by the CSI driver at mount time
+      credentialsSecret: mw-cred-hf-3f9a1c7d     # controller-mirrored copy in modelwarm-system, see Security
+status:
+  capacityBytes: 1800000000000
+  freeBytes: 1200000000000
+  revisions:
+    - {name: hf-3f9a1c7d2e44b0a1, phase: Ready, bytes: 16060522496, verifiedAt: ..., fetchSeconds: 212, inUse: 2}
+```
+
+### On-node layout
+
+Disk is the source of truth, so an agent restart rebuilds its state from disk.
+
+```
+/var/lib/modelwarm/
+  blobs/<alg>/ab/abcdef…         content-addressed by algorithm (sha256 for LFS, gitsha1 for small files)
+  revisions/<rev>/<path>         hardlinks into blobs/
+  revisions/<rev>/.complete      written last, holds manifestDigest; its presence means Ready
+  tmp/<digest>/<chunk>.part      one file per range chunk, so resume needs no bitmap
+  tmp/<digest>/<chunk>.done      a chunk counts only once this marker exists
+```
+
+Chunks are concatenated in order and hashed in one sequential pass before the rename. Parallel chunk writes and a streaming hash do not mix. `inUse` is rebuilt on startup from `/proc/self/mountinfo` (bind mounts under the kubelet pod dirs), not kept in memory. `Remove(rev)` and `NodePublishVolume` take the same per-revision lock, and remove refuses while any mount exists.
+
+Each step converges when run again. A blob is downloaded to `tmp/`, verified, then renamed into `blobs/`. A revision is linked, then marked with `.complete`. A crash at any point leaves either a resumable `.part` or an unmarked revision dir, and the next pass finishes it.
+
+### How pods consume a model: CSI, not hostPath
+
+The agent doubles as a CSI node plugin. A pod gets an inline ephemeral CSI volume:
+
+```yaml
+volumes:
+  - name: model
+    csi: {driver: modelwarm.io, readOnly: true, volumeAttributes: {revision: hf-3f9a1c7d2e44b0a1}}
+```
+
+`NodePublishVolume` bind-mounts `revisions/<rev>` read-only. It refuses when `.complete` is missing, and it refuses when the pod's namespace (from `podInfoOnMount`) is not in that revision's `authorizedNamespaces`. The volume attributes are user-writable, and revision names are predictable. So the webhook alone cannot be the access check. Anyone can write the CSI volume by hand and skip the annotation, and the driver is the one place that cannot be bypassed. This is a day-one decision because:
+- Pod Security `restricted` forbids `hostPath` but allows `csi`. A hostPath MVP would have to be migrated later.
+- Each mount gives exact in-use tracking per node, which garbage collection needs.
+- An on-demand fetch (Phase 2) fits behind the same call.
+
+Users do not write that volume by hand. A mutating webhook expands one annotation:
+
+```yaml
+metadata:
+  annotations:
+    modelwarm.io/cache: llama-8b          # ModelCache in the pod's namespace
+    modelwarm.io/mount-path: /models/llama   # optional
+```
+
+The webhook then:
+1. Resolves the cache to its current `ModelRevision` and pins that name on the pod (`modelwarm.io/revision`). A rollout never mixes revisions inside a pod.
+2. Adds the CSI volume and its mount.
+3. Adds a required `nodeAffinity` on the cache's `placement.nodeSelector`, which Karpenter and Cluster Autoscaler can satisfy, and a preferred affinity on `rev.modelwarm.io/<hash>=ready`. A required affinity on the ready label would deadlock scale-up, because no new node can be created with that label.
+4. New nodes that match a placement selector join with the startup taint `modelwarm.io/warming:NoSchedule` (Karpenter `startupTaints`, or a kubelet flag). The controller removes the taint once every cache placed on the node is Ready. So pods never land on a cold node, and scale-up still works.
+5. Sets `HF_HUB_OFFLINE=1` and `MODELWARM_MODEL_PATH`. The engine reads the model only if its args point at that path (for example `vllm serve $(MODELWARM_MODEL_PATH)`). The webhook does not rewrite container args. The quickstart shows the one line the user changes.
+6. Rejects the pod when its namespace has no matching `ModelCache`. A tenant cannot mount another tenant's gated model just because the bytes are on the node.
+
+## Repository layout
+
+```
+api/v1alpha1/              CRD types plus CEL validation
+cmd/controller/            control plane (leader-elected)
+cmd/agent/                 DaemonSet: fetcher, store, CSI node plugin
+cmd/mwctl/                 CLI: coldstart tracer, status, explain
+internal/source/hf/        revision resolution, manifests, ranged downloads
+internal/store/            content-addressed node store (pure library)
+internal/controller/       modelcache, placement, nodelabels, coldstart
+internal/agent/            nodecache reconciler, csi server
+internal/webhook/          pod mutation and validation
+charts/modelwarm/          Helm chart
+test/e2e/  test/scale/     kind e2e, kwok scale harness
+```
+
+Stack: Go, kubebuilder and controller-runtime, CSI spec v1, Prometheus metrics, Helm. Tests use envtest, kind (CPU, tiny model), kwok (scale), and one real GPU node pool for perf numbers.
+
+## Phases
+
+| Phase | Outcome | Proves |
+|---|---|---|
+| 0 Baseline | Scaffold plus `mwctl coldstart` tracer | Where cold-start time goes today, measured |
+| 1 MVP (v0.1) | Prefetch, verify, node-local store, CSI, webhook, metrics | A pod on a warm node skips the download phase |
+| 2 Lifecycle | Rollout coordination, autoscaling, GC, on-demand, Track policy | New revisions and new nodes are warm before traffic needs them |
+| 3 Distribution | One origin fetch per blob per cluster: P2P between agents, S3/GCS mirror tier, OCI and S3 sources | Fetch cost does not grow with node count |
+| 4 Compile caches | Keyed capture and distribution of vLLM, torch.compile, Triton, TRT-LLM, and Neuron caches | The warmup and compile phase shrinks |
+| 5 Ecosystem | Weight-load phase tracing per engine, KServe/LWS/llm-d integrations, model signing (OpenSSF model-signing), multi-cluster | Production readiness |
+
+Phases 2 to 5 are outlined at the end. Phases 0 and 1 are broken into PRs below.
+
+## Phase 0 and 1: PRs in landing order
+
+```
+PR0 scaffold
+ ├── PR1 coldstart tracer + baseline      (independent)
+ ├── PR2 API types ──┬── PR3 HF resolver + ModelRevision controller ──┐
+ │                   │                                                ├── PR6 placement controller + node labels ──┐
+ └── PR4 node store ─┴── PR5 agent (NodeCache reconciler) ────────────┘                                          │
+                                         └── PR7 CSI node plugin ──────────────────────── PR8 webhook ◄──────────┘
+PR1 + PR8 ── PR9 metrics + per-pod coldstart
+PR8 + PR9 ── PR10 e2e, GPU benchmark, v0.1.0 release
+```
+
+After PR0, PR1, PR2, and PR4 can run in parallel. PR8 changes the user-facing interaction (the annotation contract), so it waits for operator review before merge.
+
+### PR0: Scaffold
+- [ ] Depends on: nothing
+- [ ] Files: `go.mod`, `Makefile`, `PROJECT`, `cmd/*/main.go` stubs, `.github/workflows/ci.yaml`, `charts/modelwarm/` skeleton, `test/e2e/kind.yaml`
+- [ ] Change: kubebuilder layout, lint (golangci-lint), unit and envtest jobs, kind e2e job that installs the chart
+- [ ] Result: `make test e2e` is green on an empty operator
+- [ ] Verify: unit (CI green). Live: `helm install` on kind and both pods Running. Perf: n/a
+
+### PR1: `mwctl coldstart` tracer and baseline
+- [ ] Depends on: PR0
+- [ ] Files: `cmd/mwctl/`, `internal/coldstart/`
+- [ ] Change: For a pod, build a phase timeline from pod conditions, events, and container state: scheduling wait, image pull, init, container start to Ready. Add optional log-marker parsers for vLLM ("Loading weights took", "torch.compile") so download, weight load, and compile get separated. Output as a table and JSON.
+- [ ] Result: `mwctl coldstart -n x pod/y` prints the breakdown. It works on any cluster without ModelWarm installed, so it is useful on day one.
+- [ ] Verify: unit with recorded event and log fixtures. Live: vLLM with Qwen2.5-0.5B on kind, phases sum to within 2% of pod creation to Ready. Perf: record the **baseline** in `docs/baseline.md`, with 5 runs each and median and spread. Use one GPU node, with the image cached. There are three arms: (a) cold HF download, (b) in-region S3 with `--load-format runai_streamer`, (c) weights already on local NVMe. Run Llama-3.1-8B (or ungated Qwen2.5-7B) on every arm on a g6.2xlarge (L4). A 70B model cannot load on an L4, so the large-artifact case (about 140 GB) measures only fetch, verify, and mount time. Every later perf box compares against arm (a). The **premise gate**: if (b) is within 20% of (c), node-local prefetch is not the wedge. Stop and replan before PR4.
+
+### PR2: API types
+- [ ] Depends on: PR0
+- [ ] Files: `api/v1alpha1/*`, `config/crd/`, `docs/api.md`
+- [ ] Change: `ModelCache`, `ModelRevision`, `NodeCache` as above. CEL rules: exactly one source, `ModelRevision.spec` immutable, `maxConcurrentNodes >= 1`. Status conditions follow the standard `metav1.Condition` shape.
+- [ ] Result: CRDs install, and invalid objects are rejected by the API server
+- [ ] Verify: unit (envtest create and update matrix for valid and invalid objects). Live: `kubectl apply` of the README example on kind. Perf: n/a
+
+### PR3: HF resolver and ModelRevision controller
+- [ ] Depends on: PR2
+- [ ] Files: `internal/source/hf/`, `internal/controller/modelcache/`
+- [ ] Change: Resolve `revision` to a commit through `/api/models/{repo}/revision/{rev}?blobs=true`, apply the `include` filter, and build the manifest (LFS files get sha256, the rest get git blob sha1). Create the `ModelRevision` idempotently by content name, set `ModelCache.status.resolvedRevision`, and handle gated repos and token errors as conditions, not crashes. Each `ModelCache` resolves with **its own** token. Its namespace is added to `ModelRevision.status.authorizedNamespaces` only after that call succeeds, and the check repeats every 24h. A namespace without access never binds to an existing revision. Unreferenced revisions are deleted after a TTL.
+- [ ] Result: applying a `ModelCache` yields a pinned `ModelRevision` with a full manifest. A second namespace without a valid token gets `Resolved=False, reason=Unauthorized`, even though the revision exists.
+- [ ] Verify: unit with recorded HTTP fixtures (public, gated, missing revision, 429). Live: real HF against a public repo, commit equals `huggingface_hub`'s answer. Perf: n/a
+
+### PR4: Node store library
+- [ ] Depends on: PR0
+- [ ] Files: `internal/store/`
+- [ ] Change: Content-addressed store as laid out above. Resumable ranged download with parallel chunks per file, streaming hash verification, temp-then-rename, hardlinked revision dirs, `.complete` marker, `Scan()` that rebuilds inventory from disk, and `Remove(rev)` that keeps blobs other revisions still reference.
+- [ ] Result: a pure library with no Kubernetes imports
+- [ ] Verify: unit plus a crash test that kills the process at random points across 200 runs and asserts that the next run converges with no corrupt blob. A flipped byte must fail verification. Live: fetch Qwen2.5-0.5B from HF to a temp dir. Perf: throughput on one GPU node for the 8B model vs `hf download` on the same node, with `HF_HUB_DISABLE_XET=1` so both use plain HTTP. Fail if under 90% of it. Run `hf download` with Xet as well and record the gap. Xet support is a Phase 3 transport question.
+
+### PR5: Agent, NodeCache reconciler
+- [ ] Depends on: PR2, PR4
+- [ ] Files: `cmd/agent/`, `internal/agent/nodecache/`, chart DaemonSet
+- [ ] Change: Watch only its own `NodeCache`, diff `spec.revisions` against `store.Scan()`, fetch what is missing (reading the token from the controller-mirrored Secret in `modelwarm-system`. The agent's RBAC allows Secret reads only in that namespace), report phase, bytes, and free space in status. Status writes are rate-limited (at most 1 per 5s while fetching).
+- [ ] Result: hand-writing a `NodeCache.spec` makes the files appear and the status go Ready
+- [ ] Verify: unit with a fake store. Live: kind, delete the agent pod mid-download, and it resumes and reaches Ready. Perf: n/a (covered by PR4)
+
+### PR6: Placement controller and node labels
+- [ ] Depends on: PR3, PR5
+- [ ] Files: `internal/controller/placement/`, `internal/controller/nodelabels/`
+- [ ] Change: For each `ModelCache`, select nodes by `placement.nodeSelector`, skip nodes without enough free bytes, and add the revision to their `NodeCache.spec` in waves of `maxConcurrentNodes`. Aggregate `NodeCache.status` into `ModelCache.status.nodes`. Project Ready entries onto node labels with server-side apply under one field manager. Remove the `modelwarm.io/warming` startup taint once every cache placed on the node is Ready. Mirror one credential Secret per revision into `modelwarm-system`, and write `authorizedNamespaces` into `NodeCache.spec`. Removing a `ModelCache` removes its revision from specs once no other cache references it.
+- [ ] Result: one `ModelCache` warms every matching node, wave by wave, and labels them
+- [ ] Verify: unit (placement as a pure function: nodes plus caches in, desired specs out). Live: kind with 3 workers, 2 labelled `gpu`, so exactly 2 get the label. A pod requiring the cache with 0 warm nodes plus a new tainted node does not deadlock. The node warms, the taint lifts, and the pod schedules. Perf: kwok with 1000 nodes, 200 caches, and up to 16 ready labels per node. Measure initial-sync time, apiserver write QPS, and Node watch events per second during a full rollout wave (every cache bumps revision). Fail if steady-state writes are above 5 QPS with no changes, full convergence takes over 60s (agents simulated), or a rollout wave produces more than 2 Node patches per node per revision change.
+
+### PR7: CSI node plugin
+- [ ] Depends on: PR5
+- [ ] Files: `internal/agent/csi/`, chart `CSIDriver` object, registrar sidecar
+- [ ] Change: Identity and Node services. `NodePublishVolume` does a read-only bind mount of `revisions/<rev>` and returns `FAILED_PRECONDITION` when it is not complete. `NodeUnpublishVolume` unmounts. Mount refcounts are recorded as `inUse` in NodeCache status.
+- [ ] Result: a pod with the inline CSI volume sees the model files read-only
+- [ ] Verify: unit (publish and unpublish are idempotent, and a repeat call is a no-op). Live: kind pod lists the files, a write fails with EROFS, and the pod passes PSA `restricted`. Perf: mount latency under 1s at p99 over 50 mounts.
+
+### PR8: Pod webhook (review-gated)
+- [ ] Depends on: PR6, PR7
+- [ ] Files: `internal/webhook/`, chart webhook config with cert-manager or self-signed cert rotation
+- [ ] Change: the annotation contract above, covering volume, mount, affinity, env, and the revision pin. It denies pods whose namespace has no matching `ModelCache`. `matchConditions` select only pods with the annotation or a `modelwarm.io` CSI volume, so unrelated pods never reach the webhook. Matched pods use `failurePolicy: Fail`. During an outage an annotated pod is rejected, not started without its model and its offline env. A validating rule denies hand-written `modelwarm.io` volumes whose revision the namespace may not use (the CSI check is still the real guard).
+- [ ] Result: one annotation on any Deployment gives a pod that lands on a warm node and reads a local model
+- [ ] Verify: unit (golden mutated pods). Live: vLLM Deployment on kind with the annotation, scaled 1 to 3, and every pod starts with no network fetch (egress to huggingface.co blocked by NetworkPolicy during the test). Perf: n/a (PR10)
+
+### PR9: Metrics and per-pod cold-start reporting
+- [ ] Depends on: PR1, PR8
+- [ ] Files: `internal/controller/coldstart/`, `internal/metrics/`, `charts/modelwarm/dashboards/`
+- [ ] Change: Agent metrics cover bytes fetched, fetch duration per revision, verify failures, and free disk. Controller metrics cover nodes ready per cache and time from cache creation to N ready. Annotated pods get the PR1 tracer automatically, which emits `modelwarm_coldstart_phase_seconds{phase,cache}` and writes the breakdown as a pod annotation. Ships with a Grafana dashboard.
+- [ ] Result: cold-start breakdown for every managed pod, with no manual tracing
+- [ ] Verify: unit. Live: the dashboard on kind shows the PR8 scenario. Perf: n/a
+
+### PR10: MVP proof and v0.1.0
+- [ ] Depends on: PR8, PR9
+- [ ] Files: `test/e2e/`, `docs/quickstart.md`, `docs/results-v0.1.md`, release workflow
+- [ ] Change: full e2e suite in CI on kind, GPU benchmark script, tagged release with images and chart
+- [ ] Result: `helm install` and a two-object quickstart (ModelCache plus annotated Deployment) work from the README
+- [ ] Verify: Live: the quickstart works from scratch on a fresh kind cluster. Perf: same 8B setup as the PR1 baseline, 5 runs, scaling a replica onto a prefetched node. The pass predicate is that the model-fetch phase is gone (under 2s) and total time-to-Ready drops by at least the baseline's fetch phase minus 10%. If the drop is smaller, explain the number before release.
+
+## Later phases (outline, planned in detail when Phase 1 lands)
+
+**Phase 2: lifecycle and scheduling coordination**
+- Rollout detection. Watch workloads that carry the annotation (Deployment, StatefulSet, LWS, KServe ISVC). When the template points to a new revision, prefetch it to the nodes running the old one before pods roll. A scheduling gate (`modelwarm.io/model-ready`) holds new pods until the revision is Ready on enough nodes.
+- Autoscaling. A `modelwarm.io/warming:NoSchedule` startup taint (Karpenter `startupTaints`) on new GPU nodes, removed by the controller when required caches are Ready. Nodes then join already warm.
+- Capacity and GC. LRU eviction of unpinned revisions that are not in use, with watermarks and a per-cache `priority`.
+- `strategy: OnDemand`. CSI publish triggers the fetch on a miss and returns retryable until done.
+- `revisionPolicy: Track`, with old revisions kept until no pod pins them. Pinning at pod admission means one ReplicaSet can mix revisions when the cache moves mid-scale. Track mode instead pins on the workload template (the controller writes `modelwarm.io/revision` into the pod template), so a new revision is a normal rollout. In Phase 1, changing `spec.source.revision` on a live `ModelCache` has the same skew. It is documented as unsupported, and the fix is to create a new cache.
+
+**Phase 3: cluster-level dedup and distribution**
+- One origin fetch per blob per cluster. Agents serve verified blobs to peers over mTLS. The controller hands each fetch wave a peer list (seeded first, fan-out after). Digests are verified end to end, so peers need no trust for integrity. Authorization still applies. A peer serves a blob only to a node whose `NodeCache.spec` lists a revision containing it, checked through the node identity in the mTLS cert.
+- An optional L2 mirror in S3/GCS (pull-through) for many clusters and offline or air-gapped use.
+- More sources: S3/GCS buckets, OCI artifacts (and Kubernetes ImageVolume as a consumption backend).
+- Pluggable transport, so Dragonfly can be the P2P layer instead of the built-in one.
+
+**Phase 4: compile and runtime caches**
+- A `CompileCache` keyed by (revision, engine and version, GPU SKU, driver/CUDA, TP/PP, dtype, max-model-len). A wrong key means a silent slowdown or crash, so the key schema is the main design work.
+- Capture from the first successful pod start (the agent harvests the engine's cache dir from a CSI read-write overlay), publish as a blob set, and prefetch to matching nodes like weights.
+
+**Phase 5: depth and ecosystem**
+- Weight-load and warmup tracing per engine (vLLM, SGLang, TGI, TRT-LLM), and `mwctl explain` that names the bottleneck for a slow pod.
+- KServe, LWS, and llm-d integration docs and adapters. Model signature verification. Multi-tenant quotas. Multi-cluster inventory.
+
+## Scale envelope (design targets, checked by `test/scale`)
+
+- 1000 GPU nodes, 200 ModelCaches, 50 revisions per node, with no full-list status writes and no per-file objects.
+- Agents watch one object each. The controller uses informers filtered by label or field and batches status writes.
+- Origin load is bounded by `maxConcurrentNodes` in Phase 1 and by peer fan-out in Phase 3.
+- The controller is leader-elected and stateless. Everything rebuilds from API objects plus on-node disk.
+
+## Open risks
+
+- **HF rate limits** for 100 GB+ models over many nodes. The Phase 1 mitigation is waves, and Phase 3 is the real fix.
+- **Token handling.** Decided for Phase 1. The agent never reads Secrets outside `modelwarm-system`. The controller mirrors one token per revision there, taken from an authorized namespace. Every agent can still read every mirrored token. Narrowing that to per-node access is open. Options are short-lived signed download URLs minted by the controller, or per-node Secrets checked through bound ServiceAccount token node claims.
+- **Hardlinks** need blobs and revisions on one filesystem. The agent checks this at startup and refuses to run otherwise.
+- **GPU budget for perf boxes.** PR1 and PR4 need one g6.2xlarge (L4). PR6's live test, PR8, and PR10 need two, because "scale onto the warm node and skip the cold one" needs a cold one. See ARCHITECTURE.md section 9 for the environment and costs.

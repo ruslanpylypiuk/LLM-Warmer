@@ -1,0 +1,55 @@
+{
+  "pod": "modelwarm-bench/baseline-a-1",
+  "node": "ip-10-92-1-179",
+  "container": "vllm",
+  "created": "2026-12-14T16:22:40+02:00",
+  "ready": "2026-12-14T16:28:37+02:00",
+  "total": 357000000000,
+  "phases": [
+    {
+      "phase": "scheduling",
+      "duration": 0,
+      "source": "condition PodScheduled"
+    },
+    {
+      "phase": "image-pull",
+      "duration": 0,
+      "source": "event Pulled: image already present"
+    },
+    {
+      "phase": "init",
+      "duration": 0,
+      "source": "initContainerStatuses"
+    },
+    {
+      "phase": "pod-setup",
+      "duration": 21000000000,
+      "source": "remainder until container start"
+    },
+    {
+      "phase": "model-download",
+      "duration": 96244740000,
+      "source": "vllm log: weights download"
+    },
+    {
+      "phase": "weight-load",
+      "duration": 18403153000,
+      "source": "vllm log: loading weights, model loading"
+    },
+    {
+      "phase": "engine-init",
+      "duration": 8000000000,
+      "source": "vllm log: cuda graphs"
+    },
+    {
+      "phase": "engine-other",
+      "duration": 199671403079,
+      "source": "remainder until last engine marker"
+    },
+    {
+      "phase": "ready-wait",
+      "duration": 13680703921,
+      "source": "until condition Ready"
+    }
+  ]
+}

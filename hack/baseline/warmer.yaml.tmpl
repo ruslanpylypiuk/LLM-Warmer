@@ -1,0 +1,22 @@
+# Arm h: reads the model shards into page cache starting at the same moment the vLLM pod is created.
+# Its own pod, no memory limit: the pages are charged to this cgroup, and when the pod exits the
+# kernel moves the charge to the parent cgroup, so the pages stay cached for the vLLM pod.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: warmer-__RUN__
+  namespace: modelwarm-bench
+  labels: {app: modelwarm-warmer}
+spec:
+  restartPolicy: Never
+  nodeSelector: {playground/pool: gpu1}
+  tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+  containers:
+    - name: warm
+      image: busybox:1.37
+      command: ["sh", "-c", "time cat /models/Qwen2.5-7B-Instruct/*.safetensors > /dev/null"]
+      resources: {requests: {cpu: 100m, memory: 64Mi}}
+      volumeMounts: [{name: models, mountPath: /models, readOnly: true}]
+  volumes:
+    - name: models
+      hostPath: {path: /mnt/nvme/scratch/models, type: Directory}
