@@ -55,15 +55,42 @@ spec:
         - name: agent
           image: {{ include "modelwarm.image" (dict "root" . "name" "agent") }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          args: [--store-dir=/var/lib/modelwarm, --workers={{ .Values.agent.workers }}]
+          args:
+            - --store-dir=/var/lib/modelwarm
+            - --workers={{ .Values.agent.workers }}
+            - --csi-socket=/csi/csi.sock
+            - --kubelet-dir={{ .Values.agent.kubeletDir }}
           env:
             - name: NODE_NAME
               valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
           ports: [{name: health, containerPort: 8081}]
           {{- include "modelwarm.probes" . | nindent 10 }}
           resources: {{- toYaml .Values.agent.resources | nindent 12 }}
-          # UID 0 only because the kubelet creates the hostPath store directory root-owned. Every capability is
-          # dropped: the agent writes only files it created itself.
+          # Privileged because the CSI plugin bind-mounts revisions into pods: mount(2) needs CAP_SYS_ADMIN, the
+          # runtime's default seccomp and AppArmor profiles deny it, and Kubernetes allows the Bidirectional
+          # propagation that carries the mount back to the kubelet only for privileged containers. UID 0 because the
+          # kubelet creates the hostPath dirs root-owned. The root filesystem stays read-only.
+          securityContext:
+            privileged: true
+            runAsUser: 0
+            runAsNonRoot: false
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - {name: store, mountPath: /var/lib/modelwarm}
+            - {name: plugin-dir, mountPath: /csi}
+            # The same path as on the host, because the kubelet passes target paths under it.
+            - {name: pods-dir, mountPath: {{ .Values.agent.kubeletDir }}/pods, mountPropagation: Bidirectional}
+        # Registers the plugin's socket with the kubelet. It needs no privilege: it only writes its own socket into
+        # the kubelet's registration dir.
+        - name: registrar
+          image: {{ .Values.agent.registrarImage }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - --csi-address=/csi/csi.sock
+            - --kubelet-registration-path={{ .Values.agent.kubeletDir }}/plugins/{{ include "modelwarm.csiDriver" . }}/csi.sock
+          resources:
+            requests: {cpu: 5m, memory: 16Mi}
+            limits: {memory: 64Mi}
           securityContext:
             runAsUser: 0
             runAsNonRoot: false
@@ -71,7 +98,28 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
           volumeMounts:
-            - {name: store, mountPath: /var/lib/modelwarm}
+            - {name: plugin-dir, mountPath: /csi}
+            - {name: registration-dir, mountPath: /registration}
       volumes:
         - name: store
           hostPath: {path: {{ .Values.agent.storeHostPath }}, type: DirectoryOrCreate}
+        - name: plugin-dir
+          hostPath: {path: {{ .Values.agent.kubeletDir }}/plugins/{{ include "modelwarm.csiDriver" . }}, type: DirectoryOrCreate}
+        - name: pods-dir
+          hostPath: {path: {{ .Values.agent.kubeletDir }}/pods, type: Directory}
+        - name: registration-dir
+          hostPath: {path: {{ .Values.agent.kubeletDir }}/plugins_registry, type: Directory}
+---
+# Pods mount a revision as an inline ephemeral volume. The kubelet passes the pod's namespace to the agent, which
+# checks it against the node's NodeCache.spec before it mounts anything.
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  name: {{ include "modelwarm.csiDriver" . }}
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+spec:
+  attachRequired: false
+  podInfoOnMount: true
+  volumeLifecycleModes: [Ephemeral]
+  # The files are read-only and shared by every pod that mounts the revision, so the kubelet never changes their owner.
+  fsGroupPolicy: None

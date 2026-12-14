@@ -105,15 +105,35 @@ The agent writes status at most once every 5 seconds while any fetch runs. Other
 | `io.diskReadBps` | Sustained read throughput of the store's disk, in bytes per second. At startup, the agent reads a 1 GiB probe file in the store root (`.probe`, written once and kept) with `O_DIRECT`, as 4 sequential streams of 1 MiB reads. It re-reads the file for 8 seconds and reports the last pass, because some disks read faster for a short while after being idle. Absent on systems without `O_DIRECT`. |
 | `io.mirrorReadBps` | Read throughput from the mirror, in bytes per second. The agent reads up to 512 MiB of the largest file of any mirrored revision in its spec, as `--workers` concurrent ranged reads. It does this once per start, before its first fetch. |
 | `io.measuredAt` | When the last of the two was measured. |
-| `revisions[]` | One entry per `spec.revisions[]`, in spec order. A revision that leaves the spec loses its entry, and its files are deleted. |
+| `revisions[]` | One entry per `spec.revisions[]`, in spec order. A revision that leaves the spec loses its entry, and its files are deleted, unless a pod still mounts it. Then it keeps an entry after the spec's, with `inUse` and the message `not in spec; kept until no pod mounts it`, and its files are deleted after the last pod unmounts it. No new pod can mount it. |
 | `revisions[].phase` | `Pending`: the `ModelRevision` does not exist, or is not mirrored yet (see `message`). `Fetching`: the agent is reading from the mirror. `Ready`: every file is on disk and verified. `Failed`: the last attempt failed. The agent retries after 10 s, doubling up to 5 minutes. A `ModelRevision` whose manifest is invalid fails and is never fetched. |
 | `revisions[].bytes` | How much of the revision is on disk, including fetched chunks of files not yet verified. |
 | `revisions[].residentBytes` | For a `Ready` revision, how much of it is in the node's page cache. |
 | `revisions[].verifiedAt` | When the store marked the revision complete, after verifying every file. |
 | `revisions[].fetchSeconds` | How long the last fetch took. After an agent restart, this covers only the resumed part. |
-| `revisions[].inUse` | How many pods have the revision mounted (from PR7). |
+| `revisions[].inUse` | How many pods mount the revision. The agent reads it from the node's mount table on every pass, so it survives an agent restart. |
 | `revisions[].message` | A human-readable reason for `Pending` and `Failed`. |
 | `conditions` | Standard conditions, keyed by `type`. |
+
+## Mounting a model in a pod
+
+The agent is also the node's CSI plugin, driver `modelwarm.io`. A pod mounts a revision as an inline ephemeral volume:
+
+```yaml
+volumes:
+  - name: model
+    csi: {driver: modelwarm.io, readOnly: true, volumeAttributes: {revision: hf-a77369b4fff58a82}}
+```
+
+The volume is a read-only view of the revision's directory, the files at their manifest paths. The pod needs no privilege, and Pod Security `restricted` allows the volume. The agent refuses the mount, and the pod waits in `ContainerCreating` with a `FailedMount` event, when:
+
+| Code | Why |
+|---|---|
+| `InvalidArgument` | `readOnly` is not `true`, the volume is a block volume, or `revision` is not a valid revision name. |
+| `PermissionDenied` | The pod's namespace is not in `authorizedNamespaces` of that revision in this node's `NodeCache.spec`, or the revision is not in the spec. This is checked first, so it does not tell whether the revision is on the node. |
+| `FailedPrecondition` | The revision is in the spec but not complete on this node yet. The kubelet retries. |
+
+For example: `MountVolume.SetUp failed for volume "model" : rpc error: code = PermissionDenied desc = namespace mw-test-b may not mount revision hf-a77369b4fff58a82 on node ip-10-92-1-208`.
 
 ## Placement
 

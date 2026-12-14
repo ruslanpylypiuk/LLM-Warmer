@@ -34,6 +34,8 @@ type env struct {
 	root string
 	r    *Reconciler
 	now  time.Time
+	// inUse answers the reconciler's mount counts; nil means nothing is mounted.
+	inUse func() map[manifest.RevisionName]int32
 }
 
 func newEnv(t *testing.T, objs ...client.Object) *env {
@@ -50,7 +52,13 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 		t.Fatal(err)
 	}
 	mirror := func(loc s3.Location) source.Source { return s3.New(e.srv.Client(), loc, s3.Options{}) }
-	e.r = New(t.Context(), e.c, st, mirror, Config{NodeName: node, Workers: 2, DiskReadBps: 345e6}, func() time.Time { return e.now })
+	inUse := func() (map[manifest.RevisionName]int32, error) {
+		if e.inUse == nil {
+			return nil, nil
+		}
+		return e.inUse(), nil
+	}
+	e.r = New(t.Context(), e.c, st, mirror, Config{NodeName: node, Workers: 2, DiskReadBps: 345e6, InUse: inUse}, func() time.Time { return e.now })
 	t.Cleanup(func() {
 		e.r.fetcher.wait()
 		st.Close()
@@ -163,6 +171,75 @@ func TestSpecMakesFilesAppearAndRemovalDeletesThem(t *testing.T) {
 	}
 	if n := len(e.nodeCache().Status.Revisions); n != 0 {
 		t.Errorf("status lists %d revisions, want 0", n)
+	}
+}
+
+func TestMountedRevisionIsKeptUntilTheLastPodUnmounts(t *testing.T) {
+	rev, m := revisionOf(t, "hf-qwen", true, weights)
+	e := newEnv(t, rev)
+	e.upload(m, weights)
+	e.setSpec("hf-qwen")
+	e.reconcile()
+	e.reconcile()
+	name, _ := manifest.ParseRevisionName("hf-qwen")
+	dir := filepath.Join(e.root, "revisions", "hf-qwen")
+	mounted := map[manifest.RevisionName]int32{name: 2}
+
+	e.inUse = func() map[manifest.RevisionName]int32 { return mounted }
+	e.reconcile()
+	if got := e.status("hf-qwen"); got.Phase != v1alpha1.PhaseReady || got.InUse != 2 {
+		t.Fatalf("mounted by two pods: %+v, want Ready with inUse 2", got)
+	}
+
+	e.setSpec()
+	e.reconcile()
+	got := e.status("hf-qwen")
+	if got.Phase != v1alpha1.PhaseReady || got.InUse != 2 || got.Message != msgKept || got.VerifiedAt == nil {
+		t.Fatalf("left the spec while mounted: %+v, want Ready, inUse 2, %q", got, msgKept)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("revision dir while mounted: %v", err)
+	}
+
+	e.inUse = nil
+	e.reconcile()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("revision dir after the last unmount: err = %v, want not exist", err)
+	}
+	if n := len(e.nodeCache().Status.Revisions); n != 0 {
+		t.Errorf("status lists %d revisions after removal, want 0", n)
+	}
+}
+
+// A publish can land after the reconcile read the mounts and before it removes the revision. The removal checks again
+// under the revision's lock and keeps it.
+func TestPublishBetweenDecideAndRemoveKeepsTheRevision(t *testing.T) {
+	rev, m := revisionOf(t, "hf-qwen", true, weights)
+	e := newEnv(t, rev)
+	e.upload(m, weights)
+	e.setSpec("hf-qwen")
+	e.reconcile()
+	e.reconcile()
+	name, _ := manifest.ParseRevisionName("hf-qwen")
+	e.setSpec()
+	calls := 0
+	e.inUse = func() map[manifest.RevisionName]int32 {
+		calls++
+		if calls == 1 {
+			return nil
+		}
+		return map[manifest.RevisionName]int32{name: 1}
+	}
+	e.reconcile()
+	if calls != 2 {
+		t.Fatalf("mounts read %d times, want twice: once to decide, once under the lock", calls)
+	}
+	if _, err := os.Stat(filepath.Join(e.root, "revisions", "hf-qwen")); err != nil {
+		t.Fatalf("revision removed under a pod that mounted it: %v", err)
+	}
+	e.reconcile()
+	if got := e.status("hf-qwen"); got.InUse != 1 || got.Message != msgKept {
+		t.Errorf("next pass: %+v, want kept with inUse 1", got)
 	}
 }
 

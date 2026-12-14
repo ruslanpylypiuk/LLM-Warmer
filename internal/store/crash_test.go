@@ -94,8 +94,8 @@ func TestCrashChild(t *testing.T) {
 		for _, err := range []error{
 			s.Ensure(context.Background(), ra, mA, src, o),
 			s.Ensure(context.Background(), rb, mB, src, o),
-			s.Remove(ra),
-			s.Remove(rb),
+			s.Remove(ra, nil),
+			s.Remove(rb, nil),
 		} {
 			if err != nil {
 				fail(err)
@@ -193,7 +193,7 @@ func TestCrashConverges(t *testing.T) {
 		t.Errorf("tmp holds %d entries after convergence, want 0", len(entries))
 	}
 	for _, r := range revs {
-		if err := s.Remove(r.name); err != nil {
+		if err := s.Remove(r.name, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

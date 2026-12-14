@@ -322,7 +322,7 @@ func TestRemoveKeepsBlobsOtherRevisionsLink(t *testing.T) {
 	if n := blobCount(t, root); n != 3 {
 		t.Fatalf("%d blobs, want 3", n)
 	}
-	if err := s.Remove(a); err != nil {
+	if err := s.Remove(a, nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := blobCount(t, root); n != 2 {
@@ -332,17 +332,39 @@ func TestRemoveKeepsBlobsOtherRevisionsLink(t *testing.T) {
 	if _, err := s.Path(a); !errors.Is(err, ErrNotReady) {
 		t.Errorf("Path(a) after Remove: err = %v, want ErrNotReady", err)
 	}
-	if err := s.Remove(b); err != nil {
+	if err := s.Remove(b, nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := blobCount(t, root); n != 0 {
 		t.Errorf("after Remove(b): %d blobs, want 0", n)
 	}
-	if err := s.Remove(b); err != nil {
+	if err := s.Remove(b, nil); err != nil {
 		t.Errorf("Remove of absent revision: %v", err)
 	}
 	if revs, _ := s.Scan(); len(revs) != 0 {
 		t.Errorf("Scan after removing all = %v", revs)
+	}
+}
+
+func TestRemoveGuardRefusalKeepsRevision(t *testing.T) {
+	src := t.TempDir()
+	files := map[string][]byte{"a.bin": randBytes(9, testChunk)}
+	m := writeSource(t, src, files)
+	s := open(t, t.TempDir())
+	r := rev(t, "a")
+	if err := s.Ensure(context.Background(), r, m, dir.New(src), opts()); err != nil {
+		t.Fatal(err)
+	}
+	busy := errors.New("mounted")
+	if err := s.Remove(r, func() error { return busy }); !errors.Is(err, busy) {
+		t.Fatalf("Remove with a refusing guard: err = %v, want %v", err, busy)
+	}
+	assertRevision(t, s, r, files)
+	if err := s.Remove(r, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Path(r); !errors.Is(err, ErrNotReady) {
+		t.Errorf("Path after Remove: err = %v, want ErrNotReady", err)
 	}
 }
 

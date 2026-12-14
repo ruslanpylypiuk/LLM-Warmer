@@ -89,7 +89,7 @@ What this taught us, and what ModelWarm now targets ([decision 0001](docs/decisi
 
 # Try what works today
 
-ModelWarm is pre-alpha. The pieces below are built and tested, and so are the node agent that fills each node's store from the regional mirror and the placement controller that rolls a model out to its nodes in waves, labels the nodes that hold it, and lifts their startup taint. The CSI driver and webhook are next.
+ModelWarm is pre-alpha. The pieces below are built and tested, and so are the node agent that fills each node's store from the regional mirror, the placement controller that rolls a model out to its nodes in waves, labels the nodes that hold it, and lifts their startup taint, and the CSI driver that mounts a ready model into a pod read-only. Warm-on-mount and the webhook are next.
 
 **Trace any pod's cold start** (works on any cluster, no install):
 
@@ -136,6 +136,16 @@ kubectl get modelcache -A
 kubectl get modelrevision
 ```
 
+With the chart from `charts/modelwarm` installed (its namespace must allow privileged pods: the agent mounts models into pods, which needs Linux 5.12 or later on the nodes), a pod in `team-a` mounts the model by its revision name from `kubectl get mc`. Until the webhook lands, you write the volume yourself:
+
+```yaml
+volumes:
+  - name: model
+    csi: {driver: modelwarm.io, readOnly: true, volumeAttributes: {revision: hf-a77369b4fff58a82}}
+```
+
+A pod in a namespace that has no `ModelCache` for that model is refused at mount time with `PermissionDenied`.
+
 ## Test locally
 
 ```bash
@@ -164,7 +174,8 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 - [x] **API types.** `ModelCache`, `ModelRevision`, `NodeCache` with CEL validation
 - [x] **Resolver controller.** Pinned revisions, per-namespace authorization, revision GC
 - [x] **Regional mirror.** One origin download per revision into in-region object storage
-- [ ] **Node agent, placement, CSI driver, warm-on-mount, webhook, metrics.** The MVP. Pass mark: ≤ 104 s and at least 15 s faster than S3 streaming
+- [x] **Node agent, placement, CSI driver.** Prefetch onto matching nodes in waves, ready labels, read-only mounts checked per namespace
+- [ ] **Warm-on-mount, webhook, metrics.** The rest of the MVP. Pass mark: ≤ 104 s and at least 15 s faster than S3 streaming
 - [ ] **Compile cache and image warming.** The next 16 s and 28 s
 - [ ] **Lifecycle and distribution.** Rollout-aware prefetch, autoscaling with a startup taint, GC, peer-to-peer fetch
 

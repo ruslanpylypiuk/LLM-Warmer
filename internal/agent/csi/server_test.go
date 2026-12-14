@@ -1,0 +1,299 @@
+package csi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	csi "github.com/container-storage-interface/spec/lib/go/csi"
+	"github.com/go-logr/logr"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/dir"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/store"
+)
+
+const node = "gpu-node-1"
+
+// fakeKernel keeps a mount table and serves it as mountinfo, as the kernel would after each call.
+type fakeKernel struct {
+	table mountTable
+	binds int
+}
+
+func newFakeKernel() *fakeKernel {
+	return &fakeKernel{table: mountTable{{dev: "259:1", root: "/", mountPoint: "/"}}}
+}
+
+func (k *fakeKernel) BindReadOnly(source, target string) error {
+	dev, root, ok := k.table.locate(source)
+	if !ok {
+		return fmt.Errorf("no filesystem holds %s", source)
+	}
+	k.binds++
+	k.table = append(k.table, mountEntry{dev: dev, root: root, mountPoint: target, readOnly: true})
+	return nil
+}
+
+func (k *fakeKernel) Unmount(target string) error {
+	for i := len(k.table) - 1; i >= 0; i-- {
+		if k.table[i].mountPoint == target {
+			k.table = append(k.table[:i], k.table[i+1:]...)
+			return nil
+		}
+	}
+	return fmt.Errorf("unmount %s: not mounted", target)
+}
+
+func (k *fakeKernel) MountInfo() ([]byte, error) {
+	var b strings.Builder
+	for i, e := range k.table {
+		opts := "rw,relatime"
+		if e.readOnly {
+			opts = "ro,nosuid,nodev,relatime"
+		}
+		fmt.Fprintf(&b, "%d 1 %s %s %s %s shared:1 - ext4 /dev/nvme0n1p1 rw\n", i+1, e.dev, e.root, e.mountPoint, opts)
+	}
+	return []byte(b.String()), nil
+}
+
+type warmCall struct {
+	rev manifest.RevisionName
+	pod PodInfo
+}
+
+type recordingWarmer struct{ calls []warmCall }
+
+func (w *recordingWarmer) OnPublish(_ context.Context, rev manifest.RevisionName, pod PodInfo) {
+	w.calls = append(w.calls, warmCall{rev, pod})
+}
+
+type env struct {
+	t        *testing.T
+	st       *store.Store
+	kernel   *fakeKernel
+	warmer   *recordingWarmer
+	notified int
+	srv      *Server
+	kubelet  string
+	rev      manifest.RevisionName
+}
+
+// newEnv has a store holding the complete revision "hf-a" and the incomplete "hf-b", both in the NodeCache spec with
+// team-a authorized.
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	root := t.TempDir()
+	st, err := store.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "config.json"), []byte(`{"a":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := manifest.GitSHA1.NewHasher(7)
+	h.Write([]byte(`{"a":1}`))
+	f, err := manifest.NewFile("config.json", 7, h.Digest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := manifest.New([]manifest.File{f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &env{t: t, st: st, kernel: newFakeKernel(), warmer: &recordingWarmer{}, kubelet: filepath.Join(t.TempDir(), "kubelet")}
+	e.rev, _ = manifest.ParseRevisionName("hf-a")
+	if err := st.Ensure(t.Context(), e.rev, m, dir.New(src), store.EnsureOptions{Workers: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "revisions", "hf-b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	nc := &v1alpha1.NodeCache{ObjectMeta: metav1.ObjectMeta{Name: node}, Spec: v1alpha1.NodeCacheSpec{Revisions: []v1alpha1.NodeRevision{
+		{Name: "hf-a", AuthorizedNamespaces: []string{"team-a"}},
+		{Name: "hf-b", AuthorizedNamespaces: []string{"team-a"}},
+	}}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(nc).Build()
+	e.srv = New(st, c, e.kernel, e.warmer, func() { e.notified++ },
+		Config{NodeName: node, StoreDir: root, KubeletDir: e.kubelet, Version: "test"}, logr.Discard())
+	return e
+}
+
+func (e *env) target(pod string) string {
+	return filepath.Join(e.kubelet, "pods", pod, "volumes", "kubernetes.io~csi", "model", "mount")
+}
+
+func (e *env) publishReq(rev, ns, pod string) *csi.NodePublishVolumeRequest {
+	return &csi.NodePublishVolumeRequest{
+		VolumeId:         "csi-" + pod,
+		TargetPath:       e.target(pod),
+		VolumeCapability: &csi.VolumeCapability{AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{}}},
+		Readonly:         true,
+		VolumeContext: map[string]string{
+			attrRevision: rev, attrPodNamespace: ns, attrPodName: "vllm-" + pod, attrPodUID: pod,
+			attrServiceAccount: "default", "csi.storage.k8s.io/ephemeral": "true",
+		},
+	}
+}
+
+func (e *env) unpublish(pod string) {
+	e.t.Helper()
+	if _, err := e.srv.NodeUnpublishVolume(e.t.Context(), &csi.NodeUnpublishVolumeRequest{VolumeId: "csi-" + pod, TargetPath: e.target(pod)}); err != nil {
+		e.t.Fatalf("unpublish %s: %v", pod, err)
+	}
+}
+
+func (e *env) inUse() map[manifest.RevisionName]int32 {
+	e.t.Helper()
+	n, err := e.srv.InUse()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return n
+}
+
+func TestPublishBindsTheRevisionReadOnlyOnceAndUnpublishUndoesIt(t *testing.T) {
+	e := newEnv(t)
+	revDir, err := e.st.Path(e.rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := e.srv.NodePublishVolume(t.Context(), e.publishReq("hf-a", "team-a", "pod-1")); err != nil {
+			t.Fatalf("publish: %v", err)
+		}
+	}
+	m, ok := e.kernel.table.at(e.target("pod-1"))
+	if !ok || m.root != revDir || !m.readOnly {
+		t.Fatalf("mount at target = %+v (found %v), want a read-only bind of %s", m, ok, revDir)
+	}
+	if e.kernel.binds != 1 {
+		t.Errorf("%d binds after a repeated publish, want 1", e.kernel.binds)
+	}
+	if got := e.inUse()[e.rev]; got != 1 {
+		t.Errorf("inUse = %d, want 1", got)
+	}
+	want := warmCall{e.rev, PodInfo{Namespace: "team-a", Name: "vllm-pod-1", UID: "pod-1", ServiceAccount: "default"}}
+	if len(e.warmer.calls) != 2 || e.warmer.calls[0] != want {
+		t.Errorf("warmer calls = %+v, want %+v twice", e.warmer.calls, want)
+	}
+
+	if _, err := e.srv.NodePublishVolume(t.Context(), e.publishReq("hf-a", "team-a", "pod-2")); err != nil {
+		t.Fatalf("publish to a second pod: %v", err)
+	}
+	if got := e.inUse()[e.rev]; got != 2 {
+		t.Errorf("inUse with two pods = %d, want 2", got)
+	}
+
+	for range 2 {
+		e.unpublish("pod-1")
+	}
+	if _, ok := e.kernel.table.at(e.target("pod-1")); ok {
+		t.Error("target still mounted after unpublish")
+	}
+	if _, err := os.Stat(e.target("pod-1")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("target after unpublish: stat err = %v, want not exist", err)
+	}
+	if got := e.inUse()[e.rev]; got != 1 {
+		t.Errorf("inUse after one unpublish = %d, want 1", got)
+	}
+	if e.notified != 5 {
+		t.Errorf("notified %d times, want once per publish and unpublish call (5)", e.notified)
+	}
+}
+
+func TestPublishRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		req  func(e *env) *csi.NodePublishVolumeRequest
+		code codes.Code
+	}{
+		{"incomplete revision", func(e *env) *csi.NodePublishVolumeRequest { return e.publishReq("hf-b", "team-a", "p") }, codes.FailedPrecondition},
+		{"revision not on the node", func(e *env) *csi.NodePublishVolumeRequest { return e.publishReq("hf-c", "team-a", "p") }, codes.PermissionDenied},
+		{"namespace not authorized", func(e *env) *csi.NodePublishVolumeRequest { return e.publishReq("hf-a", "team-b", "p") }, codes.PermissionDenied},
+		{"no pod namespace", func(e *env) *csi.NodePublishVolumeRequest { return e.publishReq("hf-a", "", "p") }, codes.PermissionDenied},
+		{"read-write request", func(e *env) *csi.NodePublishVolumeRequest {
+			r := e.publishReq("hf-a", "team-a", "p")
+			r.Readonly = false
+			return r
+		}, codes.InvalidArgument},
+		{"block volume", func(e *env) *csi.NodePublishVolumeRequest {
+			r := e.publishReq("hf-a", "team-a", "p")
+			r.VolumeCapability = &csi.VolumeCapability{AccessType: &csi.VolumeCapability_Block{Block: &csi.VolumeCapability_BlockVolume{}}}
+			return r
+		}, codes.InvalidArgument},
+		{"target outside the kubelet's pods dir", func(e *env) *csi.NodePublishVolumeRequest {
+			r := e.publishReq("hf-a", "team-a", "p")
+			r.TargetPath = filepath.Join(e.kubelet, "plugins", "x")
+			return r
+		}, codes.InvalidArgument},
+		{"bad revision name", func(e *env) *csi.NodePublishVolumeRequest { return e.publishReq("../hf-a", "team-a", "p") }, codes.InvalidArgument},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			_, err := e.srv.NodePublishVolume(t.Context(), tc.req(e))
+			if got := status.Code(err); got != tc.code {
+				t.Fatalf("code = %v (%v), want %v", got, err, tc.code)
+			}
+			if e.kernel.binds != 0 || len(e.warmer.calls) != 0 {
+				t.Errorf("refused publish made %d binds and %d warm calls", e.kernel.binds, len(e.warmer.calls))
+			}
+		})
+	}
+}
+
+func TestRemoveRefusedWhileMounted(t *testing.T) {
+	e := newEnv(t)
+	if _, err := e.srv.NodePublishVolume(t.Context(), e.publishReq("hf-a", "team-a", "pod-1")); err != nil {
+		t.Fatal(err)
+	}
+	busy := errors.New("in use")
+	guard := func() error {
+		if e.inUse()[e.rev] > 0 {
+			return busy
+		}
+		return nil
+	}
+	if err := e.st.Remove(e.rev, guard); !errors.Is(err, busy) {
+		t.Fatalf("Remove while mounted: err = %v, want refused", err)
+	}
+	if _, err := e.st.Path(e.rev); err != nil {
+		t.Fatalf("revision gone after a refused Remove: %v", err)
+	}
+	e.unpublish("pod-1")
+	if err := e.st.Remove(e.rev, guard); err != nil {
+		t.Fatalf("Remove after the last unpublish: %v", err)
+	}
+	if _, err := e.st.Path(e.rev); !errors.Is(err, store.ErrNotReady) {
+		t.Errorf("Path after Remove: err = %v, want ErrNotReady", err)
+	}
+}
+
+func TestIdentity(t *testing.T) {
+	e := newEnv(t)
+	info, err := e.srv.GetPluginInfo(t.Context(), &csi.GetPluginInfoRequest{})
+	if err != nil || info.GetName() != DriverName {
+		t.Errorf("GetPluginInfo = %v, %v", info, err)
+	}
+	n, err := e.srv.NodeGetInfo(t.Context(), &csi.NodeGetInfoRequest{})
+	if err != nil || n.GetNodeId() != node {
+		t.Errorf("NodeGetInfo = %v, %v", n, err)
+	}
+}

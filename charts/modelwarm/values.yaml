@@ -29,6 +29,9 @@ agent:
   storeHostPath: /mnt/nvme/modelwarm
   # Concurrent range reads from the mirror, across every revision the node fetches.
   workers: 8
+  # The kubelet's root dir. The agent mounts its pods/ dir at the same path, and the CSI socket goes in its plugins/.
+  kubeletDir: /var/lib/kubelet
+  registrarImage: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.1
   nodeSelector:
     nvidia.com/gpu.present: "true"
   tolerations:

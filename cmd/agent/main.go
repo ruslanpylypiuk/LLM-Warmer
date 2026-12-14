@@ -1,8 +1,10 @@
 // Command agent runs on every GPU node. It makes the node store hold the revisions in the node's NodeCache, fetching
-// them from the regional mirror with the node's own cloud identity, and reports them in the NodeCache's status.
+// them from the regional mirror with the node's own cloud identity, reports them in the NodeCache's status, and is the
+// node's CSI plugin that mounts them into pods.
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"log/slog"
@@ -17,9 +19,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/csi"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/nodecache"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/s3"
@@ -29,8 +33,8 @@ import (
 var version = "dev"
 
 type options struct {
-	healthAddr, storeDir, nodeName string
-	workers                        int
+	healthAddr, storeDir, nodeName, csiSocket, kubeletDir string
+	workers                                               int
 }
 
 func main() {
@@ -41,6 +45,8 @@ func main() {
 	flag.StringVar(&o.storeDir, "store-dir", "/var/lib/modelwarm", "node store root")
 	flag.StringVar(&o.nodeName, "node-name", os.Getenv("NODE_NAME"), "this node's name, which is also its NodeCache's name")
 	flag.IntVar(&o.workers, "workers", store.DefaultWorkers, "concurrent range reads from the mirror, across all revisions")
+	flag.StringVar(&o.csiSocket, "csi-socket", "/csi/csi.sock", "unix socket the CSI node plugin listens on")
+	flag.StringVar(&o.kubeletDir, "kubelet-dir", "/var/lib/kubelet", "the kubelet's root dir, mounted at the same path in the agent")
 	flag.Parse()
 	if err := run(o); err != nil {
 		slog.Error("agent exited", "err", err)
@@ -103,11 +109,18 @@ func run(o options) error {
 		return err
 	}
 	mirror := func(loc s3.Location) source.Source { return s3.New(s3client, loc, s3.Options{}) }
-	r := nodecache.New(ctx, mgr.GetClient(), st, mirror,
-		nodecache.Config{NodeName: o.nodeName, Workers: o.workers, DiskReadBps: diskBps}, time.Now)
+	var r *nodecache.Reconciler
+	plugin := csi.New(st, mgr.GetClient(), csi.Kernel{}, csi.NoWarm{}, func() { r.Wake() },
+		csi.Config{NodeName: o.nodeName, StoreDir: o.storeDir, KubeletDir: o.kubeletDir, Version: version}, ctrl.Log.WithName("csi"))
+	r = nodecache.New(ctx, mgr.GetClient(), st, mirror,
+		nodecache.Config{NodeName: o.nodeName, Workers: o.workers, DiskReadBps: diskBps, InUse: plugin.InUse}, time.Now)
 	if err := r.SetupWithManager(mgr); err != nil {
 		return err
 	}
-	slog.Info("modelwarm agent starting", "version", version, "node", o.nodeName, "storeDir", o.storeDir, "workers", o.workers)
+	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error { return plugin.Serve(ctx, o.csiSocket) })); err != nil {
+		return err
+	}
+	slog.Info("modelwarm agent starting", "version", version, "node", o.nodeName, "storeDir", o.storeDir, "workers", o.workers,
+		"csiSocket", o.csiSocket, "kubeletDir", o.kubeletDir)
 	return mgr.Start(ctx)
 }

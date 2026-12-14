@@ -28,6 +28,7 @@ const (
 
 	msgNoRevision = "waiting for its ModelRevision"
 	msgNoMirror   = "waiting for mirror"
+	msgKept       = "not in spec; kept until no pod mounts it"
 )
 
 // observed is everything decide reads.
@@ -39,7 +40,9 @@ type observed struct {
 	disk      []store.Revision
 	fetches   map[manifest.RevisionName]fetchState
 	// resident is the page-cache bytes of each complete revision on disk.
-	resident       map[manifest.RevisionName]int64
+	resident map[manifest.RevisionName]int64
+	// inUse is how many pods mount each revision.
+	inUse          map[manifest.RevisionName]int32
 	capacity, free int64
 	// io is what was measured so far, nil if nothing was.
 	io           *v1alpha1.NodeIO
@@ -147,7 +150,7 @@ func decide(o observed) plan {
 
 		f, fetched := o.fetches[name]
 		d := disk[name]
-		st.Bytes = d.Bytes
+		st.Bytes, st.InUse = d.Bytes, o.inUse[name]
 		switch retryAt := f.ended.Add(backoff(f.failures)); {
 		case f.running:
 			st.Phase, st.Bytes = v1alpha1.PhaseFetching, max(d.Bytes, f.done)
@@ -183,9 +186,19 @@ func decide(o observed) plan {
 	}
 	for _, d := range o.disk {
 		// A cancelled fetch holds its revision's lock until it returns, and its end starts the next pass.
-		if !wanted[d.Name] && !o.fetches[d.Name].running {
-			p.remove = append(p.remove, d.Name)
+		if wanted[d.Name] || o.fetches[d.Name].running {
+			continue
 		}
+		if n := o.inUse[d.Name]; n > 0 {
+			st := v1alpha1.NodeRevisionStatus{Name: d.Name.String(), Phase: v1alpha1.PhasePending, Bytes: d.Bytes, InUse: n, Message: msgKept}
+			if d.Complete() {
+				verified := metav1.NewTime(d.VerifiedAt).Rfc3339Copy()
+				st.Phase, st.VerifiedAt, st.ResidentBytes = v1alpha1.PhaseReady, &verified, o.resident[d.Name]
+			}
+			add(st)
+			continue
+		}
+		p.remove = append(p.remove, d.Name)
 	}
 	if !stopping {
 		p.keep = keep

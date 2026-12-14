@@ -33,7 +33,11 @@ type Config struct {
 	Workers int
 	// DiskReadBps is the store disk's read throughput measured at startup, zero if it could not be.
 	DiskReadBps int64
+	// InUse counts the pods that mount each revision. Nil means none do. A revision a pod mounts is never removed.
+	InUse func() (map[manifest.RevisionName]int32, error)
 }
+
+var errInUse = errors.New("a pod mounts the revision")
 
 // Reconciler drives one node's store towards its NodeCache spec. It only does I/O; decide makes every choice.
 // Reconcile never runs concurrently with itself, so it owns the fields below the fetcher without a lock.
@@ -58,12 +62,12 @@ func New(ctx context.Context, c client.Client, st *store.Store, src func(s3.Loca
 		at := metav1.NewTime(now()).Rfc3339Copy()
 		r.io = &v1alpha1.NodeIO{DiskReadBps: cfg.DiskReadBps, MeasuredAt: &at}
 	}
-	r.fetcher = newFetcher(ctx, st, src, cfg.Workers, r.wake, now, ctrl.Log.WithName("fetch"))
+	r.fetcher = newFetcher(ctx, st, src, cfg.Workers, r.Wake, now, ctrl.Log.WithName("fetch"))
 	return r
 }
 
-// wake queues a reconcile. A full channel already holds one, which reads the latest state when it runs.
-func (r *Reconciler) wake() {
+// Wake queues a reconcile. A full channel already holds one, which reads the latest state when it runs.
+func (r *Reconciler) Wake() {
 	select {
 	case r.events <- event.GenericEvent{Object: &v1alpha1.NodeCache{}}:
 	default:
@@ -99,6 +103,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// Fetches are read before the disk, so a fetch seen as ended has its result on disk.
 	o := observed{spec: nc.Spec.Revisions, prev: nc.Status, fetches: r.fetcher.snapshot(),
 		revisions: map[string]*v1alpha1.ModelRevision{}, resident: map[manifest.RevisionName]int64{}}
+	if r.cfg.InUse != nil {
+		var err error
+		if o.inUse, err = r.cfg.InUse(); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	for i := range revs.Items {
 		o.revisions[revs.Items[i].Name] = &revs.Items[i]
 	}
@@ -136,11 +146,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	var errs []error
 	for _, name := range p.remove {
-		if err := r.store.Remove(name); err != nil {
+		// decide saw no mount, but a publish may have come since; the guard checks again under the revision's lock,
+		// which publishing holds too.
+		switch err := r.store.Remove(name, func() error { return r.unused(name) }); {
+		case errors.Is(err, errInUse):
+			logger.Info("kept revision a pod mounts", "revision", name.String())
+		case err != nil:
 			errs = append(errs, err)
-			continue
+		default:
+			logger.Info("removed revision", "revision", name.String())
 		}
-		logger.Info("removed revision", "revision", name.String())
 	}
 	if p.keep != nil {
 		n, err := r.store.DropPartials(func(d manifest.Digest) bool { return p.keep[d] })
@@ -164,6 +179,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 	return ctrl.Result{RequeueAfter: p.requeueAfter}, errors.Join(errs...)
+}
+
+func (r *Reconciler) unused(name manifest.RevisionName) error {
+	if r.cfg.InUse == nil {
+		return nil
+	}
+	inUse, err := r.cfg.InUse()
+	if err != nil {
+		return err
+	}
+	if inUse[name] > 0 {
+		return errInUse
+	}
+	return nil
 }
 
 // probeMirror measures mirror throughput once. A failure is logged and not retried: the fetch from the same mirror

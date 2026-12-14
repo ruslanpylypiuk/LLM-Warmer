@@ -78,11 +78,11 @@ internal/source         interface Source { Resolve(ctx, Ref, Cred) (Manifest, er
 internal/manifest       type Manifest { Source Ref; Commit string; Files []File; Digest Digest }
                         type File { Path string; Size int64; Digest Digest }   Digest = {Alg, Hex}
 internal/store          type Store; Scan() Inventory; Ensure(ctx, Manifest, Source, Cred, Progress) error
-                        Publish(rev, target) / Unpublish(target); Remove(rev) error; Usage() (cap, free)
+                        Path(rev); Lock(rev); Remove(rev, guard) error; Usage() (cap, free)
 internal/controller/placement  Plan(nodes, caches, revisions, nodeCaches, now) Changes   (pure; no client calls)
 internal/coldstart      Build(Pod, []Event, LogLines) Timeline       (pure)
 internal/controller/*   thin reconcilers: read informers → call pure function → apply diff
-internal/agent/*        nodecache reconciler (calls store.Ensure), csi server (calls store.Publish)
+internal/agent/*        nodecache reconciler (calls store.Ensure), csi server (store.Path under store.Lock, then a mount)
 internal/webhook        Mutate(Pod, Lookup) (Patch, error)            (pure, given a lookup)
 api/v1alpha1            CRD types only
 ```
@@ -143,6 +143,7 @@ The agent DaemonSet tolerates `modelwarm.io/warming`, so it runs on a node that 
 | Agent crash mid-download | Partial chunks in `tmp/` | Restart, `Scan()`, resume completed chunks only |
 | Revision leaves the spec mid-fetch | The fetch is cancelled | Once the fetch returns, the revision and the partial downloads no wanted revision needs are deleted |
 | Agent crash with pods mounted | Mounts survive (kernel bind mounts) | `inUse` rebuilt from mountinfo |
+| Revision leaves the spec while pods mount it | Files stay, the status keeps the revision with `inUse` | Deleted after the last unmount. New mounts are refused |
 | Controller leader loss | Reconciles pause. Webhook keeps serving from the other replica | Lease failover (about 15s) |
 | Both controller replicas down | Annotated pods are rejected (`Fail`). Others are unaffected | PDB, alert on webhook errors |
 | Mirror read fails (403, 5xx, missing object) | That revision is `Failed` on the node, with the error as its message | The agent retries with backoff from 10 s up to 5 min. Other revisions keep fetching |
@@ -160,7 +161,8 @@ The agent DaemonSet tolerates `modelwarm.io/warming`, so it runs on a node that 
 ## 8. Security
 
 - **Agent RBAC.** It may get, list, and watch `NodeCache` and `ModelRevision`, and update and patch `nodecaches/status`. Its cache holds only its own `NodeCache` (field selector on its name). It has no Secret, Node, or Pod access. It reads the mirror with the node's cloud identity.
-- **Agent privileges.** Until PR7 it runs as UID 0 with every capability dropped and a read-only root filesystem. Root is needed only because the hostPath store directory is created root-owned by the kubelet. From PR7 it runs privileged for bind mounts, which is the standard for a CSI node plugin. Its image is minimal (distroless plus mount utils).
+- **Agent privileges.** The agent container is privileged, runs as UID 0, and has a read-only root filesystem. Privileged is the least Kubernetes allows here: the mount needs `CAP_SYS_ADMIN`, the runtime's default seccomp and AppArmor profiles deny mount calls, and the API server accepts `mountPropagation: Bidirectional` (which carries the mount back to the kubelet) only for privileged containers. UID 0 is needed because the kubelet creates the hostPath dirs root-owned. Its hostPaths are the store, its own plugin dir, and the kubelet's `pods/` dir. The node-driver-registrar sidecar is not privileged: UID 0 with every capability dropped, writing only its socket into `plugins_registry/`. The image is distroless static; the mounts use syscalls, not a `mount` binary.
+- **The mount is read-only on the host too.** The agent clones the revision dir as a detached mount, sets it read-only, nosuid and nodev, and only then attaches it at the kubelet's target path (`open_tree`, `mount_setattr`, `move_mount`, Linux 5.12 or later). A bind followed by a remount would leave the copy that propagates to the host writable, because a remount's flags do not propagate. Inside the pod, the runtime mounts the volume again read-only, because the CSI volume says `readOnly: true`. That second mount does not keep nosuid and nodev. The store holds no setuid files or device nodes.
 - **Two access checks.** The webhook checks at admission and the CSI driver checks at mount. The CSI check is the one that matters.
 - **Read-only for pods.** Model files are mounted read-only. Pods never get write access to the store.
 

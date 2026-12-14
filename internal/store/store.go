@@ -202,12 +202,20 @@ func treeBytes(dir string) (int64, error) {
 }
 
 // Remove deletes a revision and every blob no other revision links. Removing an absent revision is not an error.
-func (s *Store) Remove(rev manifest.RevisionName) error {
+// guard, if not nil, runs under the revision's lock before anything is deleted, and an error from it aborts the
+// removal and is returned. A caller that hands the revision out under the same lock passes a guard that refuses while
+// it is handed out.
+func (s *Store) Remove(rev manifest.RevisionName, guard func() error) error {
 	if rev.IsZero() {
 		return errors.New("store: empty revision name")
 	}
 	unlock := s.Lock(rev)
 	defer unlock()
+	if guard != nil {
+		if err := guard(); err != nil {
+			return err
+		}
+	}
 	trash := filepath.Join(s.root, "tmp", "trash-"+rev.String()+"-"+randomSuffix())
 	switch err := os.Rename(s.revDir(rev), trash); {
 	case errors.Is(err, fs.ErrNotExist):

@@ -14,3 +14,7 @@ livenessProbe:
 readinessProbe:
   httpGet: {path: /readyz, port: health}
 {{- end -}}
+
+{{- define "modelwarm.csiDriver" -}}
+modelwarm.io
+{{- end -}}
