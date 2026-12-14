@@ -1,0 +1,188 @@
+package nodecache
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	ctrlsource "sigs.k8s.io/controller-runtime/pkg/source"
+
+	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/s3"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/store"
+)
+
+// mirrorProbeTimeout bounds the one-off mirror read, which runs inside a reconcile.
+const mirrorProbeTimeout = time.Minute
+
+type Config struct {
+	NodeName string
+	// Workers bounds the node's concurrent mirror reads, across all revisions.
+	Workers int
+	// DiskReadBps is the store disk's read throughput measured at startup, zero if it could not be.
+	DiskReadBps int64
+}
+
+// Reconciler drives one node's store towards its NodeCache spec. It only does I/O; decide makes every choice.
+// Reconcile never runs concurrently with itself, so it owns the fields below the fetcher without a lock.
+type Reconciler struct {
+	client  client.Client
+	store   *store.Store
+	source  func(s3.Location) source.Source
+	cfg     Config
+	now     func() time.Time
+	events  chan event.GenericEvent
+	fetcher *fetcher
+
+	io           *v1alpha1.NodeIO
+	mirrorProbed bool
+	lastWrite    time.Time
+}
+
+// New returns a Reconciler whose fetches run until ctx ends. src builds the source for a mirror location.
+func New(ctx context.Context, c client.Client, st *store.Store, src func(s3.Location) source.Source, cfg Config, now func() time.Time) *Reconciler {
+	r := &Reconciler{client: c, store: st, source: src, cfg: cfg, now: now, events: make(chan event.GenericEvent, 1)}
+	if cfg.DiskReadBps > 0 {
+		at := metav1.NewTime(now()).Rfc3339Copy()
+		r.io = &v1alpha1.NodeIO{DiskReadBps: cfg.DiskReadBps, MeasuredAt: &at}
+	}
+	r.fetcher = newFetcher(ctx, st, src, cfg.Workers, r.wake, now, ctrl.Log.WithName("fetch"))
+	return r
+}
+
+// wake queues a reconcile. A full channel already holds one, which reads the latest state when it runs.
+func (r *Reconciler) wake() {
+	select {
+	case r.events <- event.GenericEvent{Object: &v1alpha1.NodeCache{}}:
+	default:
+	}
+}
+
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	self := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: r.cfg.NodeName}}}
+	})
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("nodecache").
+		// The agent's own status writes change no generation, so they wake nothing.
+		For(&v1alpha1.NodeCache{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&v1alpha1.ModelRevision{}, self).
+		WatchesRawSource(ctrlsource.Channel(r.events, self)).
+		Complete(r)
+}
+
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	if req.Name != r.cfg.NodeName {
+		return ctrl.Result{}, nil
+	}
+	var nc v1alpha1.NodeCache
+	if err := r.client.Get(ctx, req.NamespacedName, &nc); err != nil {
+		// No NodeCache yet: the disk is left alone rather than read as an empty spec.
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	var revs v1alpha1.ModelRevisionList
+	if err := r.client.List(ctx, &revs); err != nil {
+		return ctrl.Result{}, err
+	}
+	// Fetches are read before the disk, so a fetch seen as ended has its result on disk.
+	o := observed{spec: nc.Spec.Revisions, prev: nc.Status, fetches: r.fetcher.snapshot(),
+		revisions: map[string]*v1alpha1.ModelRevision{}, resident: map[manifest.RevisionName]int64{}}
+	for i := range revs.Items {
+		o.revisions[revs.Items[i].Name] = &revs.Items[i]
+	}
+	var err error
+	if o.disk, err = r.store.Scan(); err != nil {
+		return ctrl.Result{}, err
+	}
+	if o.capacity, o.free, err = r.store.Usage(); err != nil {
+		return ctrl.Result{}, err
+	}
+	for _, d := range o.disk {
+		if !d.Complete() {
+			continue
+		}
+		// A fetch that replaces the revision may have removed its marker since the scan.
+		switch n, _, err := r.store.Resident(d.Name); {
+		case err == nil:
+			o.resident[d.Name] = n
+		case !errors.Is(err, store.ErrNotReady):
+			return ctrl.Result{}, err
+		}
+	}
+	o.io, o.mirrorProbed, o.lastWrite, o.now = r.io, r.mirrorProbed, r.lastWrite, r.now()
+
+	p := decide(o)
+	if p.probe != nil {
+		r.probeMirror(ctx, *p.probe)
+		o.io, o.mirrorProbed, o.now = r.io, r.mirrorProbed, r.now()
+		p = decide(o)
+	}
+
+	logger := log.FromContext(ctx)
+	for _, name := range p.cancel {
+		r.fetcher.cancel(name)
+	}
+	var errs []error
+	for _, name := range p.remove {
+		if err := r.store.Remove(name); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		logger.Info("removed revision", "revision", name.String())
+	}
+	if p.keep != nil {
+		n, err := r.store.DropPartials(func(d manifest.Digest) bool { return p.keep[d] })
+		errs = append(errs, err)
+		if n > 0 {
+			logger.Info("dropped partial downloads no wanted revision needs", "blobs", n)
+		}
+	}
+	for _, j := range p.start {
+		r.fetcher.start(j)
+		logger.Info("fetch started", "revision", j.name.String(), "mirror", j.mirror.URI(), "bytes", j.manifest.Size())
+	}
+	if p.writeStatus {
+		patch := client.MergeFrom(nc.DeepCopy())
+		nc.Status = p.status
+		// The agent is the only writer of this status, so a merge patch without a resourceVersion loses nothing.
+		if err := r.client.Status().Patch(ctx, &nc, patch); err != nil {
+			errs = append(errs, err)
+		} else {
+			r.lastWrite = o.now
+		}
+	}
+	return ctrl.Result{RequeueAfter: p.requeueAfter}, errors.Join(errs...)
+}
+
+// probeMirror measures mirror throughput once. A failure is logged and not retried: the fetch from the same mirror
+// reports its own error.
+func (r *Reconciler) probeMirror(ctx context.Context, b mirrorBlob) {
+	ctx, cancel := context.WithTimeout(ctx, mirrorProbeTimeout)
+	defer cancel()
+	logger := log.FromContext(ctx).WithValues("mirror", b.mirror.URI(), "file", b.file.Path)
+	r.mirrorProbed = true
+	bps, err := probeMirror(ctx, r.source(b.mirror), b.file, r.cfg.Workers)
+	if err != nil {
+		logger.Error(err, "mirror probe failed")
+		return
+	}
+	at := metav1.NewTime(r.now()).Rfc3339Copy()
+	io := &v1alpha1.NodeIO{MirrorReadBps: bps, MeasuredAt: &at}
+	if r.io != nil {
+		io.DiskReadBps = r.io.DiskReadBps
+	}
+	r.io = io
+	logger.Info("measured mirror read throughput", "bytesPerSecond", bps, "bytes", min(b.file.Size, mirrorProbeBytes))
+}

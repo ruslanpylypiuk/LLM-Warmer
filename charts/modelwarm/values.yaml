@@ -21,9 +21,14 @@ mirror:
   tolerations: []
   serviceAccountAnnotations: {}
 
+# The node agent fetches the revisions in its node's NodeCache from the mirror into the node store. It reads the
+# mirror with the node's own cloud identity (instance role, or IRSA on EKS), which needs s3:GetObject on
+# <bucket>/<prefix>/*.
 agent:
   # The node store. On the playground this is the instance-store NVMe (wiped on stop).
   storeHostPath: /mnt/nvme/modelwarm
+  # Concurrent range reads from the mirror, across every revision the node fetches.
+  workers: 8
   nodeSelector:
     nvidia.com/gpu.present: "true"
   tolerations:

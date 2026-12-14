@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -31,6 +32,7 @@ var (
 	ErrLocked         = errors.New("store: root is owned by another Store")
 	ErrNotReady       = errors.New("store: revision is not complete")
 	ErrDigestMismatch = errors.New("store: digest mismatch")
+	ErrCrossDevice    = errors.New("store: blobs, revisions and tmp must be on one filesystem")
 )
 
 const completeName = manifest.ReservedPrefix
@@ -44,10 +46,23 @@ type Store struct {
 
 // Open takes ownership of root, creating it if needed, and clears what a crashed owner left behind: trash, temp
 // dirs of blobs that are already committed, and blobs no revision links. Partial downloads stay for Ensure to resume.
+// It refuses a root whose subdirectories span filesystems, since commits rename tmp/ into blobs/ and revisions
+// hardlink blobs/.
 func Open(root string) (*Store, error) {
-	for _, d := range []string{"blobs", "revisions", "tmp"} {
-		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+	var dev uint64
+	for i, d := range []string{"blobs", "revisions", "tmp"} {
+		p := filepath.Join(root, d)
+		if err := os.MkdirAll(p, 0o755); err != nil {
 			return nil, err
+		}
+		fi, err := os.Stat(p)
+		if err != nil {
+			return nil, err
+		}
+		if dirDev := uint64(fi.Sys().(*syscall.Stat_t).Dev); i == 0 {
+			dev = dirDev
+		} else if dirDev != dev {
+			return nil, fmt.Errorf("%w: %s is on another device than %s", ErrCrossDevice, p, filepath.Join(root, "blobs"))
 		}
 	}
 	f, err := os.OpenFile(filepath.Join(root, ".lock"), os.O_CREATE|os.O_RDWR, 0o644)
@@ -112,6 +127,8 @@ type Revision struct {
 	Manifest manifest.Digest
 	// Bytes is the total size of the revision's files present on disk.
 	Bytes int64
+	// VerifiedAt is when the completion marker was written, after every file was verified. Zero while incomplete.
+	VerifiedAt time.Time
 }
 
 func (r Revision) Complete() bool { return !r.Manifest.IsZero() }
@@ -141,7 +158,18 @@ func (s *Store) Scan() ([]Revision, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Revision{Name: name, Manifest: d, Bytes: n})
+		r := Revision{Name: name, Manifest: d, Bytes: n}
+		if !d.IsZero() {
+			fi, err := os.Stat(filepath.Join(dir, completeName))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			r.VerifiedAt = fi.ModTime()
+		}
+		out = append(out, r)
 	}
 	slices.SortFunc(out, func(a, b Revision) int { return strings.Compare(a.Name.String(), b.Name.String()) })
 	return out, nil
@@ -236,6 +264,55 @@ func (s *Store) collectGarbage() error {
 
 func linkCount(fi fs.FileInfo) uint64 {
 	return uint64(fi.Sys().(*syscall.Stat_t).Nlink)
+}
+
+// DropPartials deletes the partial downloads of blobs that keep rejects, and returns how many it deleted. Callers keep
+// every blob of the revisions they still want, so those resume. Each deletion holds the blob's digest lock, so it
+// waits for an Ensure that is fetching that blob rather than deleting under it.
+func (s *Store) DropPartials(keep func(manifest.Digest) bool) (int, error) {
+	tmp := filepath.Join(s.root, "tmp")
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		return 0, err
+	}
+	dropped := 0
+	for _, e := range entries {
+		algStr, hexStr, ok := strings.Cut(e.Name(), "-")
+		if !ok || !e.IsDir() {
+			continue
+		}
+		d, err := manifest.ParseDigest(algStr + ":" + hexStr)
+		if err != nil || keep(d) {
+			continue
+		}
+		gone, err := s.dropPartial(d)
+		if err != nil {
+			return dropped, err
+		}
+		if gone {
+			dropped++
+		}
+	}
+	return dropped, nil
+}
+
+func (s *Store) dropPartial(d manifest.Digest) (bool, error) {
+	unlock := s.blobs.lock(d)
+	defer unlock()
+	dir := s.tmpDir(d)
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return true, os.RemoveAll(dir)
+}
+
+// Usage returns the size and the free space, for an unprivileged writer, of the store's filesystem.
+func (s *Store) Usage() (capacity, free int64, err error) {
+	var st unix.Statfs_t
+	if err := unix.Statfs(s.root, &st); err != nil {
+		return 0, 0, err
+	}
+	return int64(st.Blocks) * int64(st.Bsize), int64(st.Bavail) * int64(st.Bsize), nil
 }
 
 // sweepTmp removes everything in tmp/ except partial downloads of blobs that are not yet committed.

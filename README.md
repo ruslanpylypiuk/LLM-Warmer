@@ -79,7 +79,7 @@ What this taught us, and what ModelWarm now targets ([decision 0001](docs/decisi
 
 1. **Resolve.** The controller resolves a `ModelCache` to an exact commit and a file manifest with checksums, using that namespace's own token, and creates a cluster-scoped `ModelRevision`. The same commit and file filter always produce the same revision name, so namespaces share it.
 2. **Place.** The controller writes the revision into the `NodeCache` of each matching node, a few nodes at a time, and labels nodes once they are ready.
-3. **Fetch.** Each node agent fetches only what is missing into a content-addressed store: parallel ranged reads written in place, one sequential checksum pass, then rename. A crash at any point resumes cleanly.
+3. **Fetch.** A mirror Job copies the revision from Hugging Face into an in-region bucket once, verifying every checksum. Each node agent then fetches only what is missing from that mirror, with the node's own cloud identity, into a content-addressed store: parallel ranged reads written in place, one sequential checksum pass, then rename. A crash at any point resumes cleanly.
 4. **Mount and warm.** A pod gets the revision as a read-only CSI volume. On mount, a short-lived reader pod with no memory limit reads the files into the page cache. A separate pod is needed because Linux charges page cache to the cgroup that reads the file first.
 5. **Measure.** `mwctl coldstart` attributes the pod's start to scheduling, image pull, imports, weight load, compile and engine init.
 
@@ -89,7 +89,7 @@ What this taught us, and what ModelWarm now targets ([decision 0001](docs/decisi
 
 # Try what works today
 
-ModelWarm is pre-alpha. The pieces below are built and tested; the agent, CSI driver and webhook are next.
+ModelWarm is pre-alpha. The pieces below are built and tested, and so is the node agent that fills each node's store from the regional mirror. The placement controller, CSI driver and webhook are next.
 
 **Trace any pod's cold start** (works on any cluster, no install):
 
