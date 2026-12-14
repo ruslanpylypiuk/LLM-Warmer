@@ -60,8 +60,16 @@ The API server checks the shape of each field. It does not check that `manifestD
 | Field | Meaning |
 |---|---|
 | `authorizedNamespaces` | A set of namespaces that proved origin access with their own token. Only these may use the revision. |
-| `mirror.uri`, `mirror.verifiedAt` | The in-region copy that agents fetch from, and when its checksums were verified. |
+| `mirror.uri`, `mirror.verifiedAt` | The in-region copy that agents fetch from, `s3://<bucket>/<prefix>`, and when the mirror Job that verified it finished. |
 | `conditions` | Standard conditions, keyed by `type`. |
+
+Conditions:
+
+| Type | Meaning |
+|---|---|
+| `Mirrored` | `Unknown` (reason `Mirroring`) while a mirror Job runs, `True` (`Mirrored`) once every file is in the mirror, `False` (`Failed`) after a Job failed. A failed Job is kept for 10 minutes for its logs, then replaced. |
+
+The controller sets `mirror` only when it runs with `--mirror-bucket`. It starts a mirror Job once some namespace is in `authorizedNamespaces`. The Job copies each file to `<prefix>/blobs/<alg>/<hex>` in the bucket, for example `modelwarm/blobs/sha256/88c1…`. Two revisions that share a file share its object. The Job hashes each file as it uploads it and only commits the object if the digest matches, so an object that exists holds verified bytes. For a gated repo, the Job reads a token copied from a `ModelCache` in an authorized namespace into a Secret in the controller's namespace, and that copy is deleted when the Job ends.
 
 ## NodeCache
 

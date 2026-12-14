@@ -9,7 +9,7 @@
 <pre>
 ✅ Kubernetes-native CRDs         ✅ Any engine, plain file path     ✅ Content-addressed node store
 ✅ Checksum-verified weights      ✅ Crash-safe, resumable fetches   ✅ Per-namespace access to gated models
-✅ Cold-start tracer (mwctl)      ✅ Measured on a real GPU node     ✅ Hugging Face source, S3 mirror next
+✅ Cold-start tracer (mwctl)      ✅ Measured on a real GPU node     ✅ Hugging Face source, S3 mirror
 </pre>
 
 ---
@@ -115,8 +115,10 @@ go run ./hack/storefetch --repo Qwen/Qwen2.5-0.5B \
 ```bash
 kubectl apply -f charts/modelwarm/crds/
 kubectl create namespace modelwarm-system
-go run ./cmd/controller --leader-election-namespace=modelwarm-system
+go run ./cmd/controller --namespace=modelwarm-system
 ```
+
+To also copy each revision into an in-region S3 bucket, add `--mirror-bucket <bucket> --mirror-image <controller image>`. The controller then runs one `controller mirror` Job per revision in its namespace, as the `modelwarm-mirror` service account (`charts/modelwarm/templates/mirror.yaml`), which needs read and write access to the bucket. Without `--mirror-bucket`, mirroring is off.
 
 ```yaml
 apiVersion: modelwarm.io/v1alpha1
@@ -164,7 +166,7 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 - [x] **Node store.** Content-addressed, crash-safe, resumable store with page-cache warming and residency reporting
 - [x] **API types.** `ModelCache`, `ModelRevision`, `NodeCache` with CEL validation
 - [x] **Resolver controller.** Pinned revisions, per-namespace authorization, revision GC
-- [ ] **Regional mirror.** One origin download per revision into in-region object storage
+- [x] **Regional mirror.** One origin download per revision into in-region object storage
 - [ ] **Node agent, placement, CSI driver, warm-on-mount, webhook, metrics.** The MVP. Pass mark: ≤ 104 s and at least 15 s faster than S3 streaming
 - [ ] **Compile cache and image warming.** The next 16 s and 28 s
 - [ ] **Lifecycle and distribution.** Rollout-aware prefetch, autoscaling with a startup taint, GC, peer-to-peer fetch

@@ -1,0 +1,198 @@
+package mirror
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+)
+
+type env struct {
+	t   *testing.T
+	ctx context.Context
+	c   client.Client
+	r   *Reconciler
+	now time.Time
+}
+
+func newEnv(t *testing.T, objs ...client.Object) *env {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	e := &env{t: t, ctx: context.Background(), now: t0}
+	e.c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
+		WithStatusSubresource(&v1alpha1.ModelRevision{}, &batchv1.Job{}).Build()
+	e.r = &Reconciler{Client: e.c, APIReader: e.c, Config: testConfig, Now: func() time.Time { return e.now }}
+	return e
+}
+
+func (e *env) reconcile() ctrl.Result {
+	e.t.Helper()
+	res, err := e.r.Reconcile(e.ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: revName}})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return res
+}
+
+func (e *env) revision() *v1alpha1.ModelRevision {
+	e.t.Helper()
+	var rev v1alpha1.ModelRevision
+	if err := e.c.Get(e.ctx, types.NamespacedName{Name: revName}, &rev); err != nil {
+		e.t.Fatal(err)
+	}
+	return &rev
+}
+
+func (e *env) mirrored() *metav1.Condition {
+	e.t.Helper()
+	return meta.FindStatusCondition(e.revision().Status.Conditions, ConditionMirrored)
+}
+
+// job returns the mirror Job, or nil.
+func (e *env) job() *batchv1.Job {
+	e.t.Helper()
+	var j batchv1.Job
+	err := e.c.Get(e.ctx, types.NamespacedName{Namespace: ns, Name: JobName(revName)}, &j)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return &j
+}
+
+// finish marks the Job the way the Job controller does.
+func (e *env) finish(state batchv1.JobConditionType) {
+	e.t.Helper()
+	j := e.job()
+	j.Status.Conditions = []batchv1.JobCondition{{Type: state, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded", Message: "Job has reached the specified backoff limit"}}
+	if state == batchv1.JobComplete {
+		j.Status.CompletionTime = &metav1.Time{Time: e.now}
+	}
+	if err := e.c.Status().Update(e.ctx, j); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *env) tokenSecret() *corev1.Secret {
+	e.t.Helper()
+	var s corev1.Secret
+	err := e.c.Get(e.ctx, types.NamespacedName{Namespace: ns, Name: TokenSecretName(revName)}, &s)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return &s
+}
+
+func TestGatedRevisionIsMirroredWithACopiedToken(t *testing.T) {
+	src := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "hf"}, Data: map[string][]byte{"token": []byte("hf_good")}}
+	e := newEnv(t, newRevision("team-a"), tokenCache(), src)
+
+	e.reconcile()
+	j := e.job()
+	if j == nil {
+		t.Fatal("no mirror job")
+	}
+	if len(j.Spec.Template.Spec.Volumes) != 1 || j.Spec.Template.Spec.Volumes[0].Secret.SecretName != TokenSecretName(revName) {
+		t.Errorf("job volumes %+v, want the token Secret", j.Spec.Template.Spec.Volumes)
+	}
+	s := e.tokenSecret()
+	if s == nil || string(s.Data[TokenKey]) != "hf_good" {
+		t.Fatalf("token secret %+v, want a copy of team-a/hf", s)
+	}
+	if o := s.OwnerReferences; len(o) != 1 || o[0].Name != revName {
+		t.Errorf("token secret owners %+v, want the revision", o)
+	}
+	if c := e.mirrored(); c == nil || c.Status != metav1.ConditionUnknown || c.Reason != ReasonMirroring {
+		t.Errorf("Mirrored = %+v, want Unknown/Mirroring", c)
+	}
+
+	e.now = e.now.Add(3 * time.Minute)
+	e.finish(batchv1.JobComplete)
+	e.reconcile()
+	rev := e.revision()
+	if m := rev.Status.Mirror; m == nil || m.URI != "s3://mirror/modelwarm" || m.VerifiedAt == nil || !m.VerifiedAt.Time.Equal(e.now) {
+		t.Errorf("status.mirror = %+v, want s3://mirror/modelwarm verified at %v", m, e.now)
+	}
+	if c := e.mirrored(); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Mirrored = %+v, want True", c)
+	}
+	if e.tokenSecret() != nil {
+		t.Error("token secret kept after the job finished")
+	}
+	if got := rev.Status.AuthorizedNamespaces; len(got) != 1 || got[0] != "team-a" {
+		t.Errorf("authorizedNamespaces = %v, want it untouched", got)
+	}
+
+	before := e.revision().ResourceVersion
+	e.reconcile()
+	if e.revision().ResourceVersion != before {
+		t.Error("a mirrored revision was written again")
+	}
+}
+
+func TestFailedJobIsRetriedAfterTheInterval(t *testing.T) {
+	e := newEnv(t, newRevision("team-a"))
+	e.reconcile()
+	if j := e.job(); j == nil || len(j.Spec.Template.Spec.Volumes) != 0 {
+		t.Fatalf("job %+v, want one without a token", j)
+	}
+	if e.tokenSecret() != nil {
+		t.Error("a public revision got a token secret")
+	}
+
+	e.finish(batchv1.JobFailed)
+	if res := e.reconcile(); res.RequeueAfter != RetryInterval {
+		t.Errorf("requeueAfter = %v, want %v", res.RequeueAfter, RetryInterval)
+	}
+	if c := e.mirrored(); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonFailed {
+		t.Errorf("Mirrored = %+v, want False/Failed", c)
+	}
+	if e.job() == nil {
+		t.Error("the failed job was deleted before the retry interval")
+	}
+
+	e.now = e.now.Add(RetryInterval)
+	e.reconcile()
+	if e.job() != nil {
+		t.Fatal("the failed job was not deleted after the retry interval")
+	}
+	e.reconcile()
+	if j := e.job(); j == nil || len(j.Status.Conditions) != 0 {
+		t.Fatalf("job %+v, want a new one", j)
+	}
+	if c := e.mirrored(); c == nil || c.Status != metav1.ConditionUnknown {
+		t.Errorf("Mirrored = %+v, want Unknown for the new attempt", c)
+	}
+}
+
+func TestRevisionWithoutAuthorizedNamespaceWaits(t *testing.T) {
+	e := newEnv(t, newRevision())
+	e.reconcile()
+	if e.job() != nil || e.mirrored() != nil {
+		t.Error("a revision no namespace may use was mirrored")
+	}
+}

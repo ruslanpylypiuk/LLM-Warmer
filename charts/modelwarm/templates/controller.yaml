@@ -40,6 +40,29 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: modelwar
 subjects:
   - {kind: ServiceAccount, name: modelwarm-controller, namespace: {{ .Release.Namespace }}}
 ---
+# Mirror Jobs and the token Secrets they mount live in the controller's own namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: modelwarm-controller
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: modelwarm-controller
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: modelwarm-controller}
+subjects:
+  - {kind: ServiceAccount, name: modelwarm-controller, namespace: {{ .Release.Namespace }}}
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -80,6 +103,17 @@ spec:
         - name: controller
           image: {{ include "modelwarm.image" (dict "root" . "name" "controller") }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --namespace={{ .Release.Namespace }}
+            {{- with .Values.mirror }}
+            {{- if .bucket }}
+            - --mirror-bucket={{ .bucket }}
+            - --mirror-prefix={{ .prefix }}
+            - --mirror-image={{ include "modelwarm.image" (dict "root" $ "name" "controller") }}
+            - {{ printf "--mirror-node-selector=%s" (toJson .nodeSelector) | quote }}
+            - {{ printf "--mirror-tolerations=%s" (toJson .tolerations) | quote }}
+            {{- end }}
+            {{- end }}
           ports: [{name: health, containerPort: 8081}]
           {{- include "modelwarm.probes" . | nindent 10 }}
           resources: {{- toYaml .Values.controller.resources | nindent 12 }}

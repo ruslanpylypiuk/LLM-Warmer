@@ -1,0 +1,30 @@
+{{- if .Values.mirror.bucket }}
+# Mirror Jobs read their ModelRevision and nothing else from the API.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: modelwarm-mirror
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+  {{- with .Values.mirror.serviceAccountAnnotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: modelwarm-mirror
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [modelwarm.io]
+    resources: [modelrevisions]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: modelwarm-mirror
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: modelwarm-mirror}
+subjects:
+  - {kind: ServiceAccount, name: modelwarm-mirror, namespace: {{ .Release.Namespace }}}
+{{- end }}

@@ -29,7 +29,7 @@ Phase 0 changed what the MVP must do. See [baseline.md](baseline.md) and [decisi
 | PR4 node store | done (uncommitted) | `internal/manifest`, `internal/source{,/dir,/hf}`, `internal/store` with `Ensure`, `Scan`, `Path`, `Lock`, `Remove`, `Resident`, `Warm`; `hack/storefetch` | crash test converges over 200 kills; second fetch does no reads; checksums match HF |
 | PR2 API types | done (uncommitted) | `ModelCache` (+`spec.warm: None\|OnMount`), `ModelRevision` (+`status.mirror`), `NodeCache` (+`status.io`, `revisions[].residentBytes`) | invalid objects rejected by the API server |
 | PR3a resolver | done (uncommitted) | `internal/controller/modelcache`: `ModelCache` → shared `ModelRevision` named `hf-<16hex>`, per-namespace authorization (own token, 24 h recheck, revoke on 401/404), Pin, unreferenced-revision GC | live: two namespaces share one revision; gated repo without a token is Unauthorized; GC deletes the revision after the caches go |
-| PR3b mirror | next | mirror Job copies origin to the in-region bucket and verifies; `internal/source/s3`; `ModelRevision.status.mirror` | revision Ready with `status.mirror` set |
+| PR3b mirror | done (uncommitted) | `internal/controller/mirror`: one Job per revision (`controller mirror`) copies origin to `s3://<bucket>/<prefix>/blobs/<alg>/<hex>`, verifying each digest before the object becomes visible; `internal/source/s3` (ranged reads, verified multipart puts); `ModelRevision.status.mirror` and the `Mirrored` condition | live: Qwen2.5-0.5B mirrored by an in-cluster Job, `Mirrored=True`, 7 blobs in the bucket; a second Job uploads nothing |
 | PR5 agent | | `NodeCache` reconciler fetching from the mirror; `diskReadBps`/`mirrorReadBps` probe at startup | kill mid-fetch resumes and reaches Ready |
 | PR6 placement + labels | | waves, ready labels, startup taint | as below |
 | PR7 CSI | | read-only bind mount, namespace check | as below |
@@ -37,6 +37,8 @@ Phase 0 changed what the MVP must do. See [baseline.md](baseline.md) and [decisi
 | PR8 webhook | review-gated | annotation contract | as below |
 | PR9 metrics | | per-pod coldstart | as below |
 | PR10 MVP proof | | e2e + benchmark | ≤ 104 s and ≥ 15 s better than arm b, same node class |
+
+Mirror throughput: the Job streams each file from the origin as one request, so a revision takes as long as its largest file at single-stream speed. Measured on the playground server (t3.large): 50 MB/s for Qwen2.5-0.5B's 988 MB weights, the same as `curl` of that file (49–53 MB/s). Parallel ranged reads per file, as the node store does, are the next step if mirroring large models is too slow.
 
 Gated repos: the HF model API returns 200 and the full file list without a token. Only file downloads return 401 (`X-Error-Code: GatedRepo`). So `hf.Resolve` also HEADs one file for gated repos, and PR3's per-namespace authorization must rely on that, not on the API call.
 
