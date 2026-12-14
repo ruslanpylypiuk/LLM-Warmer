@@ -1,4 +1,31 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#d97706"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">M</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="ModelWarm logo: a brain with a heating radiator inside">
+  <defs>
+    <linearGradient id="heat" x1="0" y1="55" x2="0" y2="27" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f03e3e"/>
+      <stop offset="0.5" stop-color="#fd7e14"/>
+      <stop offset="1" stop-color="#fcc419"/>
+    </linearGradient>
+  </defs>
+  <path d="M26 86 A16 16 0 0 1 12 62 A17 17 0 0 1 24 36 A18 18 0 0 1 48 19 A18 18 0 0 1 77 15 A18 18 0 0 1 103 26 A17 17 0 0 1 117 51 A15 15 0 0 1 110 76 A13 13 0 0 1 90 96 L86 96 L86 110 Q86 116 80 116 Q74 116 74 110 L74 99 C62 104 46 102 40 94 A14 14 0 0 1 26 86 Z" fill="#326ce5" fill-opacity="0.14" stroke="#326ce5" stroke-width="6" stroke-linejoin="round"/>
+  <g fill="none" stroke="#326ce5" stroke-width="4.5" stroke-linecap="round">
+    <path d="M24 36 Q30 40 31 47"/>
+    <path d="M12 62 Q20 61 25 66"/>
+    <path d="M48 19 Q46 25 40 28"/>
+    <path d="M103 26 Q97 30 96 37"/>
+    <path d="M117 51 Q110 52 105 57"/>
+    <path d="M110 77 Q104 80 99 86"/>
+  </g>
+  <g fill="none" stroke="url(#heat)" stroke-width="4.5" stroke-linecap="round">
+    <path d="M52 53 C47 48 57 43 52 38 C47 33 54 30 52 27"/>
+    <path d="M65 53 C60 48 70 43 65 38 C60 33 67 30 65 27"/>
+    <path d="M78 53 C73 48 83 43 78 38 C73 33 80 30 78 27"/>
+  </g>
+  <g stroke="#1864ab" stroke-width="3" stroke-linejoin="round">
+    <rect x="40" y="64" width="50" height="5" rx="2.5" fill="#1c7ed6"/>
+    <rect x="40" y="80" width="50" height="5" rx="2.5" fill="#1c7ed6"/>
+    <rect x="42" y="59" width="9" height="31" rx="4.5" fill="#4dabf7"/>
+    <rect x="54" y="59" width="9" height="31" rx="4.5" fill="#4dabf7"/>
+    <rect x="66" y="59" width="9" height="31" rx="4.5" fill="#4dabf7"/>
+    <rect x="78" y="59" width="9" height="31" rx="4.5" fill="#4dabf7"/>
+  </g>
 </svg>
