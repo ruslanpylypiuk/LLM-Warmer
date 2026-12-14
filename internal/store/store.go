@@ -1,0 +1,292 @@
+// Package store is the content-addressed node store. Disk is the only source of truth:
+//
+//	blobs/<alg>/<hex[0:2]>/<hex>   immutable, verified content
+//	revisions/<rev>/<path>         hardlinks into blobs/
+//	revisions/<rev>/.complete      manifest digest, written last; its presence means the revision is ready
+//	tmp/<alg>-<hex>/data-<chunk>   a blob being fetched, preallocated, chunks written in place
+//	tmp/<alg>-<hex>/<idx>.done     a chunk whose bytes are durable in the data file
+//	.lock                          flock held by the one Store that owns the root
+//
+// Every operation derives its work from what is on disk, so it converges when run again after a crash at any point.
+package store
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
+)
+
+var (
+	ErrLocked         = errors.New("store: root is owned by another Store")
+	ErrNotReady       = errors.New("store: revision is not complete")
+	ErrDigestMismatch = errors.New("store: digest mismatch")
+)
+
+const completeName = manifest.ReservedPrefix
+
+type Store struct {
+	root  string
+	lockf *os.File
+	revs  keyedMutex[manifest.RevisionName]
+	blobs keyedMutex[manifest.Digest]
+}
+
+// Open takes ownership of root, creating it if needed, and clears what a crashed owner left behind: trash, temp
+// dirs of blobs that are already committed, and blobs no revision links. Partial downloads stay for Ensure to resume.
+func Open(root string) (*Store, error) {
+	for _, d := range []string{"blobs", "revisions", "tmp"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			return nil, err
+		}
+	}
+	f, err := os.OpenFile(filepath.Join(root, ".lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, fmt.Errorf("%w: %s", ErrLocked, root)
+		}
+		return nil, fmt.Errorf("store: lock %s: %w", root, err)
+	}
+	s := &Store{root: root, lockf: f}
+	if err := s.sweepTmp(); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if err := s.collectGarbage(); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Close releases ownership of the root. The Store must not be used afterwards.
+func (s *Store) Close() error { return s.lockf.Close() }
+
+// Lock serializes work on one revision within this Store. Ensure and Remove take it, so callers must not hold it
+// while calling them.
+func (s *Store) Lock(rev manifest.RevisionName) (unlock func()) { return s.revs.lock(rev) }
+
+func (s *Store) revDir(rev manifest.RevisionName) string {
+	return filepath.Join(s.root, "revisions", rev.String())
+}
+
+func (s *Store) blobPath(d manifest.Digest) string {
+	return filepath.Join(s.root, "blobs", d.Alg().String(), d.Hex()[:2], d.Hex())
+}
+
+func (s *Store) tmpDir(d manifest.Digest) string {
+	return filepath.Join(s.root, "tmp", d.Alg().String()+"-"+d.Hex())
+}
+
+// Path returns the directory of a complete revision.
+func (s *Store) Path(rev manifest.RevisionName) (string, error) {
+	dir := s.revDir(rev)
+	d, err := readMarker(dir)
+	if err != nil {
+		return "", err
+	}
+	if d.IsZero() {
+		return "", fmt.Errorf("%w: %s", ErrNotReady, rev)
+	}
+	return dir, nil
+}
+
+// Revision is one revision directory as found on disk.
+type Revision struct {
+	Name manifest.RevisionName
+	// Manifest is the digest recorded by the completion marker, or zero while the revision is incomplete.
+	Manifest manifest.Digest
+	// Bytes is the total size of the revision's files present on disk.
+	Bytes int64
+}
+
+func (r Revision) Complete() bool { return !r.Manifest.IsZero() }
+
+// Scan lists the revisions on disk, sorted by name. Entries that are not valid revision names are ignored. Scan takes
+// no locks, so it can report a revision while Ensure fills it.
+func (s *Store) Scan() ([]Revision, error) {
+	entries, err := os.ReadDir(filepath.Join(s.root, "revisions"))
+	if err != nil {
+		return nil, err
+	}
+	var out []Revision
+	for _, e := range entries {
+		name, err := manifest.ParseRevisionName(e.Name())
+		if err != nil || !e.IsDir() {
+			continue
+		}
+		dir := s.revDir(name)
+		d, err := readMarker(dir)
+		if err != nil {
+			return nil, err
+		}
+		n, err := treeBytes(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Revision{Name: name, Manifest: d, Bytes: n})
+	}
+	slices.SortFunc(out, func(a, b Revision) int { return strings.Compare(a.Name.String(), b.Name.String()) })
+	return out, nil
+}
+
+// treeBytes sums the file sizes under dir, skipping entries that vanish during the walk.
+func treeBytes(dir string) (int64, error) {
+	var n int64
+	err := filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+		if err != nil {
+			if p != dir && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if !e.Type().IsRegular() || filepath.Dir(p) == dir && strings.HasPrefix(e.Name(), completeName) {
+			return nil
+		}
+		fi, err := e.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		n += fi.Size()
+		return nil
+	})
+	return n, err
+}
+
+// Remove deletes a revision and every blob no other revision links. Removing an absent revision is not an error.
+func (s *Store) Remove(rev manifest.RevisionName) error {
+	if rev.IsZero() {
+		return errors.New("store: empty revision name")
+	}
+	unlock := s.Lock(rev)
+	defer unlock()
+	trash := filepath.Join(s.root, "tmp", "trash-"+rev.String()+"-"+randomSuffix())
+	switch err := os.Rename(s.revDir(rev), trash); {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return err
+	default:
+		// The revision must be gone from revisions/ before its links are dropped; otherwise a crash could leave a
+		// complete marker over a half-deleted tree.
+		if err := syncDir(filepath.Join(s.root, "revisions")); err != nil {
+			return err
+		}
+		if err := os.RemoveAll(trash); err != nil {
+			return err
+		}
+	}
+	return s.collectGarbage()
+}
+
+// collectGarbage deletes blobs that no revision links. A blob is only deleted under its digest lock, which Ensure
+// holds from finding or fetching a blob until its link exists, so an in-flight Ensure never loses its blob.
+func (s *Store) collectGarbage() error {
+	blobs := filepath.Join(s.root, "blobs")
+	return filepath.WalkDir(blobs, func(p string, e fs.DirEntry, err error) error {
+		if err != nil || !e.Type().IsRegular() {
+			return err
+		}
+		rel, _ := filepath.Rel(blobs, p)
+		parts := strings.Split(filepath.ToSlash(rel), "/")
+		if len(parts) != 3 {
+			return nil
+		}
+		d, err := manifest.ParseDigest(parts[0] + ":" + parts[2])
+		if err != nil || parts[1] != d.Hex()[:2] {
+			return nil
+		}
+		unlock := s.blobs.lock(d)
+		defer unlock()
+		fi, err := os.Lstat(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if linkCount(fi) > 1 {
+			return nil
+		}
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	})
+}
+
+func linkCount(fi fs.FileInfo) uint64 {
+	return uint64(fi.Sys().(*syscall.Stat_t).Nlink)
+}
+
+// sweepTmp removes everything in tmp/ except partial downloads of blobs that are not yet committed.
+func (s *Store) sweepTmp() error {
+	tmp := filepath.Join(s.root, "tmp")
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if algStr, hexStr, ok := strings.Cut(e.Name(), "-"); ok && e.IsDir() {
+			if d, err := manifest.ParseDigest(algStr + ":" + hexStr); err == nil {
+				if _, err := os.Lstat(s.blobPath(d)); errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+			}
+		}
+		if err := os.RemoveAll(filepath.Join(tmp, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func syncDir(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+
+func randomSuffix() string {
+	var b [6]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// readMarker returns the manifest digest in dir/.complete, or the zero Digest if the marker is missing or unreadable.
+func readMarker(dir string) (manifest.Digest, error) {
+	b, err := os.ReadFile(filepath.Join(dir, completeName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return manifest.Digest{}, nil
+	}
+	if err != nil {
+		return manifest.Digest{}, err
+	}
+	d, err := manifest.ParseDigest(strings.TrimSpace(string(b)))
+	if err != nil {
+		return manifest.Digest{}, nil
+	}
+	return d, nil
+}
