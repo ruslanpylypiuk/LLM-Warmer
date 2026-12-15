@@ -51,7 +51,7 @@ func newHub(t *testing.T) *fixtureHub {
 				t.Error(err)
 			}
 			w.WriteHeader(status)
-			w.Write(b)
+			_, _ = w.Write(b)
 		}
 	}
 	mux.Handle("GET /api/models/Qwen/Qwen2.5-0.5B/revision/main", recorded("qwen2.5-0.5b-main.json", http.StatusOK))

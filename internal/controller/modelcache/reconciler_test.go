@@ -81,7 +81,7 @@ func (h *hub) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"Invalid rev id"}`, http.StatusNotFound)
 			return
 		}
-		json.NewEncoder(w).Encode(revisionJSON(commit, repo == gatedRepo))
+		_ = json.NewEncoder(w).Encode(revisionJSON(commit, repo == gatedRepo))
 		return
 	}
 	// /<owner>/<name>/resolve/<commit>/<path>
@@ -131,7 +131,7 @@ type env struct {
 	applied [][]byte
 }
 
-func newEnv(t *testing.T, objs ...client.Object) *env {
+func newEnv(t *testing.T) *env {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
@@ -148,7 +148,6 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 	}
 	e.c = fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithObjects(objs...).
 		WithStatusSubresource(&v1alpha1.ModelCache{}, &v1alpha1.ModelRevision{}).
 		WithIndex(&v1alpha1.ModelCache{}, resolvedRevisionField, resolvedRevisionOf).
 		WithInterceptorFuncs(interceptor.Funcs{
@@ -208,6 +207,13 @@ func (e *env) apply(objs ...client.Object) {
 func (e *env) reconcile(ns, name string) (ctrl.Result, error) {
 	e.t.Helper()
 	return e.r.Reconcile(e.ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+}
+
+func (e *env) mustReconcile(ns, name string) {
+	e.t.Helper()
+	if _, err := e.reconcile(ns, name); err != nil {
+		e.t.Fatalf("reconcile %s/%s: %v", ns, name, err)
+	}
 }
 
 func (e *env) sweep(name string) ctrl.Result {
@@ -368,15 +374,13 @@ func TestReconcileTwiceWritesNothingTheSecondTime(t *testing.T) {
 	e := newEnv(t)
 	e.apply(tokenSecret("team-a", goodToken), newCache("team-a", "llama", gatedRepo, "hf-token"), newCache("team-b", "llama", gatedRepo, ""))
 	for range 2 {
-		e.reconcile("team-a", "llama")
-		e.reconcile("team-b", "llama")
+		e.mustReconcile("team-a", "llama")
+		e.mustReconcile("team-b", "llama")
 	}
 	e.writes = nil
 	e.now = e.now.Add(time.Minute)
-	if _, err := e.reconcile("team-a", "llama"); err != nil {
-		t.Fatal(err)
-	}
-	e.reconcile("team-b", "llama")
+	e.mustReconcile("team-a", "llama")
+	e.mustReconcile("team-b", "llama")
 	if len(e.writes) != 0 {
 		t.Errorf("a repeat reconcile wrote %v", e.writes)
 	}

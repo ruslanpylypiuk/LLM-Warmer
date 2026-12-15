@@ -131,7 +131,7 @@ func assertRevision(t *testing.T, s *Store, r manifest.RevisionName, files map[s
 		t.Fatalf("Path(%s): %v", r, err)
 	}
 	got := map[string]bool{}
-	filepath.WalkDir(p, func(fp string, e fs.DirEntry, err error) error {
+	err = filepath.WalkDir(p, func(fp string, e fs.DirEntry, err error) error {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -140,6 +140,9 @@ func assertRevision(t *testing.T, s *Store, r manifest.RevisionName, files map[s
 		}
 		return nil
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, want := range files {
 		b, err := os.ReadFile(filepath.Join(p, filepath.FromSlash(name)))
 		if err != nil || !bytes.Equal(b, want) {
@@ -155,7 +158,7 @@ func assertRevision(t *testing.T, s *Store, r manifest.RevisionName, files map[s
 func blobCount(t *testing.T, root string) int {
 	t.Helper()
 	n := 0
-	filepath.WalkDir(filepath.Join(root, "blobs"), func(_ string, e fs.DirEntry, err error) error {
+	err := filepath.WalkDir(filepath.Join(root, "blobs"), func(_ string, e fs.DirEntry, err error) error {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -164,6 +167,9 @@ func blobCount(t *testing.T, root string) int {
 		}
 		return nil
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return n
 }
 
