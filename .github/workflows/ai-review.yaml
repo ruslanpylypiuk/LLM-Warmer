@@ -1,0 +1,57 @@
+name: ai-review
+# Comments only. It is not a required check, so a wrong finding or an OpenAI outage never blocks a merge.
+# Runs when a PR is opened or leaves draft. Add the label "ai-review" to run it again.
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, labeled]
+permissions: {}
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+jobs:
+  review:
+    # PRs from forks get no secrets, and their text is not trusted near an API key.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft &&
+      (github.event.action != 'labeled' || github.event.label.name == 'ai-review')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      message: ${{ steps.codex.outputs.final-message }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          fetch-depth: 0
+          persist-credentials: false
+      # Keep this the last step: Codex shares the runner, so nothing may run after it.
+      - id: codex
+        uses: openai/codex-action@7c536bb5d85a1862fb9196883f1e73ac7f857114 # v1.15
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          codex-version: 0.177.4
+          model: gpt-6.2-sol
+          effort: high
+          permission-profile: ":read-only"
+          safety-strategy: drop-sudo
+          prompt-file: .github/review/prompt.md
+
+  comment:
+    needs: review
+    if: needs.review.outputs.message != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          MESSAGE: ${{ needs.review.outputs.message }}
+        run: |
+          printf '### Independent review (gpt-6.2-sol) of %s\n\n%s\n' "${SHA:0:7}" "$MESSAGE" > body.md
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file body.md
