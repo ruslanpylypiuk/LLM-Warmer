@@ -1,5 +1,7 @@
-// Package mirror copies each ModelRevision from its origin into the regional mirror bucket, once, through a Job.
-// Only that Job talks to the origin. Node agents read the mirror.
+// Package mirror gives each ModelRevision what nodes need to fetch it. When the controller mirrors, a Job copies the
+// revision from its origin into the regional mirror bucket once, and nodes read the mirror. Otherwise nodes read the
+// origin, and the revision's status.origin names the token Secret they send. A gated repo's token is copied from a
+// ModelCache in an authorized namespace into that Secret, in the controller's namespace, for the Job or the nodes.
 package mirror
 
 import (
@@ -14,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/modelcache"
 )
 
 const (
@@ -40,7 +43,8 @@ type observed struct {
 
 // plan is the writes for one reconcile, applied in field order.
 type plan struct {
-	// copyToken copies cred's token into the Secret that createJob mounts.
+	// copyToken makes the revision's token Secret hold cred's token: it creates the Secret, or rewrites it when the
+	// token changed.
 	copyToken    bool
 	createJob    *batchv1.Job
 	deleteJob    bool
@@ -50,8 +54,13 @@ type plan struct {
 }
 
 func decide(cfg Config, o observed) plan {
+	if !cfg.Mirroring() {
+		return decideOrigin(o)
+	}
 	rev := o.rev
 	st := *rev.Status.DeepCopy()
+	// status.origin is for nodes that read the origin, which they do not while the controller mirrors.
+	st.Origin = nil
 	set := func(status metav1.ConditionStatus, reason, msg string) {
 		meta.SetStatusCondition(&st.Conditions, metav1.Condition{
 			Type: ConditionMirrored, Status: status, Reason: reason, Message: msg,
@@ -72,6 +81,8 @@ func decide(cfg Config, o observed) plan {
 	var p plan
 	switch failed := jobCondition(o.job, batchv1.JobFailed); {
 	case rev.Status.Mirror != nil:
+		// A copy kept for nodes before mirroring was turned on.
+		p.deleteToken = holdsToken(rev)
 	case o.job == nil && len(rev.Status.AuthorizedNamespaces) == 0:
 		// No namespace has proved access yet, so nobody may use the bytes. The authorization write wakes this up.
 	case o.job == nil:
@@ -107,6 +118,37 @@ func decide(cfg Config, o observed) plan {
 	return p
 }
 
+// decideOrigin prepares a revision for nodes that read its origin. Once some namespace is authorized, status.origin
+// names the token Secret the nodes send, or none when no authorized namespace has a token. Placement waits for it,
+// so a node is never told to fetch a gated revision before its token is in place.
+func decideOrigin(o observed) plan {
+	rev := o.rev
+	st := *rev.Status.DeepCopy()
+	var p plan
+	switch {
+	case o.cred != nil:
+		p.copyToken = true
+		st.Origin = &v1alpha1.Origin{CredentialsSecret: TokenSecretName(rev.Name)}
+		// The copy is checked against its source as often as the resolver rechecks the token, so a rotated token
+		// reaches the nodes within a day.
+		p.requeueAfter = modelcache.RecheckInterval
+	case len(rev.Status.AuthorizedNamespaces) == 0:
+		// No namespace has proved access yet, so nobody may use the bytes. The authorization write wakes this up.
+		st.Origin = nil
+		p.deleteToken = holdsToken(rev)
+	default:
+		st.Origin = &v1alpha1.Origin{}
+		p.deleteToken = holdsToken(rev)
+	}
+	p.status = st
+	return p
+}
+
+// holdsToken reports whether the revision's status names its token Secret, which then exists.
+func holdsToken(rev *v1alpha1.ModelRevision) bool {
+	return rev.Status.Origin != nil && rev.Status.Origin.CredentialsSecret != ""
+}
+
 func jobCondition(job *batchv1.Job, t batchv1.JobConditionType) *batchv1.JobCondition {
 	if job == nil {
 		return nil
@@ -119,9 +161,10 @@ func jobCondition(job *batchv1.Job, t batchv1.JobConditionType) *batchv1.JobCond
 	return nil
 }
 
-// credential picks the cache whose token the Job reads: one of the revision's repo, in a namespace authorized on
-// it, with a token. A cache that already resolved to the revision proved that its token works, so those come first.
-// The others matter when the revision was just authorized and its caches have not written their status yet.
+// credential picks the cache whose token the Job or the nodes read: one of the revision's repo, in a namespace
+// authorized on it, with a token. A cache that already resolved to the revision proved that its token works, so those
+// come first. The others matter when the revision was just authorized and its caches have not written their status
+// yet.
 func credential(rev *v1alpha1.ModelRevision, caches []v1alpha1.ModelCache) *v1alpha1.ModelCache {
 	var candidates []*v1alpha1.ModelCache
 	for i := range caches {

@@ -195,6 +195,16 @@ spec:
                 required:
                 - uri
                 type: object
+              origin:
+                description: Origin is set, when the controller does not mirror, once
+                  nodes may fetch the revision from its origin.
+                properties:
+                  credentialsSecret:
+                    description: |-
+                      CredentialsSecret is the Secret, in the controller's namespace, that holds a copy of an authorized namespace's
+                      token. Empty when no authorized namespace names a token, as for a public repo.
+                    type: string
+                type: object
             type: object
         required:
         - spec

@@ -39,6 +39,8 @@ var everything = reconcile.Request{NamespacedName: types.NamespacedName{Name: "p
 // Reconciler applies Plan. It only does I/O; Plan makes every choice.
 type Reconciler struct {
 	Client client.Client
+	// Source is where nodes fetch revisions from: Mirror when the controller mirrors, Origin otherwise.
+	Source v1alpha1.FetchSource
 	Now    func() time.Time
 }
 
@@ -71,7 +73,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 			return ctrl.Result{}, err
 		}
 	}
-	ch := Plan(nodes.Items, caches.Items, revs.Items, ncs.Items, r.Now())
+	ch := Plan(r.Source, nodes.Items, caches.Items, revs.Items, ncs.Items, r.Now())
 
 	logger := log.FromContext(ctx)
 	var errs []error
@@ -139,9 +141,12 @@ func nodeCacheApply(s NodeCacheSpec) runtime.ApplyConfiguration {
 	u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: s.Node, UID: s.NodeUID}})
 	revs := make([]any, 0, len(s.Revisions))
 	for _, rev := range s.Revisions {
-		m := map[string]any{"name": rev.Name, "warm": string(rev.Warm)}
+		m := map[string]any{"name": rev.Name, "warm": string(rev.Warm), "source": string(rev.Source)}
 		if len(rev.AuthorizedNamespaces) > 0 {
 			m["authorizedNamespaces"] = toAny(rev.AuthorizedNamespaces)
+		}
+		if rev.CredentialsSecret != "" {
+			m["credentialsSecret"] = rev.CredentialsSecret
 		}
 		revs = append(revs, m)
 	}

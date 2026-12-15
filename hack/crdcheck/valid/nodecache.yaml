@@ -7,3 +7,7 @@ spec:
     - name: hf-3f9a1c7d2e44b0a1
       authorizedNamespaces: [team-a, team-b]
       warm: None
+      source: Origin
+      credentialsSecret: mw-cred-hf-3f9a1c7d2e44b0a1
+    - name: hf-0e9e39f249a16976
+      source: Mirror

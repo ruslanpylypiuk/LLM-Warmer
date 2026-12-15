@@ -2,14 +2,19 @@ package nodecache
 
 import (
 	"bytes"
+	"context"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -20,17 +25,71 @@ import (
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/hf"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/s3"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/s3/s3test"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/store"
 )
 
-const node = "gpu-node-1"
+const (
+	node    = "gpu-node-1"
+	agentNS = "modelwarm-system"
+)
+
+// hub serves file reads of acme/model the way Hugging Face does, ranges included.
+type hub struct {
+	*httptest.Server
+	files map[string][]byte
+
+	mu sync.Mutex
+	// token, when set, is the bearer token reads need, as for a gated repo.
+	token string
+	// limited is how many reads still get a 429 asking to retry after 30 s.
+	limited int
+	auth    []string
+}
+
+func newHub(t *testing.T) *hub {
+	h := &hub{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /acme/model/resolve/{commit}/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		h.auth = append(h.auth, r.Header.Get("Authorization"))
+		token, limited := h.token, h.limited > 0
+		if limited {
+			h.limited--
+		}
+		h.mu.Unlock()
+		b, ok := h.files[r.PathValue("path")]
+		switch {
+		case token != "" && r.Header.Get("Authorization") != "Bearer "+token:
+			w.Header().Set("X-Error-Code", "GatedRepo")
+			http.Error(w, "Access to model acme/model is restricted.", http.StatusUnauthorized)
+		case limited:
+			w.Header().Set("Retry-After", "30")
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+		case !ok:
+			http.Error(w, "Entry not found", http.StatusNotFound)
+		default:
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(b))
+		}
+	})
+	h.Server = httptest.NewServer(mux)
+	t.Cleanup(h.Close)
+	return h
+}
+
+func (h *hub) reads() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.auth)
+}
 
 type env struct {
 	t    *testing.T
 	c    client.Client
 	srv  *s3test.Server
+	hub  *hub
 	root string
 	r    *Reconciler
 	now  time.Time
@@ -44,21 +103,25 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, srv: s3test.NewServer(t, "mirror"), root: t.TempDir(), now: t0}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	e := &env{t: t, srv: s3test.NewServer(t, "mirror"), hub: newHub(t), root: t.TempDir(), now: t0}
 	objs = append(objs, &v1alpha1.NodeCache{ObjectMeta: metav1.ObjectMeta{Name: node}})
 	e.c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(&v1alpha1.NodeCache{}).Build()
 	st, err := store.Open(e.root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	mirror := func(loc s3.Location) source.Source { return s3.New(e.srv.Client(), loc, s3.Options{}) }
+	mirror := func(loc s3.Location) (source.Source, error) { return s3.New(e.srv.Client(), loc, s3.Options{}), nil }
 	inUse := func() (map[manifest.RevisionName]int32, error) {
 		if e.inUse == nil {
 			return nil, nil
 		}
 		return e.inUse(), nil
 	}
-	e.r = New(t.Context(), e.c, st, mirror, Config{NodeName: node, Workers: 2, DiskReadBps: 345e6, InUse: inUse}, func() time.Time { return e.now })
+	e.r = New(t.Context(), e.c, e.c, st, mirror, Config{NodeName: node, Workers: 2, DiskReadBps: 345e6, InUse: inUse,
+		Namespace: agentNS, HF: hf.Client{BaseURL: e.hub.URL}}, func() time.Time { return e.now })
 	t.Cleanup(func() {
 		e.r.fetcher.wait()
 		st.Close()
@@ -84,6 +147,49 @@ func (e *env) reconcile() {
 	e.now = e.now.Add(progressInterval)
 }
 
+// pass runs one reconcile without waiting for the fetches it starts.
+func (e *env) pass() {
+	e.t.Helper()
+	if _, err := e.r.Reconcile(e.t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: node}}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// holdReads makes every read of a fetch wait until release is called, and sends each read's context on the returned
+// channel, so a test can see whether the fetch was cancelled.
+func (e *env) holdReads() (reads <-chan context.Context, release func()) {
+	opened := make(chan context.Context, 64)
+	gate := make(chan struct{})
+	open := e.r.fetcher.open
+	e.r.fetcher.open = func(ctx context.Context, j job) (source.Source, error) {
+		src, err := open(ctx, j)
+		return heldSource{src: src, gate: gate, opened: opened}, err
+	}
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	e.t.Cleanup(release)
+	return opened, release
+}
+
+type heldSource struct {
+	src    source.Source
+	gate   chan struct{}
+	opened chan context.Context
+}
+
+func (h heldSource) Open(ctx context.Context, f manifest.File, off, n int64) (io.ReadCloser, error) {
+	select {
+	case h.opened <- ctx:
+	default:
+	}
+	select {
+	case <-h.gate:
+		return h.src.Open(ctx, f, off, n)
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
+}
+
 func (e *env) nodeCache() *v1alpha1.NodeCache {
 	e.t.Helper()
 	var nc v1alpha1.NodeCache
@@ -93,15 +199,39 @@ func (e *env) nodeCache() *v1alpha1.NodeCache {
 	return &nc
 }
 
+// setSpec places revisions on the node for the mirror.
 func (e *env) setSpec(revs ...string) {
 	e.t.Helper()
-	nc := e.nodeCache()
-	nc.Spec.Revisions = nil
+	var entries []v1alpha1.NodeRevision
 	for _, r := range revs {
-		nc.Spec.Revisions = append(nc.Spec.Revisions, v1alpha1.NodeRevision{Name: r})
+		entries = append(entries, v1alpha1.NodeRevision{Name: r, Source: v1alpha1.SourceMirror})
 	}
+	e.setEntries(entries...)
+}
+
+func (e *env) setEntries(entries ...v1alpha1.NodeRevision) {
+	e.t.Helper()
+	nc := e.nodeCache()
+	nc.Spec.Revisions = entries
 	if err := e.c.Update(e.t.Context(), nc); err != nil {
 		e.t.Fatal(err)
+	}
+}
+
+// countMirrorReads counts the requests the fake mirror gets from now on.
+func (e *env) countMirrorReads() func() int {
+	var mu sync.Mutex
+	n := 0
+	e.srv.Fail(func(*http.Request) (int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		n++
+		return 0, ""
+	})
+	return func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return n
 	}
 }
 
@@ -329,5 +459,142 @@ func TestPendingUntilMirrored(t *testing.T) {
 	e.reconcile()
 	if got := e.status("hf-qwen"); got.Phase != v1alpha1.PhaseReady {
 		t.Fatalf("%+v, want Ready once mirrored", got)
+	}
+}
+
+// Without the mirror, a gated revision comes straight from the origin with the token from the Secret its entry names,
+// and the mirror is never read.
+func TestOriginFetchSendsTheTokenFromItsSecret(t *testing.T) {
+	rev, m := revisionOf(t, "hf-gated", false, weights)
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: agentNS, Name: "mw-cred-hf-gated"}, Data: map[string][]byte{"token": []byte("hf_good\n")}}
+	e := newEnv(t, rev, secret)
+	e.hub.files, e.hub.token = weights, "hf_good"
+	mirrorReads := e.countMirrorReads()
+	e.setEntries(v1alpha1.NodeRevision{Name: "hf-gated", Source: v1alpha1.SourceOrigin, CredentialsSecret: "mw-cred-hf-gated"})
+
+	e.reconcile()
+	e.reconcile()
+	if got := e.status("hf-gated"); got.Phase != v1alpha1.PhaseReady || got.Bytes != m.Size() {
+		t.Fatalf("%+v, want Ready with %d bytes", got, m.Size())
+	}
+	for p, want := range weights {
+		if b, err := os.ReadFile(filepath.Join(e.root, "revisions", "hf-gated", p)); err != nil || !bytes.Equal(b, want) {
+			t.Errorf("%s on disk differs from the origin (err %v)", p, err)
+		}
+	}
+	reads := e.hub.reads()
+	if len(reads) == 0 || slices.ContainsFunc(reads, func(a string) bool { return a != "Bearer hf_good" }) {
+		t.Errorf("origin reads sent %q, want every one with the token", reads)
+	}
+	if n := mirrorReads(); n != 0 {
+		t.Errorf("%d mirror requests for an origin fetch", n)
+	}
+	if io := e.nodeCache().Status.IO; io == nil || io.MirrorReadBps != 0 {
+		t.Errorf("io %+v, want the disk number and no mirror probe", io)
+	}
+}
+
+func TestOriginFetchFailsWithoutItsToken(t *testing.T) {
+	rev, _ := revisionOf(t, "hf-gated", false, weights)
+	e := newEnv(t, rev)
+	e.hub.files, e.hub.token = weights, "hf_good"
+	for _, tc := range []struct {
+		entry v1alpha1.NodeRevision
+		want  string
+	}{
+		{v1alpha1.NodeRevision{Name: "hf-gated", Source: v1alpha1.SourceOrigin}, "unauthorized"},
+		{v1alpha1.NodeRevision{Name: "hf-gated", Source: v1alpha1.SourceOrigin, CredentialsSecret: "mw-cred-missing"}, "read credentials"},
+	} {
+		e.setEntries(tc.entry)
+		e.now = e.now.Add(retryMax)
+		e.reconcile()
+		e.reconcile()
+		if got := e.status("hf-gated"); got.Phase != v1alpha1.PhaseFailed || !strings.Contains(got.Message, tc.want) {
+			t.Errorf("credentials %q: %+v, want Failed saying %q", tc.entry.CredentialsSecret, got, tc.want)
+		}
+	}
+}
+
+// A fetch runs on while its entry keeps its source. When the entry moves to the other source, as when the mirror is
+// turned on or off, the fetch stops and the revision is read from the new source. Once the mirror is on, the origin is
+// not read again, even before the revision is mirrored.
+func TestFetchFollowsItsEntrysSource(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		from, to v1alpha1.FetchSource
+	}{
+		{"mirror turned on", v1alpha1.SourceOrigin, v1alpha1.SourceMirror},
+		{"mirror turned off", v1alpha1.SourceMirror, v1alpha1.SourceOrigin},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rev, m := revisionOf(t, "hf-qwen", tc.from == v1alpha1.SourceMirror, weights)
+			e := newEnv(t, rev)
+			e.hub.files = weights
+			e.upload(m, weights)
+			reads, release := e.holdReads()
+
+			e.setEntries(v1alpha1.NodeRevision{Name: "hf-qwen", Source: tc.from})
+			e.pass()
+			ctx := <-reads
+			e.pass()
+			if ctx.Err() != nil {
+				t.Fatal("the fetch was cancelled though its entry kept its source")
+			}
+			e.setEntries(v1alpha1.NodeRevision{Name: "hf-qwen", Source: tc.to})
+			e.pass()
+			if ctx.Err() == nil {
+				t.Fatalf("the fetch from %s runs on after its entry moved to %s", tc.from, tc.to)
+			}
+			release()
+			e.r.fetcher.wait()
+			originReads := len(e.hub.reads())
+
+			e.now = e.now.Add(progressInterval)
+			e.reconcile()
+			if tc.to == v1alpha1.SourceMirror {
+				if got := e.status("hf-qwen"); got.Phase != v1alpha1.PhasePending || got.Message != msgNoMirror {
+					t.Fatalf("before the mirror is done: %+v, want Pending %q", got, msgNoMirror)
+				}
+				rev.Status.Mirror = &v1alpha1.Mirror{URI: testMirror}
+				if err := e.c.Update(t.Context(), rev); err != nil {
+					t.Fatal(err)
+				}
+				e.reconcile()
+			}
+			e.reconcile()
+			if got := e.status("hf-qwen"); got.Phase != v1alpha1.PhaseReady {
+				t.Fatalf("%+v, want Ready from %s", got, tc.to)
+			}
+			if n := len(e.hub.reads()) - originReads; (tc.to == v1alpha1.SourceMirror) != (n == 0) {
+				t.Errorf("%d origin reads after the entry moved to %s", n, tc.to)
+			}
+		})
+	}
+}
+
+// A 429 from the origin fails the fetch, and the retry waits exactly as long as the origin asked.
+func TestOrigin429IsRetriedAfterTheGivenDelay(t *testing.T) {
+	rev, _ := revisionOf(t, "hf-qwen", false, weights)
+	e := newEnv(t, rev)
+	e.hub.files, e.hub.limited = weights, 1
+	e.setEntries(v1alpha1.NodeRevision{Name: "hf-qwen", Source: v1alpha1.SourceOrigin})
+
+	e.reconcile()
+	e.reconcile()
+	got := e.status("hf-qwen")
+	if got.Phase != v1alpha1.PhaseFailed || !strings.Contains(got.Message, "429") || !strings.Contains(got.Message, "retry after 30s") {
+		t.Fatalf("%+v, want Failed with the 429 and its delay", got)
+	}
+	before := len(e.hub.reads())
+	e.now = t0.Add(29 * time.Second)
+	e.reconcile()
+	if got := e.status("hf-qwen"); got.Phase != v1alpha1.PhaseFailed || len(e.hub.reads()) != before {
+		t.Fatalf("before the delay: %+v and %d new reads, want Failed with none", got, len(e.hub.reads())-before)
+	}
+	e.now = t0.Add(30 * time.Second)
+	e.reconcile()
+	e.reconcile()
+	if got := e.status("hf-qwen"); got.Phase != v1alpha1.PhaseReady {
+		t.Fatalf("after the delay: %+v, want Ready", got)
 	}
 }

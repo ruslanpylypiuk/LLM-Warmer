@@ -1,6 +1,7 @@
 package mirror
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -225,5 +226,63 @@ func TestCredential(t *testing.T) {
 				t.Errorf("credential = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// Without a bucket no Job ever runs. Once a namespace is authorized, status.origin tells placement that nodes may
+// fetch from the origin, naming the token Secret when an authorized namespace has a token.
+func TestDecideOrigin(t *testing.T) {
+	direct := Config{Namespace: ns}
+	holding := func(rev *v1alpha1.ModelRevision) *v1alpha1.ModelRevision {
+		rev.Status.Origin = &v1alpha1.Origin{CredentialsSecret: TokenSecretName(rev.Name)}
+		return rev
+	}
+	type want struct {
+		copyToken, deleteToken bool
+		origin                 *v1alpha1.Origin
+		requeueAfter           time.Duration
+	}
+	for _, tc := range []struct {
+		name string
+		o    observed
+		want want
+	}{
+		{"no namespace authorized yet", observed{rev: newRevision()}, want{}},
+		{"public repo", observed{rev: newRevision("team-a")}, want{origin: &v1alpha1.Origin{}}},
+		{"gated repo: copy the token and recheck it daily", observed{rev: newRevision("team-a"), cred: tokenCache()},
+			want{copyToken: true, origin: &v1alpha1.Origin{CredentialsSecret: TokenSecretName(revName)}, requeueAfter: 24 * time.Hour}},
+		{"token cache gone: drop the copy", observed{rev: holding(newRevision("team-a"))},
+			want{deleteToken: true, origin: &v1alpha1.Origin{}}},
+		{"every namespace lost access: drop the copy and the origin", observed{rev: holding(newRevision())},
+			want{deleteToken: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.o.now = t0
+			p := decide(direct, tc.o)
+			if p.createJob != nil || p.deleteJob {
+				t.Errorf("createJob %v, deleteJob %v; want no Job without a bucket", p.createJob != nil, p.deleteJob)
+			}
+			got := want{copyToken: p.copyToken, deleteToken: p.deleteToken, origin: p.status.Origin, requeueAfter: p.requeueAfter}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("plan %+v, want %+v", got, tc.want)
+			}
+			if c := meta.FindStatusCondition(p.status.Conditions, ConditionMirrored); c != nil {
+				t.Errorf("Mirrored = %+v, want no condition", c)
+			}
+		})
+	}
+}
+
+// Turning the mirror on clears status.origin, and a copy kept for nodes goes once the revision is mirrored.
+func TestDecideMirrorClearsOrigin(t *testing.T) {
+	rev := newRevision("team-a")
+	rev.Status.Origin = &v1alpha1.Origin{CredentialsSecret: TokenSecretName(revName)}
+	p := decide(testConfig, observed{rev: rev, cred: tokenCache(), now: t0})
+	if p.status.Origin != nil || p.createJob == nil || !p.copyToken {
+		t.Errorf("origin %+v, createJob %v, copyToken %v; want no origin and a Job with the token", p.status.Origin, p.createJob != nil, p.copyToken)
+	}
+	rev.Status.Mirror = &v1alpha1.Mirror{URI: "s3://mirror/modelwarm"}
+	if p := decide(testConfig, observed{rev: rev, cred: tokenCache(), now: t0}); p.status.Origin != nil || !p.deleteToken {
+		t.Errorf("mirrored: origin %+v, deleteToken %v; want no origin and the copy dropped", p.status.Origin, p.deleteToken)
 	}
 }

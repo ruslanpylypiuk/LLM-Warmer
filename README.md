@@ -9,7 +9,7 @@
 <pre>
 ✅ Kubernetes-native CRDs         ✅ Any engine, plain file path     ✅ Content-addressed node store
 ✅ Checksum-verified weights      ✅ Crash-safe, resumable fetches   ✅ Per-namespace access to gated models
-✅ Cold-start tracer (mwctl)      ✅ Measured on a real GPU node     ✅ Hugging Face source, S3 mirror
+✅ Cold-start tracer (mwctl)      ✅ Measured on a real GPU node     ✅ Hugging Face direct, S3 mirror opt-in
 </pre>
 
 ---
@@ -80,7 +80,7 @@ What this taught us, and what ModelWarm now targets ([decision 0001](docs/decisi
 
 1. **Resolve.** The controller resolves a `ModelCache` to an exact commit and a file manifest with checksums, using that namespace's own token, and creates a cluster-scoped `ModelRevision`. The same commit and file filter always produce the same revision name, so namespaces share it.
 2. **Place.** The controller writes the revision into the `NodeCache` of each matching node, a few nodes at a time, and labels nodes once they are ready.
-3. **Fetch.** A mirror Job copies the revision from Hugging Face into an in-region bucket once, verifying every checksum. Each node agent then fetches only what is missing from that mirror, with the node's own cloud identity, into a content-addressed store: parallel ranged reads written in place, one sequential checksum pass, then rename. A crash at any point resumes cleanly.
+3. **Fetch.** Each node agent fetches only what is missing, straight from Hugging Face, into a content-addressed store: parallel ranged reads written in place, one sequential checksum pass, then rename. A crash at any point resumes cleanly. The regional mirror is optional. With `--mirror-bucket`, a Job first copies the revision into an in-region bucket once, verifying every checksum, and the agents read that instead, with the node's own cloud identity. The origin is then read once, not once per node, and tokens stay off the nodes ([decision 0002](docs/decisions/0002-origin-direct-by-default.md) says when that pays).
 4. **Mount and warm.** A pod gets the revision as a read-only CSI volume. On mount, a short-lived reader pod with no memory limit reads the files into the page cache. A separate pod is needed because Linux charges page cache to the cgroup that reads the file first.
 5. **Measure.** `mwctl coldstart` attributes the pod's start to scheduling, image pull, imports, weight load, compile and engine init.
 
@@ -90,7 +90,7 @@ What this taught us, and what ModelWarm now targets ([decision 0001](docs/decisi
 
 # Try what works today
 
-ModelWarm is pre-alpha. The pieces below are built and tested, and so are the node agent that fills each node's store from the regional mirror, the placement controller that rolls a model out to its nodes in waves, labels the nodes that hold it, and lifts their startup taint, the CSI driver that mounts a ready model into a pod read-only, and warm-on-mount, which reads it into the node's RAM while the engine starts. The webhook is next.
+ModelWarm is pre-alpha. The pieces below are built and tested, and so are the node agent that fills each node's store from Hugging Face or the regional mirror, the placement controller that rolls a model out to its nodes in waves, labels the nodes that hold it, and lifts their startup taint, the CSI driver that mounts a ready model into a pod read-only, and warm-on-mount, which reads it into the node's RAM while the engine starts. The webhook is next.
 
 **Trace any pod's cold start** (works on any cluster, no install):
 
@@ -116,7 +116,7 @@ kubectl create namespace modelwarm-system
 go run ./cmd/controller --namespace=modelwarm-system
 ```
 
-To also copy each revision into an in-region S3 bucket, add `--mirror-bucket <bucket> --mirror-image <controller image>`. The controller then runs one `controller mirror` Job per revision in its namespace, as the `modelwarm-mirror` service account (`charts/modelwarm/templates/mirror.yaml`), which needs read and write access to the bucket. Without `--mirror-bucket`, mirroring is off.
+No bucket and no cloud identity are needed: nodes fetch each revision straight from Hugging Face. To mirror each revision into an in-region S3 bucket instead, add `--mirror-bucket <bucket> --mirror-image <controller image>`. The controller then runs one `controller mirror` Job per revision in its namespace, as the `modelwarm-mirror` service account (`charts/modelwarm/templates/mirror.yaml`), which needs read and write access to the bucket, and nodes read the bucket with their own identity. Turn it on for many nodes, gated models, Hugging Face rate limits, or nodes far from the Hub ([decision 0002](docs/decisions/0002-origin-direct-by-default.md)).
 
 ```yaml
 apiVersion: modelwarm.io/v1alpha1
@@ -137,7 +137,7 @@ kubectl get modelcache -A
 kubectl get modelrevision
 ```
 
-With the chart from `charts/modelwarm` installed (its namespace must allow privileged pods: the agent mounts models into pods, which needs Linux 5.12 or later on the nodes), a pod in `team-a` mounts the model by its revision name from `kubectl get mc`. Until the webhook lands, you write the volume yourself:
+With the chart from `charts/modelwarm` installed (its namespace must allow privileged pods: the agent mounts models into pods, which needs Linux 5.12 or later on the nodes; without `--set mirror.bucket=...` it needs no bucket), a pod in `team-a` mounts the model by its revision name from `kubectl get mc`. Until the webhook lands, you write the volume yourself:
 
 ```yaml
 volumes:
@@ -163,7 +163,7 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 | Object | Scope | Spec written by | Status written by |
 |---|---|---|---|
 | `ModelCache` | Namespaced | User | Controller |
-| `ModelRevision` | Cluster, immutable spec | Controller, once | Controller (authorized namespaces, mirror) |
+| `ModelRevision` | Cluster, immutable spec | Controller, once | Controller (authorized namespaces, mirror or origin access) |
 | `NodeCache` | Cluster, one per node | Controller | That node's agent (bytes, resident bytes, disk speed) |
 
 &nbsp;
@@ -177,6 +177,7 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 - [x] **Regional mirror.** One origin download per revision into in-region object storage
 - [x] **Node agent, placement, CSI driver.** Prefetch onto matching nodes in waves, ready labels, read-only mounts checked per namespace
 - [x] **Warm-on-mount.** A reader pod reads the mounted revision into page cache: vLLM reaches Ready in 104 s with a 1.8 s weight load
+- [x] **Origin-direct fetch.** Nodes fill straight from Hugging Face with no bucket; the regional mirror is opt-in
 - [ ] **Webhook, metrics.** The rest of the MVP. Pass mark: ≤ 104 s and at least 15 s faster than S3 streaming
 - [ ] **Compile cache and image warming.** The next 16 s and 28 s
 - [ ] **Lifecycle and distribution.** Rollout-aware prefetch, autoscaling with a startup taint, GC, peer-to-peer fetch
@@ -191,6 +192,7 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 | [Plan](docs/PLAN.md) | Data shapes, phases, PR landing order and pass marks |
 | [Baseline](docs/baseline.md) | The cold-start measurements and how to rerun them |
 | [Decision 0001](docs/decisions/0001-warm-the-start-path.md) | Why warm the start path on the node, filled from a regional mirror |
+| [Decision 0002](docs/decisions/0002-origin-direct-by-default.md) | Why nodes fetch from Hugging Face by default, and when to turn the mirror on |
 | [API reference](docs/api.md) | Every field of the three CRDs |
 
 &nbsp;

@@ -21,9 +21,10 @@ flowchart LR
   agent --> disk
   kubelet -->|NodePublishVolume| agent
   pod -.ro bind mount.-> disk
-  agent -->|ranged GET, node identity| mirror[(regional mirror<br/>S3, in the nodes' region)]
+  agent -->|ranged GET, token Secret if gated<br/>default| origin
+  agent -.->|ranged GET, node identity<br/>with --mirror-bucket| mirror[(regional mirror, optional<br/>S3, in the nodes' region)]
   ctrl -->|resolve revision, auth check| origin[(Hugging Face Hub)]
-  ctrl -->|one mirror Job per revision| mirror
+  ctrl -.->|one mirror Job per revision<br/>with --mirror-bucket| mirror
   prom[Prometheus] --> ctrl & agent
 ```
 
@@ -31,8 +32,8 @@ There are two binaries and one CLI. Nothing else runs in the cluster.
 
 | Binary | Runs as | Owns |
 |---|---|---|
-| `modelwarm-controller` | Deployment, 2 replicas | Revision resolution, authorization, the regional mirror (one Job per revision), placement, node labels and taints, pod webhook, cold-start reporting |
-| `modelwarm-agent` | DaemonSet on nodes matching any placement (privileged, mount propagation `Bidirectional`, from PR7) | Node store, fetching from the mirror, verification, CSI node service, warm-on-mount reader pods, inventory status |
+| `modelwarm-controller` | Deployment, 2 replicas | Revision resolution, authorization, the optional regional mirror (one Job per revision) or the token copies nodes read without it, placement, node labels and taints, pod webhook, cold-start reporting |
+| `modelwarm-agent` | DaemonSet on nodes matching any placement (privileged, mount propagation `Bidirectional`, from PR7) | Node store, fetching from the origin or the mirror, verification, CSI node service, warm-on-mount reader pods, inventory status |
 | `mwctl` | Laptop or CI | Cold-start tracing, status, explain |
 
 ## 2. Two shapes considered
@@ -60,12 +61,14 @@ Each row has exactly one writer. This is the core invariant. Anything that needs
 | Node counts and the `Ready` condition | `ModelCache.status` | Controller: placement, by server-side apply as `modelwarm-placement` | User |
 | File manifest of one commit | `ModelRevision.spec` (cluster, immutable) | Controller, once | Controller, agent |
 | Namespaces proven to have origin access | `ModelRevision.status.authorizedNamespaces` | Controller | Controller → copied into NodeCache.spec |
-| Revisions a node should hold, who may mount them, and whether a mount warms them | `NodeCache.spec` | Controller: placement, by server-side apply. It creates the NodeCache, owned by its Node | That node's agent |
+| Revisions a node should hold, who may mount them, whether a mount warms them, where to fetch them from (`source`), and the token Secret of a gated one | `NodeCache.spec` | Controller: placement, by server-side apply. It creates the NodeCache, owned by its Node | That node's agent |
 | What is actually on disk, in use, and free bytes | `NodeCache.status` | That node's agent | Controller |
 | Bytes and completion markers | Node disk `/var/lib/modelwarm` | Agent | Agent (`Scan()` on start), pods (read-only) |
 | Ready labels and the warming taint | `Node` labels and taints | Controller: placement. Labels by server-side apply as `modelwarm-placement`; the taint only removed, by a JSON patch that tests the taint list first | Scheduler, Karpenter |
 | Where a revision's verified copy is | `ModelRevision.status.mirror` | Controller | Agents |
-| Origin token for one mirror Job | Secret in `modelwarm-system`, deleted when the Job ends | Controller | That Job |
+| Nodes may fetch a revision from its origin, and the Secret holding its token | `ModelRevision.status.origin` (direct mode only) | Controller | Placement |
+| Origin token for one mirror Job | Secret `mw-cred-<revision>` in `modelwarm-system`, deleted when the Job ends | Controller | That Job |
+| Origin token for nodes (direct mode) | Secret `mw-cred-<revision>` in `modelwarm-system`, owned by the `ModelRevision`, updated when its source changes, deleted when no authorized cache names a token | Controller | Agents, by name |
 | A warm in progress | Reader pod `mw-warm-<revision>-<node hash>` in `modelwarm-system`, owned by the agent pod, deleted when it finishes | Agent | Agent |
 | Revision a pod uses | Pod annotation `modelwarm.io/revision` | Webhook, at admission | CSI driver, cold-start reporter |
 | Cold-start breakdown | Pod annotation plus Prometheus histograms | Controller | `mwctl`, Grafana |
@@ -80,7 +83,7 @@ internal/manifest       type Manifest { Source Ref; Commit string; Files []File;
                         type File { Path string; Size int64; Digest Digest }   Digest = {Alg, Hex}
 internal/store          type Store; Scan() Inventory; Ensure(ctx, Manifest, Source, Cred, Progress) error
                         Path(rev); Lock(rev); Remove(rev, guard) error; Usage() (cap, free)
-internal/controller/placement  Plan(nodes, caches, revisions, nodeCaches, now) Changes   (pure; no client calls)
+internal/controller/placement  Plan(src, nodes, caches, revisions, nodeCaches, now) Changes   (pure; no client calls)
 internal/coldstart      Build(Pod, []Event, LogLines) Timeline       (pure)
 internal/controller/*   thin reconcilers: read informers → call pure function → apply diff
 internal/agent/*        nodecache reconciler (calls store.Ensure), csi server (store.Path under store.Lock, then a mount)
@@ -96,6 +99,8 @@ Rules that keep it this way:
 ## 5. Key flows
 
 ### 5.1 Prefetch
+
+This is the flow with the mirror on (`--mirror-bucket`). In direct mode, the default since [decision 0002](decisions/0002-origin-direct-by-default.md), there is no Job and no mirror. The controller sets `ModelRevision.status.origin` once a namespace is authorized, after copying the token of a gated repo into a Secret. Placement writes `source: Origin` and that Secret's name into the `NodeCache` entry, and the agent reads the files from Hugging Face with ranged GETs.
 
 ```mermaid
 sequenceDiagram
@@ -121,7 +126,7 @@ sequenceDiagram
   C->>C: label node rev.modelwarm.io/<h>=ready, next wave, ModelCache.status
 ```
 
-Only the mirror Job talks to the origin and only it ever holds a token. Agents read the mirror with the node's own identity (the instance role, or IRSA on EKS), so a token never reaches a node, and a revision placed on 100 nodes is downloaded from the origin once.
+With the mirror on, only the mirror Job talks to the origin and only it ever holds a token. Agents read the mirror with the node's own identity (the instance role, or IRSA on EKS), so a token never reaches a node, and a revision placed on 100 nodes is downloaded from the origin once.
 
 ### 5.2 Pod admission and mount
 
@@ -135,7 +140,7 @@ Only the mirror Job talks to the origin and only it ever holds a token. Agents r
 
 Karpenter creates a GPU node with the `modelwarm.io/warming:NoSchedule` startup taint. The agent starts and waits for its `NodeCache`, which placement creates when it picks the node (the agent has no create right). The agent then fetches, and the controller removes the taint once every placed revision is Ready. Pending pods then schedule onto a warm node.
 
-The agent DaemonSet tolerates `modelwarm.io/warming`, so it runs on a node that is still warming. A cache targets a node when its revision is resolved and mirrored, its selector matches the node, and the node holds the revision already or has room for it. The taint goes once every cache targeting the node is Ready there, which includes caches still waiting for their wave to reach the node. A node no cache targets loses the taint at once, and so does a node whose only caches are still resolving or mirroring: the taint holds pods off a node that is about to warm, never off one with nothing to warm.
+The agent DaemonSet tolerates `modelwarm.io/warming`, so it runs on a node that is still warming. A cache targets a node when its revision is resolved and fetchable (mirrored, or with its origin access in place in direct mode), its selector matches the node, and the node holds the revision already or has room for it. The taint goes once every cache targeting the node is Ready there, which includes caches still waiting for their wave to reach the node. A node no cache targets loses the taint at once, and so does a node whose only caches are still resolving or mirroring: the taint holds pods off a node that is about to warm, never off one with nothing to warm.
 
 ## 6. Failure modes
 
@@ -148,7 +153,10 @@ The agent DaemonSet tolerates `modelwarm.io/warming`, so it runs on a node that 
 | Controller leader loss | Reconciles pause. Webhook keeps serving from the other replica | Lease failover (about 15s) |
 | Both controller replicas down | Annotated pods are rejected (`Fail`). Others are unaffected | PDB, alert on webhook errors |
 | Mirror read fails (403, 5xx, missing object) | That revision is `Failed` on the node, with the error as its message | The agent retries with backoff from 10 s up to 5 min. Other revisions keep fetching |
-| HF 429 or 5xx | The mirror Job fails, nodes wait in `Pending` | A new Job after 10 minutes |
+| HF 429 or 5xx, mirror on | The mirror Job fails, nodes wait in `Pending` | A new Job after 10 minutes |
+| HF 429 or 5xx, direct mode | That revision is `Failed` on the node, with the error as its message | The agent retries after `Retry-After`, or with backoff from 10 s up to 5 min. `rollout.maxConcurrentNodes` bounds how many of a cache's nodes read the origin at once |
+| Mirror turned on or off | Placement rewrites every entry's `source`. A running fetch whose source changed is cancelled | Revisions nodes hold stay, and Ready ones are not fetched again. New nodes wait until the revision can be read from the new source. With the mirror on, the origin is not read again |
+| Gated token rotated in direct mode | Nodes read the old copy until the controller updates it | Updated when the revision is next reconciled, at most 24 hours later |
 | Disk full | `Ensure` fails before writing | Placement skips nodes without free bytes. LRU GC in Phase 2 |
 | Corrupt blob on disk | Verify fails on `Scan()` or a periodic re-verify | Blob deleted, revision drops to Fetching, then refetched |
 | Token revoked | Next 24h auth check fails | Namespace removed from `authorizedNamespaces`. New mounts are refused and existing ones kept |
@@ -161,7 +169,7 @@ The agent DaemonSet tolerates `modelwarm.io/warming`, so it runs on a node that 
 
 ## 8. Security
 
-- **Agent RBAC.** It may get, list, and watch `NodeCache` and `ModelRevision`, update and patch `nodecaches/status`, and create and patch Events. In its own namespace only (a Role), it may create, get, list, watch, and delete Pods: the warm-on-mount readers. Its caches hold only its own `NodeCache` (field selector on its name) and the readers on its own node (label and `spec.nodeName` selectors). It has no Secret or Node access. It reads the mirror with the node's cloud identity.
+- **Agent RBAC.** It may get, list, and watch `NodeCache` and `ModelRevision`, update and patch `nodecaches/status`, and create and patch Events. In its own namespace only (a Role), it may create, get, list, watch, and delete Pods: the warm-on-mount readers. Its caches hold only its own `NodeCache` (field selector on its name) and the readers on its own node (label and `spec.nodeName` selectors). It has no Node access. With the mirror on, it has no Secret access either, and reads the mirror with the node's cloud identity. In direct mode, the default, it may `get` Secrets in its own namespace, to read the token copies its `NodeCache` names. It cannot list or watch them, and it has no access to Secrets in other namespaces. Every agent can then read every copied token, which is the tradeoff [decision 0002](decisions/0002-origin-direct-by-default.md) records. Turn the mirror on to keep tokens off nodes.
 - **Reader pods.** A reader runs the agent image as UID 65532 with every capability dropped, a read-only root filesystem, no service account token, and a read-only hostPath of one revision directory. It tolerates every taint, because it must run wherever a pod mounted the model. It has no memory limit, so its namespace must not set a default one through a LimitRange: a limit would cap how much of the model stays in the page cache.
 - **Agent privileges.** The agent container is privileged, runs as UID 0, and has a read-only root filesystem. Privileged is the least Kubernetes allows here: the mount needs `CAP_SYS_ADMIN`, the runtime's default seccomp and AppArmor profiles deny mount calls, and the API server accepts `mountPropagation: Bidirectional` (which carries the mount back to the kubelet) only for privileged containers. UID 0 is needed because the kubelet creates the hostPath dirs root-owned. Its hostPaths are the store, its own plugin dir, and the kubelet's `pods/` dir. The node-driver-registrar sidecar is not privileged: UID 0 with every capability dropped, writing only its socket into `plugins_registry/`. The image is distroless static; the mounts use syscalls, not a `mount` binary.
 - **The mount is read-only on the host too.** The agent clones the revision dir as a detached mount, sets it read-only, nosuid and nodev, and only then attaches it at the kubelet's target path (`open_tree`, `mount_setattr`, `move_mount`, Linux 5.12 or later). A bind followed by a remount would leave the copy that propagates to the host writable, because a remount's flags do not propagate. Inside the pod, the runtime mounts the volume again read-only, because the CSI volume says `readOnly: true`. That second mount does not keep nosuid and nodev. The store holds no setuid files or device nodes.

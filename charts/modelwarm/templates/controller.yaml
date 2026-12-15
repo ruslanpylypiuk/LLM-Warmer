@@ -49,7 +49,8 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: modelwar
 subjects:
   - {kind: ServiceAccount, name: modelwarm-controller, namespace: {{ .Release.Namespace }}}
 ---
-# Mirror Jobs and the token Secrets they mount live in the controller's own namespace.
+# Mirror Jobs, and the token Secrets that the Jobs or the nodes read, live in the controller's own namespace. The
+# controller reads a copy by name to compare it with its source, so it needs no list or watch.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -61,7 +62,7 @@ rules:
     verbs: [get, list, watch, create, delete]
   - apiGroups: [""]
     resources: [secrets]
-    verbs: [create, delete]
+    verbs: [get, create, update, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -114,6 +115,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - --namespace={{ .Release.Namespace }}
+            - --hf-endpoint={{ .Values.huggingFace.endpoint }}
             {{- with .Values.mirror }}
             {{- if .bucket }}
             - --mirror-bucket={{ .bucket }}

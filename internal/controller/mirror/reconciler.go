@@ -1,6 +1,7 @@
 package mirror
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"time"
@@ -17,22 +18,22 @@ import (
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 )
 
-// Reconciler runs one mirror Job per ModelRevision until the revision is in the bucket. It only does I/O; decide
-// makes every choice.
+// Reconciler keeps each ModelRevision's token Secret, and runs one mirror Job per revision until the revision is in
+// the bucket when mirroring is on. It only does I/O; decide makes every choice.
 type Reconciler struct {
 	Client client.Client
-	// APIReader reads the token Secret by name, so the controller never caches Secrets.
+	// APIReader reads Secrets by name, so the controller never caches them.
 	APIReader client.Reader
 	Config    Config
 	Now       func() time.Time
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
-		Named("mirror").
-		For(&v1alpha1.ModelRevision{}).
-		Owns(&batchv1.Job{}).
-		Complete(r)
+	b := ctrl.NewControllerManagedBy(mgr).Named("mirror").For(&v1alpha1.ModelRevision{})
+	if r.Config.Mirroring() {
+		b = b.Owns(&batchv1.Job{})
+	}
+	return b.Complete(r)
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -45,11 +46,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	o := observed{rev: &rev, now: r.Now()}
 	var job batchv1.Job
-	switch err := r.Client.Get(ctx, types.NamespacedName{Namespace: r.Config.Namespace, Name: JobName(rev.Name)}, &job); {
-	case err == nil:
-		o.job = &job
-	case !apierrors.IsNotFound(err):
-		return ctrl.Result{}, err
+	if r.Config.Mirroring() {
+		switch err := r.Client.Get(ctx, types.NamespacedName{Namespace: r.Config.Namespace, Name: JobName(rev.Name)}, &job); {
+		case err == nil:
+			o.job = &job
+		case !apierrors.IsNotFound(err):
+			return ctrl.Result{}, err
+		}
 	}
 	var caches v1alpha1.ModelCacheList
 	if err := r.Client.List(ctx, &caches); err != nil {
@@ -96,8 +99,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return ctrl.Result{RequeueAfter: p.requeueAfter}, nil
 }
 
-// copyToken copies the cache's token into the Secret the Job mounts. The revision owns the copy, and the Job's end
-// deletes it.
+// copyToken makes the revision's token Secret hold the cache's token: it creates the Secret, or rewrites it when the
+// cache's token changed. The revision owns the copy, so deleting the revision deletes it.
 func (r *Reconciler) copyToken(ctx context.Context, rev *v1alpha1.ModelRevision, from *v1alpha1.ModelCache) error {
 	ref := from.Spec.Source.HuggingFace.TokenSecretRef
 	var src corev1.Secret
@@ -108,8 +111,22 @@ func (r *Reconciler) copyToken(ctx context.Context, rev *v1alpha1.ModelRevision,
 	if !ok {
 		return fmt.Errorf("secret %s/%s has no key %q", from.Namespace, ref.Name, ref.Key)
 	}
-	if err := r.Client.Create(ctx, tokenSecret(r.Config, rev, token)); err != nil && !apierrors.IsAlreadyExists(err) {
+	want := tokenSecret(r.Config, rev, token)
+	var have corev1.Secret
+	switch err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(want), &have); {
+	case apierrors.IsNotFound(err):
+		if err := r.Client.Create(ctx, want); err != nil && !apierrors.IsAlreadyExists(err) {
+			return err
+		}
+		log.FromContext(ctx).Info("copied token", "secret", want.Name, "from", from.Namespace+"/"+ref.Name)
+	case err != nil:
 		return err
+	case !bytes.Equal(have.Data[TokenKey], token):
+		have.Data = want.Data
+		if err := r.Client.Update(ctx, &have); err != nil {
+			return err
+		}
+		log.FromContext(ctx).Info("token changed; updated its copy", "secret", want.Name, "from", from.Namespace+"/"+ref.Name)
 	}
 	return nil
 }

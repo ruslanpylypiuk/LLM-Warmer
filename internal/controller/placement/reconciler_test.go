@@ -67,7 +67,7 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 			},
 		}).
 		Build()
-	e.r = &Reconciler{Client: e.c, Now: func() time.Time { return t0 }}
+	e.r = &Reconciler{Client: e.c, Source: v1alpha1.SourceMirror, Now: func() time.Time { return t0 }}
 	return e
 }
 
@@ -168,6 +168,9 @@ func TestReconcilePlacesLabelsUntaintsAndRemoves(t *testing.T) {
 		}
 		if w := nc.Spec.Revisions[0].Warm; w != v1alpha1.WarmOnMount {
 			t.Errorf("%s warm = %q, want OnMount", name, w)
+		}
+		if r := nc.Spec.Revisions[0]; r.Source != v1alpha1.SourceMirror || r.CredentialsSecret != "" {
+			t.Errorf("%s source %q, credentialsSecret %q; want Mirror and none", name, r.Source, r.CredentialsSecret)
 		}
 		want := []metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: name, UID: types.UID("uid-" + name)}}
 		if !slices.Equal(nc.OwnerReferences, want) {
@@ -281,5 +284,24 @@ func TestUntaintFailsWhenTheTaintsChanged(t *testing.T) {
 	e.reconcile()
 	if want := []corev1.Taint{{Key: "added", Effect: corev1.TaintEffectNoSchedule}}; !slices.Equal(e.node("cpu").Spec.Taints, want) {
 		t.Errorf("taints after a fresh reconcile = %v, want %v", e.node("cpu").Spec.Taints, want)
+	}
+}
+
+// Without the mirror, the applied NodeCache says Origin and names the revision's token Secret.
+func TestReconcileWritesOriginAndCredentials(t *testing.T) {
+	n := node("g1", gpu)
+	c := cache("team-a", "qwen", "r1", 4, gpu)
+	rev := revision("r1", gb, "team-a")
+	rev.Status.Mirror, rev.Status.Origin = nil, &v1alpha1.Origin{CredentialsSecret: "mw-cred-r1"}
+	e := newEnv(t, &n, &c, &rev)
+	e.r.Source = v1alpha1.SourceOrigin
+	e.reconcile()
+	r := e.nodeCache("g1").Spec.Revisions
+	if len(r) != 1 || r[0].Source != v1alpha1.SourceOrigin || r[0].CredentialsSecret != "mw-cred-r1" {
+		t.Fatalf("revisions %+v, want r1 from the origin with mw-cred-r1", r)
+	}
+	e.reconcile()
+	if len(e.writes) != 0 {
+		t.Errorf("a converged cluster got writes %v", e.writes)
 	}
 }

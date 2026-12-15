@@ -61,10 +61,10 @@ if obj=$(kubectl create -f "$rev" -o name 2>&1); then
 		record FAIL "live: patch spec" "rejected for another reason: $(first_error_line "$out")"
 	fi
 
-	status='{"status":{"authorizedNamespaces":["team-a"],"mirror":{"uri":"s3://mirror/qwen","verifiedAt":"2026-12-14T00:00:00Z"}}}'
+	status='{"status":{"authorizedNamespaces":["team-a"],"mirror":{"uri":"s3://mirror/qwen","verifiedAt":"2026-12-14T00:00:00Z"},"origin":{"credentialsSecret":"mw-cred-x"}}}'
 	if out=$(kubectl patch "$obj" --subresource=status --type=merge -p "$status" 2>&1) &&
-		got=$(kubectl get "$obj" -o jsonpath='{.status.authorizedNamespaces[0]} {.status.mirror.uri}') &&
-		[ "$got" = "team-a s3://mirror/qwen" ]; then
+		got=$(kubectl get "$obj" -o jsonpath='{.status.authorizedNamespaces[0]} {.status.mirror.uri} {.status.origin.credentialsSecret}') &&
+		[ "$got" = "team-a s3://mirror/qwen mw-cred-x" ]; then
 		record PASS "live: patch status" "stored: $got"
 	else
 		record FAIL "live: patch status" "$(first_error_line "$out${got:+ got: $got}")"

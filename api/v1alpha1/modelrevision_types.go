@@ -83,6 +83,9 @@ type ModelRevisionStatus struct {
 	AuthorizedNamespaces []string `json:"authorizedNamespaces,omitempty"`
 	// +optional
 	Mirror *Mirror `json:"mirror,omitempty"`
+	// Origin is set, when the controller does not mirror, once nodes may fetch the revision from its origin.
+	// +optional
+	Origin *Origin `json:"origin,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -95,6 +98,14 @@ type Mirror struct {
 	URI string `json:"uri"`
 	// +optional
 	VerifiedAt *metav1.Time `json:"verifiedAt,omitempty"`
+}
+
+// Origin is what nodes need to fetch a revision from its origin.
+type Origin struct {
+	// CredentialsSecret is the Secret, in the controller's namespace, that holds a copy of an authorized namespace's
+	// token. Empty when no authorized namespace names a token, as for a public repo.
+	// +optional
+	CredentialsSecret string `json:"credentialsSecret,omitempty"`
 }
 
 // Manifest parses Files into a manifest.Manifest and checks that it hashes to ManifestDigest.

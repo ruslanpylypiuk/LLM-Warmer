@@ -40,7 +40,28 @@ type NodeRevision struct {
 	// reads the files into the page cache when a pod mounts them.
 	// +kubebuilder:default=OnMount
 	Warm WarmPolicy `json:"warm,omitempty"`
+	// Source is where the agent fetches the revision from: Origin, the model's own source, or Mirror, the regional
+	// mirror in ModelRevision.status.mirror. Placement writes Mirror when the controller mirrors, and Origin otherwise.
+	// +kubebuilder:default=Origin
+	Source FetchSource `json:"source,omitempty"`
+	// CredentialsSecret names the Secret, in the agent's namespace, whose "token" key the agent sends to the origin.
+	// Empty sends none.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`
+	CredentialsSecret string `json:"credentialsSecret,omitempty"`
 }
+
+// FetchSource is where a node fetches a revision from.
+// +kubebuilder:validation:Enum=Origin;Mirror
+type FetchSource string
+
+const (
+	SourceOrigin FetchSource = "Origin"
+	SourceMirror FetchSource = "Mirror"
+)
+
+// CredentialsKey is the key of the token in a credentials Secret.
+const CredentialsKey = "token"
 
 type NodeCacheStatus struct {
 	// +optional

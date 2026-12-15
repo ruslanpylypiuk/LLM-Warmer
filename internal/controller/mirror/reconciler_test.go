@@ -30,6 +30,11 @@ type env struct {
 
 func newEnv(t *testing.T, objs ...client.Object) *env {
 	t.Helper()
+	return newEnvWith(t, testConfig, objs...)
+}
+
+func newEnvWith(t *testing.T, cfg Config, objs ...client.Object) *env {
+	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -40,7 +45,7 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 	e := &env{t: t, ctx: context.Background(), now: t0}
 	e.c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
 		WithStatusSubresource(&v1alpha1.ModelRevision{}, &batchv1.Job{}).Build()
-	e.r = &Reconciler{Client: e.c, APIReader: e.c, Config: testConfig, Now: func() time.Time { return e.now }}
+	e.r = &Reconciler{Client: e.c, APIReader: e.c, Config: cfg, Now: func() time.Time { return e.now }}
 	return e
 }
 
@@ -194,5 +199,50 @@ func TestRevisionWithoutAuthorizedNamespaceWaits(t *testing.T) {
 	e.reconcile()
 	if e.job() != nil || e.mirrored() != nil {
 		t.Error("a revision no namespace may use was mirrored")
+	}
+}
+
+// Without a bucket, nodes read the origin: the token is copied for them and kept, follows a rotation of its source,
+// and goes when no authorized cache names one.
+func TestDirectModeKeepsTheTokenForNodes(t *testing.T) {
+	src := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "hf"}, Data: map[string][]byte{"token": []byte("hf_good")}}
+	cache := tokenCache()
+	e := newEnvWith(t, Config{Namespace: ns}, newRevision("team-a"), cache, src)
+
+	if res := e.reconcile(); res.RequeueAfter != 24*time.Hour {
+		t.Errorf("requeueAfter = %v, want the daily token recheck", res.RequeueAfter)
+	}
+	s := e.tokenSecret()
+	if s == nil || string(s.Data[TokenKey]) != "hf_good" {
+		t.Fatalf("token secret %+v, want a copy of team-a/hf", s)
+	}
+	if o := s.OwnerReferences; len(o) != 1 || o[0].Name != revName {
+		t.Errorf("token secret owners %+v, want the revision", o)
+	}
+	if o := e.revision().Status.Origin; o == nil || o.CredentialsSecret != TokenSecretName(revName) {
+		t.Errorf("status.origin = %+v, want it to name %s", o, TokenSecretName(revName))
+	}
+	if e.job() != nil || e.mirrored() != nil {
+		t.Error("a mirror Job ran, or Mirrored was set, without a bucket")
+	}
+
+	src.Data["token"] = []byte("hf_rotated")
+	if err := e.c.Update(e.ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	e.reconcile()
+	if got := string(e.tokenSecret().Data[TokenKey]); got != "hf_rotated" {
+		t.Errorf("copy holds %q after the source rotated, want hf_rotated", got)
+	}
+
+	if err := e.c.Delete(e.ctx, cache); err != nil {
+		t.Fatal(err)
+	}
+	e.reconcile()
+	if e.tokenSecret() != nil {
+		t.Error("token copy kept after its cache went")
+	}
+	if o := e.revision().Status.Origin; o == nil || o.CredentialsSecret != "" {
+		t.Errorf("status.origin = %+v, want set with no Secret", o)
 	}
 }

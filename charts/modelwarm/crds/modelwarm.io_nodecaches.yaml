@@ -59,9 +59,24 @@ spec:
                         type: string
                       type: array
                       x-kubernetes-list-type: set
+                    credentialsSecret:
+                      description: |-
+                        CredentialsSecret names the Secret, in the agent's namespace, whose "token" key the agent sends to the origin.
+                        Empty sends none.
+                      pattern: ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$
+                      type: string
                     name:
                       description: Name is the ModelRevision to hold.
                       pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$
+                      type: string
+                    source:
+                      default: Origin
+                      description: |-
+                        Source is where the agent fetches the revision from: Origin, the model's own source, or Mirror, the regional
+                        mirror in ModelRevision.status.mirror. Placement writes Mirror when the controller mirrors, and Origin otherwise.
+                      enum:
+                      - Origin
+                      - Mirror
                       type: string
                     warm:
                       default: OnMount

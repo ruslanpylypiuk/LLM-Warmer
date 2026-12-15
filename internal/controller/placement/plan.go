@@ -87,15 +87,18 @@ type nodeState struct {
 
 func (n *nodeState) phase(rev string) v1alpha1.RevisionPhase { return n.stat[rev].Phase }
 
-// Plan returns the writes that place every placeable cache's revision on its nodes.
+// Plan returns the writes that place every resolved cache's revision on its nodes, which fetch it from src: the
+// regional mirror, or the revision's origin.
 //
-// A cache is placeable once it has a resolved revision that is mirrored. It targets each node its selector matches
-// that holds its revision already or has room for it. Unknown free space counts as room: the agent reports Failed
-// if the disk fills. At most rollout.maxConcurrentNodes of a cache's targets hold its revision without being Ready
-// there, and the next targets, in name order, join as earlier ones become Ready. A node's NodeCache lists every
+// A cache places its revision on new nodes once nodes can fetch it from src: once it is mirrored, or once its origin
+// access is in place (status.origin, which names its token Secret). Until then the nodes that list it keep it, so
+// turning the mirror on or off deletes nothing nodes hold, and the cache is Pending. It targets each node its selector
+// matches that holds its revision already or has room for it. Unknown free space counts as room: the agent reports
+// Failed if the disk fills. At most rollout.maxConcurrentNodes of a cache's targets hold its revision without being
+// Ready there, and the next targets, in name order, join as earlier ones become Ready. A node's NodeCache lists every
 // revision some cache placed there, and a revision leaves it once no cache does. The NodeCache stays when its list
 // empties, so the agent deletes the files.
-func Plan(nodes []corev1.Node, caches []v1alpha1.ModelCache, revisions []v1alpha1.ModelRevision, nodeCaches []v1alpha1.NodeCache, now time.Time) Changes {
+func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.ModelCache, revisions []v1alpha1.ModelRevision, nodeCaches []v1alpha1.NodeCache, now time.Time) Changes {
 	revs := map[string]*v1alpha1.ModelRevision{}
 	size := map[string]int64{}
 	for i := range revisions {
@@ -137,8 +140,10 @@ func Plan(nodes []corev1.Node, caches []v1alpha1.ModelCache, revisions []v1alpha
 	}
 
 	type placed struct {
-		cache   *v1alpha1.ModelCache
-		rev     string
+		cache *v1alpha1.ModelCache
+		rev   string
+		// wait says why nodes cannot fetch rev from src yet, or is empty when they can.
+		wait    string
 		matches []*nodeState
 	}
 	order := make([]*v1alpha1.ModelCache, 0, len(caches))
@@ -155,18 +160,18 @@ func Plan(nodes []corev1.Node, caches []v1alpha1.ModelCache, revisions []v1alpha
 			continue
 		}
 		rev := revs[c.Status.ResolvedRevision]
-		if why := unplaceable(c, rev); why != "" {
+		if why := unbound(c, rev); why != "" {
 			if s, changed := status(c, v1alpha1.NodeCounts{}, metav1.ConditionFalse, ReasonPending, why, now); changed {
 				ch.Statuses = append(ch.Statuses, s)
 			}
 			continue
 		}
 		sel := labels.SelectorFromSet(c.Spec.Placement.NodeSelector)
-		p := placed{cache: c, rev: rev.Name}
+		p := placed{cache: c, rev: rev.Name, wait: unfetchable(src, rev)}
 		for _, n := range ns {
 			if n.obj.DeletionTimestamp.IsZero() && sel.Matches(labels.Set(n.obj.Labels)) {
 				p.matches = append(p.matches, n)
-				// A node keeps what it holds, whatever its free space says now.
+				// A node keeps what it holds, whatever its free space says now and while its source is not ready.
 				if n.have[p.rev] {
 					n.want[p.rev] = true
 				}
@@ -176,6 +181,30 @@ func Plan(nodes []corev1.Node, caches []v1alpha1.ModelCache, revisions []v1alpha
 	}
 
 	for _, p := range all {
+		if p.wait != "" {
+			var counts v1alpha1.NodeCounts
+			for _, n := range p.matches {
+				if !n.want[p.rev] {
+					continue
+				}
+				if p.cache.Spec.Warm != v1alpha1.WarmNone {
+					n.warm[p.rev] = true
+				}
+				counts.Desired++
+				switch n.phase(p.rev) {
+				case v1alpha1.PhaseReady:
+					counts.Ready++
+				case v1alpha1.PhaseFetching:
+					counts.Fetching++
+				case v1alpha1.PhaseFailed:
+					counts.Failed++
+				}
+			}
+			if s, changed := status(p.cache, counts, metav1.ConditionFalse, ReasonPending, p.wait, now); changed {
+				ch.Statuses = append(ch.Statuses, s)
+			}
+			continue
+		}
 		inflight := 0
 		for _, n := range p.matches {
 			if n.want[p.rev] && n.phase(p.rev) != v1alpha1.PhaseReady {
@@ -231,7 +260,7 @@ func Plan(nodes []corev1.Node, caches []v1alpha1.ModelCache, revisions []v1alpha
 		if !n.obj.DeletionTimestamp.IsZero() {
 			continue
 		}
-		want := wantedRevisions(n, revs)
+		want := wantedRevisions(src, n, revs)
 		if n.nc == nil && len(want) > 0 || n.nc != nil && !slices.EqualFunc(want, normalized(n.nc.Spec.Revisions), sameRevision) {
 			ch.NodeCaches = append(ch.NodeCaches, NodeCacheSpec{Node: n.obj.Name, NodeUID: n.obj.UID, Revisions: want})
 		}
@@ -245,17 +274,26 @@ func Plan(nodes []corev1.Node, caches []v1alpha1.ModelCache, revisions []v1alpha
 	return ch
 }
 
-// unplaceable says why a cache cannot be placed yet, or "" when it can. A cache keeps its resolved revision through
-// transient resolve errors and loses it when its namespace loses access, so the binding, not the Resolved
+// unbound says why a cache has no revision to place, or "" when it has one. A cache keeps its resolved revision
+// through transient resolve errors and loses it when its namespace loses access, so the binding, not the Resolved
 // condition, decides: a rate limit never pulls a model off its nodes.
-func unplaceable(c *v1alpha1.ModelCache, rev *v1alpha1.ModelRevision) string {
+func unbound(c *v1alpha1.ModelCache, rev *v1alpha1.ModelRevision) string {
 	switch {
 	case c.Status.ResolvedRevision == "":
 		return "the cache has no resolved revision"
 	case rev == nil:
 		return fmt.Sprintf("ModelRevision %s does not exist", c.Status.ResolvedRevision)
-	case rev.Status.Mirror == nil:
+	}
+	return ""
+}
+
+// unfetchable says why nodes cannot fetch rev from src yet, or "" when they can.
+func unfetchable(src v1alpha1.FetchSource, rev *v1alpha1.ModelRevision) string {
+	switch {
+	case src == v1alpha1.SourceMirror && rev.Status.Mirror == nil:
 		return fmt.Sprintf("waiting for ModelRevision %s to be mirrored", rev.Name)
+	case src == v1alpha1.SourceOrigin && rev.Status.Origin == nil:
+		return fmt.Sprintf("waiting for the origin credentials of ModelRevision %s", rev.Name)
 	}
 	return ""
 }
@@ -275,16 +313,23 @@ func status(c *v1alpha1.ModelCache, counts v1alpha1.NodeCounts, st metav1.Condit
 }
 
 // wantedRevisions is n's planned NodeCache spec, in name order. Each revision carries the namespaces its
-// ModelRevision authorizes, which the CSI driver checks at mount time, and whether the agent warms it on mount.
-func wantedRevisions(n *nodeState, revs map[string]*v1alpha1.ModelRevision) []v1alpha1.NodeRevision {
+// ModelRevision authorizes, which the CSI driver checks at mount time, whether the agent warms it on mount, and
+// where the agent fetches it from, with the token Secret it sends to the origin.
+func wantedRevisions(src v1alpha1.FetchSource, n *nodeState, revs map[string]*v1alpha1.ModelRevision) []v1alpha1.NodeRevision {
 	out := make([]v1alpha1.NodeRevision, 0, len(n.want))
 	for _, name := range slices.Sorted(maps.Keys(n.want)) {
-		r := v1alpha1.NodeRevision{Name: name, Warm: v1alpha1.WarmNone}
+		r := v1alpha1.NodeRevision{Name: name, Warm: v1alpha1.WarmNone, Source: src}
 		if n.warm[name] {
 			r.Warm = v1alpha1.WarmOnMount
 		}
-		if rev := revs[name]; rev != nil && len(rev.Status.AuthorizedNamespaces) > 0 {
+		rev := revs[name]
+		if len(rev.Status.AuthorizedNamespaces) > 0 {
 			r.AuthorizedNamespaces = slices.Sorted(slices.Values(rev.Status.AuthorizedNamespaces))
+		}
+		// A revision a node keeps before its origin access is in place, as right after the mirror is turned off, is
+		// listed without its Secret: a gated one fails once on the node, and is retried with the Secret.
+		if src == v1alpha1.SourceOrigin && rev.Status.Origin != nil {
+			r.CredentialsSecret = rev.Status.Origin.CredentialsSecret
 		}
 		out = append(out, r)
 	}
@@ -294,7 +339,7 @@ func wantedRevisions(n *nodeState, revs map[string]*v1alpha1.ModelRevision) []v1
 func normalized(rs []v1alpha1.NodeRevision) []v1alpha1.NodeRevision {
 	out := make([]v1alpha1.NodeRevision, len(rs))
 	for i, r := range rs {
-		out[i] = v1alpha1.NodeRevision{Name: r.Name, Warm: r.Warm}
+		out[i] = v1alpha1.NodeRevision{Name: r.Name, Warm: r.Warm, Source: r.Source, CredentialsSecret: r.CredentialsSecret}
 		if len(r.AuthorizedNamespaces) > 0 {
 			out[i].AuthorizedNamespaces = slices.Sorted(slices.Values(r.AuthorizedNamespaces))
 		}
@@ -304,7 +349,8 @@ func normalized(rs []v1alpha1.NodeRevision) []v1alpha1.NodeRevision {
 }
 
 func sameRevision(a, b v1alpha1.NodeRevision) bool {
-	return a.Name == b.Name && a.Warm == b.Warm && slices.Equal(a.AuthorizedNamespaces, b.AuthorizedNamespaces)
+	return a.Name == b.Name && a.Warm == b.Warm && a.Source == b.Source && a.CredentialsSecret == b.CredentialsSecret &&
+		slices.Equal(a.AuthorizedNamespaces, b.AuthorizedNamespaces)
 }
 
 // readyLabels labels the revisions Ready on n that it still holds. Past the cap, the ones that became Ready first

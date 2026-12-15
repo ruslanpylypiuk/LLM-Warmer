@@ -1,9 +1,11 @@
 // Package nodecache is the node agent's reconciler. It makes the node store hold exactly the revisions in its
-// node's NodeCache spec, fetching them from the regional mirror, and is the only writer of that NodeCache's status.
+// node's NodeCache spec, fetching each from where the spec says, the regional mirror or the revision's origin, and is
+// the only writer of that NodeCache's status.
 package nodecache
 
 import (
 	"cmp"
+	"errors"
 	"math"
 	"slices"
 	"time"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/s3"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/store"
 )
@@ -54,6 +57,8 @@ type observed struct {
 // fetchState is a snapshot of one revision's latest fetch.
 type fetchState struct {
 	running bool
+	// fromMirror is set when the fetch reads the regional mirror, and clear when it reads the origin.
+	fromMirror bool
 	// done is the bytes of the revision on disk, as the fetch last reported them.
 	done           int64
 	started, ended time.Time
@@ -63,11 +68,24 @@ type fetchState struct {
 	failures int
 }
 
-// job is a revision to fetch.
+// job is a revision to fetch, from the regional mirror when mirror is set and from its origin otherwise.
 type job struct {
 	name     manifest.RevisionName
 	manifest manifest.Manifest
-	mirror   s3.Location
+	mirror   *s3.Location
+	origin   origin
+}
+
+// origin is a revision's Hugging Face commit, read with the token in the credentials Secret, or with none when it is
+// empty.
+type origin struct{ repo, commit, credentials string }
+
+// from names where j reads, for logs.
+func (j job) from() string {
+	if j.mirror != nil {
+		return j.mirror.URI()
+	}
+	return "hf://" + j.origin.repo + "@" + j.origin.commit
 }
 
 // mirrorBlob is the blob the mirror throughput probe reads.
@@ -135,9 +153,12 @@ func decide(o observed) plan {
 		for _, f := range m.Files() {
 			keep[f.Digest] = true
 		}
+		// The spec, not the revision, says where to fetch: a revision placed for the mirror is never read from the
+		// origin, even when this agent's copy of the ModelRevision has not seen the mirror yet.
+		fromMirror := want.Source == v1alpha1.SourceMirror
 		var mirror *s3.Location
 		var mirrorErr error
-		if rev.Status.Mirror != nil {
+		if fromMirror && rev.Status.Mirror != nil {
 			loc, err := s3.ParseURI(rev.Status.Mirror.URI)
 			mirror, mirrorErr = &loc, err
 		}
@@ -149,9 +170,14 @@ func decide(o observed) plan {
 		}
 
 		f, fetched := o.fetches[name]
+		// A fetch whose entry now names the other source, as when the mirror is turned on or off, is cancelled. The
+		// chunks it wrote stay, and the next fetch reads the rest from the new source.
+		if f.running && f.fromMirror != fromMirror {
+			p.cancel = append(p.cancel, name)
+		}
 		d := disk[name]
 		st.Bytes, st.InUse = d.Bytes, o.inUse[name]
-		switch retryAt := f.ended.Add(backoff(f.failures)); {
+		switch retryAt := f.ended.Add(retryDelay(f)); {
 		case f.running:
 			st.Phase, st.Bytes = v1alpha1.PhaseFetching, max(d.Bytes, f.done)
 		case d.Complete() && d.Manifest == m.Digest():
@@ -167,11 +193,16 @@ func decide(o observed) plan {
 			requeue = min(requeue, retryAt.Sub(o.now))
 		case mirrorErr != nil:
 			st.Phase, st.Message = v1alpha1.PhaseFailed, "invalid mirror: "+mirrorErr.Error()
-		case mirror == nil:
+		case fromMirror && mirror == nil:
 			st.Phase, st.Message = v1alpha1.PhasePending, msgNoMirror
 		default:
 			st.Phase = v1alpha1.PhaseFetching
-			p.start = append(p.start, job{name: name, manifest: m, mirror: *mirror})
+			j := job{name: name, manifest: m, mirror: mirror}
+			if !fromMirror {
+				hf := rev.Spec.Source.HuggingFace
+				j.origin = origin{repo: hf.Repo, commit: hf.Commit, credentials: want.CredentialsSecret}
+			}
+			p.start = append(p.start, j)
 			running = true
 		}
 		add(st)
@@ -223,6 +254,16 @@ func decide(o observed) plan {
 	}
 	p.requeueAfter = requeue
 	return p
+}
+
+// retryDelay is how long a revision waits after a failed fetch: as long as the origin asked, as Hugging Face does
+// with a 429, or else the backoff for its nth consecutive failure.
+func retryDelay(f fetchState) time.Duration {
+	var retry *source.RetryableError
+	if errors.As(f.err, &retry) && retry.After > 0 {
+		return retry.After
+	}
+	return backoff(f.failures)
 }
 
 // backoff is how long a revision waits after its nth consecutive failure.

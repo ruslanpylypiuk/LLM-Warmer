@@ -11,7 +11,6 @@ import (
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
-	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/s3"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/store"
 )
 
@@ -21,11 +20,12 @@ import (
 //
 // Ownership: the fetcher owns the map, each goroutine owns its fetch's progress counters, and a fetch's result is
 // written once, under mu, when its goroutine ends. Range reads of all fetches share one pool of slots, so the node
-// makes at most `workers` mirror reads at a time however many revisions fetch.
+// makes at most `workers` reads at a time however many revisions fetch.
 type fetcher struct {
-	ctx     context.Context
-	store   *store.Store
-	source  func(s3.Location) source.Source
+	ctx   context.Context
+	store *store.Store
+	// open returns where a job reads.
+	open    func(context.Context, job) (source.Source, error)
 	workers int
 	slots   chan struct{}
 	notify  func()
@@ -40,8 +40,10 @@ type fetcher struct {
 type fetch struct {
 	cancel  context.CancelFunc
 	started time.Time
-	done    atomic.Int64
-	// read counts the bytes read from the mirror, which is less than done when a fetch resumes.
+	// fromMirror is set when the fetch reads the regional mirror, and clear when it reads the origin.
+	fromMirror bool
+	done       atomic.Int64
+	// read counts the bytes read from the source, which is less than done when a fetch resumes.
 	read atomic.Int64
 
 	// Written under fetcher.mu.
@@ -51,9 +53,9 @@ type fetch struct {
 	failures int
 }
 
-func newFetcher(ctx context.Context, st *store.Store, src func(s3.Location) source.Source, workers int, notify func(), now func() time.Time, log logr.Logger) *fetcher {
+func newFetcher(ctx context.Context, st *store.Store, open func(context.Context, job) (source.Source, error), workers int, notify func(), now func() time.Time, log logr.Logger) *fetcher {
 	return &fetcher{
-		ctx: ctx, store: st, source: src, workers: workers, slots: make(chan struct{}, workers),
+		ctx: ctx, store: st, open: open, workers: workers, slots: make(chan struct{}, workers),
 		notify: notify, now: now, log: log, fetches: map[manifest.RevisionName]*fetch{},
 	}
 }
@@ -67,7 +69,7 @@ func (f *fetcher) start(j job) {
 		return
 	}
 	ctx, cancel := context.WithCancel(f.ctx)
-	fe := &fetch{cancel: cancel, started: f.now(), running: true}
+	fe := &fetch{cancel: cancel, started: f.now(), fromMirror: j.mirror != nil, running: true}
 	if prev != nil {
 		fe.failures = prev.failures
 	}
@@ -78,11 +80,13 @@ func (f *fetcher) start(j job) {
 
 func (f *fetcher) run(ctx context.Context, j job, fe *fetch) {
 	defer f.wg.Done()
-	src := slotSource{src: f.source(j.mirror), slots: f.slots, read: &fe.read}
-	err := f.store.Ensure(ctx, j.name, j.manifest, src, store.EnsureOptions{
-		Workers:  f.workers,
-		Progress: func(done, _ int64) { fe.done.Store(done) },
-	})
+	src, err := f.open(ctx, j)
+	if err == nil {
+		err = f.store.Ensure(ctx, j.name, j.manifest, slotSource{src: src, slots: f.slots, read: &fe.read}, store.EnsureOptions{
+			Workers:  f.workers,
+			Progress: func(done, _ int64) { fe.done.Store(done) },
+		})
+	}
 	cancelled := err != nil && ctx.Err() != nil
 	f.mu.Lock()
 	fe.running, fe.ended = false, f.now()
@@ -98,7 +102,7 @@ func (f *fetcher) run(ctx context.Context, j job, fe *fetch) {
 	f.mu.Unlock()
 	fe.cancel()
 
-	log := f.log.WithValues("revision", j.name.String(), "mirror", j.mirror.URI(), "readBytes", read,
+	log := f.log.WithValues("revision", j.name.String(), "from", j.from(), "readBytes", read,
 		"seconds", elapsed.Seconds(), "readMBps", float64(read)/1e6/max(elapsed.Seconds(), 1e-3))
 	switch {
 	case cancelled:
@@ -130,7 +134,7 @@ func (f *fetcher) snapshot() map[manifest.RevisionName]fetchState {
 	defer f.mu.Unlock()
 	out := make(map[manifest.RevisionName]fetchState, len(f.fetches))
 	for name, fe := range f.fetches {
-		out[name] = fetchState{running: fe.running, done: fe.done.Load(), started: fe.started, ended: fe.ended, err: fe.err, failures: fe.failures}
+		out[name] = fetchState{running: fe.running, fromMirror: fe.fromMirror, done: fe.done.Load(), started: fe.started, ended: fe.ended, err: fe.err, failures: fe.failures}
 	}
 	return out
 }

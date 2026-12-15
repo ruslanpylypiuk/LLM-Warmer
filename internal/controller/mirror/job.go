@@ -16,10 +16,11 @@ import (
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/s3"
 )
 
-// Config is how mirror Jobs run. Mirroring is on only when the controller has a Config.
+// Config is how the reconciler runs. Mirroring is on only when Location names a bucket, and the rest of the fields
+// then say how mirror Jobs run.
 type Config struct {
 	Location s3.Location
-	// Namespace holds the Jobs and their token Secrets: the controller's own.
+	// Namespace holds the token Secrets and the Jobs: the controller's own.
 	Namespace string
 	// Image is a controller image. The Job runs its "mirror" subcommand.
 	Image string
@@ -30,9 +31,12 @@ type Config struct {
 	Tolerations    []corev1.Toleration
 }
 
+// Mirroring reports whether the controller copies revisions into the regional mirror for nodes to read.
+func (c Config) Mirroring() bool { return c.Location.Bucket != "" }
+
 const (
 	LabelRevision = "modelwarm.io/revision"
-	TokenKey      = "token"
+	TokenKey      = v1alpha1.CredentialsKey
 	tokenDir      = "/var/run/secrets/modelwarm/hf"
 
 	jobBackoffLimit = 3
@@ -58,7 +62,8 @@ func JobName(rev string) string {
 	return prefix + hex.EncodeToString(sum[:8])
 }
 
-// TokenSecretName is the Secret, in Config.Namespace, that holds the origin token while the revision's Job runs.
+// TokenSecretName is the Secret, in Config.Namespace, that holds the revision's origin token for its mirror Job, or
+// for the nodes when the controller does not mirror.
 func TokenSecretName(rev string) string { return "mw-cred-" + rev }
 
 // ownedBy makes the revision own an object in the controller's namespace, so deleting the revision deletes it. A

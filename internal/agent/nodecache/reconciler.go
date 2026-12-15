@@ -3,8 +3,11 @@ package nodecache
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -20,6 +23,7 @@ import (
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/hf"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/s3"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/store"
 )
@@ -29,12 +33,16 @@ const mirrorProbeTimeout = time.Minute
 
 type Config struct {
 	NodeName string
-	// Workers bounds the node's concurrent mirror reads, across all revisions.
+	// Workers bounds the node's concurrent reads from the mirror or the origin, across all revisions.
 	Workers int
 	// DiskReadBps is the store disk's read throughput measured at startup, zero if it could not be.
 	DiskReadBps int64
 	// InUse counts the pods that mount each revision. Nil means none do. A revision a pod mounts is never removed.
 	InUse func() (map[manifest.RevisionName]int32, error)
+	// Namespace holds the credentials Secrets that NodeCache.spec names: the agent's own, which is the controller's.
+	Namespace string
+	// HF reads revisions from Hugging Face. Its Token is set for each fetch, from the revision's credentials Secret.
+	HF hf.Client
 }
 
 var errInUse = errors.New("a pod mounts the revision")
@@ -42,9 +50,11 @@ var errInUse = errors.New("a pod mounts the revision")
 // Reconciler drives one node's store towards its NodeCache spec. It only does I/O; decide makes every choice.
 // Reconcile never runs concurrently with itself, so it owns the fields below the fetcher without a lock.
 type Reconciler struct {
-	client  client.Client
+	client client.Client
+	// secrets reads credentials Secrets by name, so the agent never lists or watches them.
+	secrets client.Reader
 	store   *store.Store
-	source  func(s3.Location) source.Source
+	mirror  func(s3.Location) (source.Source, error)
 	cfg     Config
 	now     func() time.Time
 	events  chan event.GenericEvent
@@ -55,14 +65,15 @@ type Reconciler struct {
 	lastWrite    time.Time
 }
 
-// New returns a Reconciler whose fetches run until ctx ends. src builds the source for a mirror location.
-func New(ctx context.Context, c client.Client, st *store.Store, src func(s3.Location) source.Source, cfg Config, now func() time.Time) *Reconciler {
-	r := &Reconciler{client: c, store: st, source: src, cfg: cfg, now: now, events: make(chan event.GenericEvent, 1)}
+// New returns a Reconciler whose fetches run until ctx ends. mirror builds the source for a mirror location, and
+// secrets reads the credentials Secrets for the origin.
+func New(ctx context.Context, c client.Client, secrets client.Reader, st *store.Store, mirror func(s3.Location) (source.Source, error), cfg Config, now func() time.Time) *Reconciler {
+	r := &Reconciler{client: c, secrets: secrets, store: st, mirror: mirror, cfg: cfg, now: now, events: make(chan event.GenericEvent, 1)}
 	if cfg.DiskReadBps > 0 {
 		at := metav1.NewTime(now()).Rfc3339Copy()
 		r.io = &v1alpha1.NodeIO{DiskReadBps: cfg.DiskReadBps, MeasuredAt: &at}
 	}
-	r.fetcher = newFetcher(ctx, st, src, cfg.Workers, r.Wake, now, ctrl.Log.WithName("fetch"))
+	r.fetcher = newFetcher(ctx, st, r.open, cfg.Workers, r.Wake, now, ctrl.Log.WithName("fetch"))
 	return r
 }
 
@@ -166,7 +177,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	for _, j := range p.start {
 		r.fetcher.start(j)
-		logger.Info("fetch started", "revision", j.name.String(), "mirror", j.mirror.URI(), "bytes", j.manifest.Size())
+		logger.Info("fetch started", "revision", j.name.String(), "from", j.from(), "bytes", j.manifest.Size())
 	}
 	if p.writeStatus {
 		patch := client.MergeFrom(nc.DeepCopy())
@@ -179,6 +190,27 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 	return ctrl.Result{RequeueAfter: p.requeueAfter}, errors.Join(errs...)
+}
+
+// open returns where j reads: the mirror, or the origin with the token in j's credentials Secret. The Secret is read
+// at every fetch, so a rotated token takes effect at the next one.
+func (r *Reconciler) open(ctx context.Context, j job) (source.Source, error) {
+	if j.mirror != nil {
+		return r.mirror(*j.mirror)
+	}
+	hc := r.cfg.HF
+	if name := j.origin.credentials; name != "" {
+		var s corev1.Secret
+		if err := r.secrets.Get(ctx, types.NamespacedName{Namespace: r.cfg.Namespace, Name: name}, &s); err != nil {
+			return nil, fmt.Errorf("read credentials: %w", err)
+		}
+		token, ok := s.Data[v1alpha1.CredentialsKey]
+		if !ok {
+			return nil, fmt.Errorf("read credentials: secret %s/%s has no key %q", r.cfg.Namespace, name, v1alpha1.CredentialsKey)
+		}
+		hc.Token = strings.TrimSpace(string(token))
+	}
+	return hc.Source(j.origin.repo, j.origin.commit), nil
 }
 
 func (r *Reconciler) unused(name manifest.RevisionName) error {
@@ -202,7 +234,11 @@ func (r *Reconciler) probeMirror(ctx context.Context, b mirrorBlob) {
 	defer cancel()
 	logger := log.FromContext(ctx).WithValues("mirror", b.mirror.URI(), "file", b.file.Path)
 	r.mirrorProbed = true
-	bps, err := probeMirror(ctx, r.source(b.mirror), b.file, r.cfg.Workers)
+	src, err := r.mirror(b.mirror)
+	var bps int64
+	if err == nil {
+		bps, err = probeMirror(ctx, src, b.file, r.cfg.Workers)
+	}
 	if err != nil {
 		logger.Error(err, "mirror probe failed")
 		return

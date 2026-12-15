@@ -1,5 +1,5 @@
-// Command controller is the ModelWarm control plane: revision resolution, the regional mirror, placement, node
-// labels, pod webhook. "controller mirror" is the body of a mirror Job.
+// Command controller is the ModelWarm control plane: revision resolution, origin tokens and the optional regional
+// mirror, placement, node labels, pod webhook. "controller mirror" is the body of a mirror Job.
 package main
 
 import (
@@ -57,10 +57,10 @@ func main() {
 	// --kubeconfig is registered by controller-runtime; without it the in-cluster config or $KUBECONFIG is used.
 	var o options
 	flag.StringVar(&o.healthAddr, "health-addr", ":8081", "address for /healthz and /readyz")
-	flag.StringVar(&o.namespace, "namespace", "", "the controller's namespace, which holds its leader-election Lease, mirror Jobs, and their token Secrets; empty means the pod's own namespace")
+	flag.StringVar(&o.namespace, "namespace", "", "the controller's namespace, which holds its leader-election Lease, the token Secrets that nodes or mirror Jobs read, and mirror Jobs; empty means the pod's own namespace")
 	flag.StringVar(&o.hfEndpoint, "hf-endpoint", hf.DefaultBaseURL, "Hugging Face endpoint")
 	flag.DurationVar(&o.revisionTTL, "revision-ttl", time.Hour, "how long a ModelRevision that no ModelCache uses is kept before it is deleted")
-	flag.StringVar(&o.mirrorBucket, "mirror-bucket", "", "S3 bucket, in the nodes' region, that holds the regional mirror; empty turns mirroring off")
+	flag.StringVar(&o.mirrorBucket, "mirror-bucket", "", "S3 bucket, in the nodes' region, that holds the regional mirror, which nodes then fetch from; empty turns mirroring off, and nodes fetch from Hugging Face")
 	flag.StringVar(&o.mirrorPrefix, "mirror-prefix", "modelwarm", "key prefix in the mirror bucket")
 	flag.StringVar(&o.mirrorImage, "mirror-image", "", "controller image that mirror Jobs run; required with --mirror-bucket")
 	flag.StringVar(&o.mirrorSA, "mirror-service-account", "modelwarm-mirror", "service account of mirror Jobs: it must read ModelRevisions and write the bucket")
@@ -84,28 +84,28 @@ func scheme() *runtime.Scheme {
 	return s
 }
 
-// mirrorConfig parses the mirror flags. It returns nil when mirroring is off.
-func mirrorConfig(o options, namespace string) (*mirror.Config, error) {
+// mirrorConfig parses the mirror flags. Mirroring is off, and the Config holds only the namespace, without a bucket.
+func mirrorConfig(o options, namespace string) (mirror.Config, error) {
 	if o.mirrorBucket == "" {
-		return nil, nil
+		return mirror.Config{Namespace: namespace}, nil
 	}
 	if o.mirrorImage == "" {
-		return nil, errors.New("--mirror-image is required with --mirror-bucket")
+		return mirror.Config{}, errors.New("--mirror-image is required with --mirror-bucket")
 	}
 	loc, err := s3.NewLocation(o.mirrorBucket, o.mirrorPrefix)
 	if err != nil {
-		return nil, err
+		return mirror.Config{}, err
 	}
-	cfg := &mirror.Config{Location: loc, Namespace: namespace, Image: o.mirrorImage, ServiceAccount: o.mirrorSA, HFEndpoint: o.hfEndpoint}
+	cfg := mirror.Config{Location: loc, Namespace: namespace, Image: o.mirrorImage, ServiceAccount: o.mirrorSA, HFEndpoint: o.hfEndpoint}
 	if o.mirrorNodeSelector != "" {
 		if err := json.Unmarshal([]byte(o.mirrorNodeSelector), &cfg.NodeSelector); err != nil {
-			return nil, fmt.Errorf("--mirror-node-selector: %w", err)
+			return mirror.Config{}, fmt.Errorf("--mirror-node-selector: %w", err)
 		}
 	}
 	if o.mirrorTolerations != "" {
 		var t []corev1.Toleration
 		if err := json.Unmarshal([]byte(o.mirrorTolerations), &t); err != nil {
-			return nil, fmt.Errorf("--mirror-tolerations: %w", err)
+			return mirror.Config{}, fmt.Errorf("--mirror-tolerations: %w", err)
 		}
 		cfg.Tolerations = t
 	}
@@ -130,7 +130,7 @@ func run(o options) error {
 		return err
 	}
 	cacheOpts := cache.Options{}
-	if mirrorCfg != nil {
+	if mirrorCfg.Mirroring() {
 		// Mirror Jobs live in the controller's namespace, where its Role may watch them.
 		cacheOpts.ByObject = map[client.Object]cache.ByObject{&batchv1.Job{}: {
 			Namespaces: map[string]cache.Config{namespace: {}},
@@ -172,18 +172,19 @@ func run(o options) error {
 	if err := (&modelcache.GC{Client: mgr.GetClient(), TTL: o.revisionTTL, Now: time.Now}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := (&placement.Reconciler{Client: mgr.GetClient(), Now: time.Now}).SetupWithManager(mgr); err != nil {
+	// The one mode switch: nodes fetch from the mirror when there is a bucket, and from the origin otherwise.
+	src, mirrorURI := v1alpha1.SourceOrigin, "off"
+	if mirrorCfg.Mirroring() {
+		src, mirrorURI = v1alpha1.SourceMirror, mirrorCfg.Location.URI()
+	}
+	if err := (&placement.Reconciler{Client: mgr.GetClient(), Source: src, Now: time.Now}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	mirrorURI := "off"
-	if mirrorCfg != nil {
-		mirrorURI = mirrorCfg.Location.URI()
-		m := &mirror.Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Config: *mirrorCfg, Now: time.Now}
-		if err := m.SetupWithManager(mgr); err != nil {
-			return err
-		}
+	m := &mirror.Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Config: mirrorCfg, Now: time.Now}
+	if err := m.SetupWithManager(mgr); err != nil {
+		return err
 	}
 	slog.Info("modelwarm controller starting", "version", version, "namespace", namespace, "hfEndpoint", o.hfEndpoint,
-		"revisionTTL", o.revisionTTL, "mirror", mirrorURI)
+		"revisionTTL", o.revisionTTL, "mirror", mirrorURI, "nodesFetchFrom", src)
 	return mgr.Start(ctx)
 }

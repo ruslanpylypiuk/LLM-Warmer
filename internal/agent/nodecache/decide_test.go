@@ -2,6 +2,7 @@ package nodecache
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/store"
 )
 
@@ -95,7 +97,7 @@ func TestDecide(t *testing.T) {
 	spec := func(ns ...string) []v1alpha1.NodeRevision {
 		var out []v1alpha1.NodeRevision
 		for _, n := range ns {
-			out = append(out, v1alpha1.NodeRevision{Name: n})
+			out = append(out, v1alpha1.NodeRevision{Name: n, Source: v1alpha1.SourceMirror})
 		}
 		return out
 	}
@@ -130,7 +132,9 @@ func TestDecide(t *testing.T) {
 			},
 		},
 		{
-			name: "pending without mirror",
+			// Placement puts a revision in the spec for the mirror only once it is mirrored, so this agent's copy of the
+			// ModelRevision is behind. It waits: it never reads the origin for a revision placed for the mirror.
+			name: "a mirror entry of a revision not seen mirrored waits, and never reads the origin",
 			o:    observed{spec: spec("unmirrored"), revisions: revs},
 			want: want{phases: []string{"unmirrored=Pending"}, write: true, requeue: idleInterval},
 			check: func(t *testing.T, p plan) {
@@ -183,7 +187,7 @@ func TestDecide(t *testing.T) {
 		{
 			name: "running fetch of a dropped revision is cancelled before its revision is removed",
 			o: observed{spec: spec(), revisions: revs, disk: []store.Revision{{Name: revName(t, "fresh"), Bytes: 50}}, mirrorProbed: true,
-				fetches: map[manifest.RevisionName]fetchState{revName(t, "fresh"): {running: true, started: t0}}},
+				fetches: map[manifest.RevisionName]fetchState{revName(t, "fresh"): {running: true, fromMirror: true, started: t0}}},
 			want: want{phases: nil, cancel: []string{"fresh"}, keepNil: true, write: false, requeue: progressInterval},
 		},
 		{
@@ -213,14 +217,14 @@ func TestDecide(t *testing.T) {
 			name: "progress is written at most every 5 s while fetching",
 			o: observed{spec: spec("fresh"), revisions: revs, mirrorProbed: true, lastWrite: t0.Add(-2 * time.Second),
 				prev:    v1alpha1.NodeCacheStatus{Revisions: []v1alpha1.NodeRevisionStatus{{Name: "fresh", Phase: v1alpha1.PhaseFetching, Bytes: 100}}},
-				fetches: map[manifest.RevisionName]fetchState{revName(t, "fresh"): {running: true, done: 500, started: t0.Add(-time.Minute)}}},
+				fetches: map[manifest.RevisionName]fetchState{revName(t, "fresh"): {running: true, fromMirror: true, done: 500, started: t0.Add(-time.Minute)}}},
 			want: want{phases: []string{"fresh=Fetching"}, write: false, requeue: 3 * time.Second},
 		},
 		{
 			name: "progress is written once 5 s have passed",
 			o: observed{spec: spec("fresh"), revisions: revs, mirrorProbed: true, lastWrite: t0.Add(-6 * time.Second),
 				prev:    v1alpha1.NodeCacheStatus{Revisions: []v1alpha1.NodeRevisionStatus{{Name: "fresh", Phase: v1alpha1.PhaseFetching, Bytes: 100}}},
-				fetches: map[manifest.RevisionName]fetchState{revName(t, "fresh"): {running: true, done: 500, started: t0.Add(-time.Minute)}}},
+				fetches: map[manifest.RevisionName]fetchState{revName(t, "fresh"): {running: true, fromMirror: true, done: 500, started: t0.Add(-time.Minute)}}},
 			want: want{phases: []string{"fresh=Fetching"}, write: true, requeue: progressInterval},
 		},
 		{
@@ -266,5 +270,98 @@ func TestBackoff(t *testing.T) {
 		if got := backoff(failures); got != want {
 			t.Errorf("backoff(%d) = %v, want %v", failures, got, want)
 		}
+	}
+}
+
+// An Origin entry reads the revision's Hugging Face commit with the entry's credentials Secret, mirrored or not, and
+// never probes the mirror.
+func TestDecideOrigin(t *testing.T) {
+	unmirrored, _ := testRevision(t, "unmirrored", false, 10)
+	mirrored, _ := testRevision(t, "mirrored", true, 10, 20)
+	revs := map[string]*v1alpha1.ModelRevision{"unmirrored": unmirrored, "mirrored": mirrored}
+	hf := unmirrored.Spec.Source.HuggingFace
+	for _, tc := range []struct {
+		name  string
+		entry v1alpha1.NodeRevision
+		want  origin
+	}{
+		{"public", v1alpha1.NodeRevision{Name: "unmirrored", Source: v1alpha1.SourceOrigin}, origin{repo: hf.Repo, commit: hf.Commit}},
+		{"gated", v1alpha1.NodeRevision{Name: "unmirrored", Source: v1alpha1.SourceOrigin, CredentialsSecret: "mw-cred-unmirrored"},
+			origin{repo: hf.Repo, commit: hf.Commit, credentials: "mw-cred-unmirrored"}},
+		{"source unset reads the origin, as the API server defaults it", v1alpha1.NodeRevision{Name: "unmirrored"}, origin{repo: hf.Repo, commit: hf.Commit}},
+		{"mirrored before", v1alpha1.NodeRevision{Name: "mirrored", Source: v1alpha1.SourceOrigin}, origin{repo: hf.Repo, commit: hf.Commit}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := decide(observed{spec: []v1alpha1.NodeRevision{tc.entry}, revisions: revs, now: t0})
+			if got := phases(p.status); !slices.Equal(got, []string{tc.entry.Name + "=Fetching"}) {
+				t.Fatalf("phases %v, want Fetching", got)
+			}
+			if len(p.start) != 1 || p.start[0].mirror != nil || !reflect.DeepEqual(p.start[0].origin, tc.want) {
+				t.Fatalf("jobs %+v, want one reading %+v", p.start, tc.want)
+			}
+			if p.probe != nil {
+				t.Errorf("probed the mirror with %s for an origin fetch", p.probe.file.Path)
+			}
+		})
+	}
+
+	// A mirror entry of a mirrored revision reads the mirror.
+	p := decide(observed{spec: []v1alpha1.NodeRevision{{Name: "mirrored", Source: v1alpha1.SourceMirror}}, revisions: revs, now: t0})
+	if len(p.start) != 1 || p.start[0].mirror == nil || p.start[0].mirror.URI() != testMirror || p.start[0].origin != (origin{}) {
+		t.Errorf("jobs %+v, want one reading %s", p.start, testMirror)
+	}
+}
+
+// A fetch whose entry moved to the other source, as when the mirror is turned on or off, is cancelled. After that,
+// a revision placed for the mirror waits for it: the origin is not read.
+func TestDecideCancelsAFetchWhoseSourceMoved(t *testing.T) {
+	unmirrored, _ := testRevision(t, "unmirrored", false, 10)
+	mirrored, _ := testRevision(t, "mirrored", true, 10)
+	revs := map[string]*v1alpha1.ModelRevision{"unmirrored": unmirrored, "mirrored": mirrored}
+	for _, tc := range []struct {
+		name       string
+		entry      v1alpha1.NodeRevision
+		fromMirror bool
+		cancel     bool
+	}{
+		{"origin fetch, entry now Mirror", v1alpha1.NodeRevision{Name: "unmirrored", Source: v1alpha1.SourceMirror}, false, true},
+		{"mirror fetch, entry now Origin", v1alpha1.NodeRevision{Name: "mirrored", Source: v1alpha1.SourceOrigin}, true, true},
+		{"origin fetch, entry still Origin", v1alpha1.NodeRevision{Name: "unmirrored", Source: v1alpha1.SourceOrigin}, false, false},
+		{"mirror fetch, entry still Mirror", v1alpha1.NodeRevision{Name: "mirrored", Source: v1alpha1.SourceMirror}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := revName(t, tc.entry.Name)
+			p := decide(observed{spec: []v1alpha1.NodeRevision{tc.entry}, revisions: revs, now: t0,
+				fetches: map[manifest.RevisionName]fetchState{name: {running: true, fromMirror: tc.fromMirror, started: t0}}})
+			if got := slices.Contains(p.cancel, name); got != tc.cancel {
+				t.Errorf("cancelled %v, want %v", got, tc.cancel)
+			}
+			if got := phases(p.status); !slices.Equal(got, []string{tc.entry.Name + "=Fetching"}) || len(p.start) != 0 {
+				t.Errorf("phases %v, %d jobs; want Fetching and no new job while the fetch runs", got, len(p.start))
+			}
+		})
+	}
+
+	p := decide(observed{spec: []v1alpha1.NodeRevision{{Name: "unmirrored", Source: v1alpha1.SourceMirror}}, revisions: revs, now: t0,
+		fetches: map[manifest.RevisionName]fetchState{revName(t, "unmirrored"): {started: t0.Add(-time.Minute), ended: t0}}})
+	if got := phases(p.status); !slices.Equal(got, []string{"unmirrored=Pending"}) || len(p.start) != 0 {
+		t.Errorf("after the cancel: phases %v, %d jobs; want Pending and no job", got, len(p.start))
+	}
+}
+
+// A 429 that names a delay is retried after that delay, whatever the backoff.
+func TestDecideRetriesAfterTheOriginsDelay(t *testing.T) {
+	rev, _ := testRevision(t, "gated", false, 10)
+	limited := &source.RetryableError{Err: errors.New("hf: get: HTTP 429"), After: 30 * time.Second}
+	o := observed{spec: []v1alpha1.NodeRevision{{Name: "gated", Source: v1alpha1.SourceOrigin}},
+		revisions: map[string]*v1alpha1.ModelRevision{"gated": rev}, now: t0,
+		fetches: map[manifest.RevisionName]fetchState{revName(t, "gated"): {err: limited, failures: 1, started: t0.Add(-time.Minute), ended: t0.Add(-5 * time.Second)}}}
+	p := decide(o)
+	if got := p.status.Revisions[0]; got.Phase != v1alpha1.PhaseFailed || got.Message != limited.Error() || len(p.start) != 0 || p.requeueAfter != 25*time.Second {
+		t.Fatalf("status %+v, %d jobs, requeue %v; want Failed with %q, no job, requeue 25s", got, len(p.start), p.requeueAfter, limited)
+	}
+	o.now = t0.Add(25 * time.Second)
+	if p := decide(o); len(p.start) != 1 {
+		t.Errorf("after the delay: %d jobs, want the retry", len(p.start))
 	}
 }

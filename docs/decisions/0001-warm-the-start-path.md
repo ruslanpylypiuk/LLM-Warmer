@@ -1,6 +1,6 @@
 # 0001: Warm the whole start path on the node, filled from a regional mirror
 
-Status: accepted, 14 Dec 2026. Evidence is in [baseline.md](../baseline.md). Designs were proposed independently by Fable 5.2 and Gemini 4 Neon, and settled by experiment.
+Status: accepted, 14 Dec 2026; partly superseded by [0002](0002-origin-direct-by-default.md). Evidence is in [baseline.md](../baseline.md). Designs were proposed independently by Fable 5.2 and Gemini 4 Neon, and settled by experiment.
 
 ## The question
 

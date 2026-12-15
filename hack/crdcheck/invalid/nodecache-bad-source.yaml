@@ -1,0 +1,9 @@
+# expect: Unsupported value: "S3"
+apiVersion: modelwarm.io/v1alpha1
+kind: NodeCache
+metadata:
+  name: crdcheck-bad-source
+spec:
+  revisions:
+    - name: hf-3f9a1c7d2e44b0a1
+      source: S3

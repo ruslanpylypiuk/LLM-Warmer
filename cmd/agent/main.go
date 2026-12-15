@@ -1,7 +1,7 @@
 // Command agent runs on every GPU node. It makes the node store hold the revisions in the node's NodeCache, fetching
-// them from the regional mirror with the node's own cloud identity, reports them in the NodeCache's status, and is the
-// node's CSI plugin that mounts them into pods and warms them into the page cache. "agent warm" is the body of a
-// reader pod.
+// them from Hugging Face, or from the regional mirror with the node's own cloud identity, reports them in the
+// NodeCache's status, and is the node's CSI plugin that mounts them into pods and warms them into the page cache.
+// "agent warm" is the body of a reader pod.
 package main
 
 import (
@@ -10,11 +10,14 @@ import (
 	"errors"
 	"flag"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
+	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,6 +37,7 @@ import (
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/nodecache"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/warm"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/hf"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/s3"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/store"
 )
@@ -44,6 +48,7 @@ type options struct {
 	healthAddr, storeDir, nodeName, csiSocket, kubeletDir string
 	workers                                               int
 	warmImage, storeHostDir, namespace, podName, podUID   string
+	hfEndpoint                                            string
 }
 
 func main() {
@@ -60,12 +65,13 @@ func main() {
 	flag.StringVar(&o.healthAddr, "health-addr", ":8081", "address for /healthz and /readyz")
 	flag.StringVar(&o.storeDir, "store-dir", "/var/lib/modelwarm", "node store root")
 	flag.StringVar(&o.nodeName, "node-name", os.Getenv("NODE_NAME"), "this node's name, which is also its NodeCache's name")
-	flag.IntVar(&o.workers, "workers", store.DefaultWorkers, "concurrent range reads from the mirror, across all revisions")
+	flag.IntVar(&o.workers, "workers", store.DefaultWorkers, "concurrent range reads from the mirror or Hugging Face, across all revisions")
+	flag.StringVar(&o.hfEndpoint, "hf-endpoint", hf.DefaultBaseURL, "Hugging Face endpoint, such as an in-house proxy of the Hub")
 	flag.StringVar(&o.csiSocket, "csi-socket", "/csi/csi.sock", "unix socket the CSI node plugin listens on")
 	flag.StringVar(&o.kubeletDir, "kubelet-dir", "/var/lib/kubelet", "the kubelet's root dir, mounted at the same path in the agent")
 	flag.StringVar(&o.warmImage, "warm-image", "", "agent image that reader pods run to warm a mounted revision; empty turns warming off")
 	flag.StringVar(&o.storeHostDir, "store-host-dir", "", "--store-dir as a path on the node, which reader pods mount; required with --warm-image")
-	flag.StringVar(&o.namespace, "namespace", os.Getenv("POD_NAMESPACE"), "the agent's namespace, which holds its reader pods")
+	flag.StringVar(&o.namespace, "namespace", os.Getenv("POD_NAMESPACE"), "the agent's namespace, which holds its reader pods and the credentials Secrets its NodeCache names")
 	flag.StringVar(&o.podName, "pod-name", os.Getenv("POD_NAME"), "the agent's pod, which owns its reader pods")
 	flag.StringVar(&o.podUID, "pod-uid", os.Getenv("POD_UID"), "the agent pod's UID")
 	flag.Parse()
@@ -136,11 +142,20 @@ func run(o options) error {
 		return err
 	}
 	ctx := ctrl.SetupSignalHandler()
-	s3client, err := s3.LoadClient(ctx)
-	if err != nil {
-		return err
+	// Loaded at the first mirror read, so a node that only reads Hugging Face needs no cloud configuration.
+	s3client := sync.OnceValues(func() (*awss3.Client, error) { return s3.LoadClient(ctx) })
+	mirror := func(loc s3.Location) (source.Source, error) {
+		c, err := s3client()
+		if err != nil {
+			return nil, err
+		}
+		return s3.New(c, loc, s3.Options{}), nil
 	}
-	mirror := func(loc s3.Location) source.Source { return s3.New(s3client, loc, s3.Options{}) }
+	// No client timeout: a chunk read streams up to 64 MiB. The response header timeout catches a hung origin.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = time.Minute
+	transport.MaxIdleConnsPerHost = o.workers
+	origin := hf.Client{HTTP: &http.Client{Transport: transport}, BaseURL: o.hfEndpoint}
 	var r *nodecache.Reconciler
 	var warmer csi.Warmer = csi.NoWarm{}
 	if o.warmImage != "" {
@@ -152,8 +167,9 @@ func run(o options) error {
 	}
 	plugin := csi.New(st, mgr.GetClient(), csi.Kernel{}, warmer, func() { r.Wake() },
 		csi.Config{NodeName: o.nodeName, StoreDir: o.storeDir, KubeletDir: o.kubeletDir, Version: version}, ctrl.Log.WithName("csi"))
-	r = nodecache.New(ctx, mgr.GetClient(), st, mirror,
-		nodecache.Config{NodeName: o.nodeName, Workers: o.workers, DiskReadBps: diskBps, InUse: plugin.InUse}, time.Now)
+	r = nodecache.New(ctx, mgr.GetClient(), mgr.GetAPIReader(), st, mirror, nodecache.Config{
+		NodeName: o.nodeName, Workers: o.workers, DiskReadBps: diskBps, InUse: plugin.InUse, Namespace: o.namespace, HF: origin,
+	}, time.Now)
 	if err := r.SetupWithManager(mgr); err != nil {
 		return err
 	}
@@ -161,7 +177,8 @@ func run(o options) error {
 		return err
 	}
 	slog.Info("modelwarm agent starting", "version", version, "node", o.nodeName, "storeDir", o.storeDir, "workers", o.workers,
-		"csiSocket", o.csiSocket, "kubeletDir", o.kubeletDir, "warmImage", o.warmImage, "storeHostDir", o.storeHostDir)
+		"csiSocket", o.csiSocket, "kubeletDir", o.kubeletDir, "warmImage", o.warmImage, "storeHostDir", o.storeHostDir,
+		"hfEndpoint", o.hfEndpoint)
 	return mgr.Start(ctx)
 }
 

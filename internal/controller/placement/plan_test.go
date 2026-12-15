@@ -1,6 +1,7 @@
 package placement
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"reflect"
@@ -23,13 +24,17 @@ const gb = int64(1) << 30
 var gpu = map[string]string{"gpu": "true"}
 
 type world struct {
+	// src is where nodes fetch from, the mirror when empty.
+	src    v1alpha1.FetchSource
 	nodes  []corev1.Node
 	caches []v1alpha1.ModelCache
 	revs   []v1alpha1.ModelRevision
 	ncs    []v1alpha1.NodeCache
 }
 
-func (w world) plan() Changes { return Plan(w.nodes, w.caches, w.revs, w.ncs, t0) }
+func (w world) plan() Changes {
+	return Plan(cmp.Or(w.src, v1alpha1.SourceMirror), w.nodes, w.caches, w.revs, w.ncs, t0)
+}
 
 func node(name string, labels map[string]string, taints ...string) corev1.Node {
 	n := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name), Labels: maps.Clone(labels)}}
@@ -92,8 +97,8 @@ func nodeCache(name string, free int64, revs ...held) v1alpha1.NodeCache {
 		nc.Status.CapacityBytes, nc.Status.FreeBytes = 1000*gb, free
 	}
 	for _, h := range revs {
-		// The API server defaults warm to OnMount.
-		nc.Spec.Revisions = append(nc.Spec.Revisions, v1alpha1.NodeRevision{Name: h.name, Warm: v1alpha1.WarmOnMount})
+		// As placement writes it for the mirror.
+		nc.Spec.Revisions = append(nc.Spec.Revisions, v1alpha1.NodeRevision{Name: h.name, Warm: v1alpha1.WarmOnMount, Source: v1alpha1.SourceMirror})
 		if h.phase == "" {
 			continue
 		}
@@ -545,7 +550,7 @@ func TestNodeCacheSpecCarriesOwnerAndAuthorizedNamespaces(t *testing.T) {
 	}
 	ch := w.plan()
 	want := []NodeCacheSpec{{Node: "a", NodeUID: "uid-a", Revisions: []v1alpha1.NodeRevision{
-		{Name: "r1", AuthorizedNamespaces: []string{"team-a", "team-b"}, Warm: v1alpha1.WarmOnMount},
+		{Name: "r1", AuthorizedNamespaces: []string{"team-a", "team-b"}, Warm: v1alpha1.WarmOnMount, Source: v1alpha1.SourceMirror},
 	}}}
 	if !reflect.DeepEqual(ch.NodeCaches, want) {
 		t.Errorf("NodeCaches = %+v, want %+v", ch.NodeCaches, want)
@@ -631,7 +636,8 @@ func TestConvergedClusterGetsNoWrites(t *testing.T) {
 		revs: []v1alpha1.ModelRevision{revision("r1", gb, "team-a"), revision("r2", gb)},
 		ncs: []v1alpha1.NodeCache{
 			{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: v1alpha1.NodeCacheSpec{Revisions: []v1alpha1.NodeRevision{
-				{Name: "r2", Warm: v1alpha1.WarmOnMount}, {Name: "r1", AuthorizedNamespaces: []string{"team-a"}, Warm: v1alpha1.WarmOnMount},
+				{Name: "r2", Warm: v1alpha1.WarmOnMount, Source: v1alpha1.SourceMirror},
+				{Name: "r1", AuthorizedNamespaces: []string{"team-a"}, Warm: v1alpha1.WarmOnMount, Source: v1alpha1.SourceMirror},
 			}}},
 		},
 	}
@@ -645,8 +651,117 @@ func TestConvergedClusterGetsNoWrites(t *testing.T) {
 		w.caches[i].Status.Nodes = s.Nodes
 		w.caches[i].Status.Conditions = []metav1.Condition{s.Ready}
 	}
-	ch := Plan(w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour))
+	ch := Plan(v1alpha1.SourceMirror, w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour))
 	if !reflect.DeepEqual(ch, Changes{}) {
 		t.Errorf("a converged cluster got writes: %+v", summarize(ch))
+	}
+}
+
+// Where nodes fetch from is the controller's one switch. With the mirror, a revision waits for it and its entries
+// say Mirror. Without, it goes out once its origin access is in place, and its entries say Origin with the token
+// Secret, so an agent never reads the origin for a revision placed for the mirror.
+func TestSourceGatesPlacementAndReachesNodeCache(t *testing.T) {
+	withOrigin := func(r v1alpha1.ModelRevision, secret string) v1alpha1.ModelRevision {
+		r.Status.Origin = &v1alpha1.Origin{CredentialsSecret: secret}
+		return r
+	}
+	unmirrored := func(r v1alpha1.ModelRevision) v1alpha1.ModelRevision {
+		r.Status.Mirror = nil
+		return r
+	}
+	entry := func(src v1alpha1.FetchSource, secret string) []v1alpha1.NodeRevision {
+		return []v1alpha1.NodeRevision{{Name: "r1", AuthorizedNamespaces: []string{"team-a"}, Warm: v1alpha1.WarmOnMount, Source: src, CredentialsSecret: secret}}
+	}
+	for _, tc := range []struct {
+		name   string
+		src    v1alpha1.FetchSource
+		rev    v1alpha1.ModelRevision
+		want   []v1alpha1.NodeRevision // nil when nothing is placed
+		reason string
+	}{
+		{"origin: a public revision is placed once its origin access is in place", v1alpha1.SourceOrigin,
+			withOrigin(unmirrored(revision("r1", gb, "team-a")), ""), entry(v1alpha1.SourceOrigin, ""), ReasonWarming},
+		{"origin: a gated revision carries its token Secret", v1alpha1.SourceOrigin,
+			withOrigin(unmirrored(revision("r1", gb, "team-a")), "mw-cred-r1"), entry(v1alpha1.SourceOrigin, "mw-cred-r1"), ReasonWarming},
+		{"origin: a resolved revision waits for its origin access", v1alpha1.SourceOrigin,
+			unmirrored(revision("r1", gb, "team-a")), nil, ReasonPending},
+		{"origin: a revision mirrored before is still read from the origin", v1alpha1.SourceOrigin,
+			withOrigin(revision("r1", gb, "team-a"), ""), entry(v1alpha1.SourceOrigin, ""), ReasonWarming},
+		{"mirror: a revision waits for the mirror whatever its origin access", v1alpha1.SourceMirror,
+			withOrigin(unmirrored(revision("r1", gb, "team-a")), "mw-cred-r1"), nil, ReasonPending},
+		{"mirror: a mirrored revision is read from the mirror, with no token", v1alpha1.SourceMirror,
+			withOrigin(revision("r1", gb, "team-a"), "mw-cred-r1"), entry(v1alpha1.SourceMirror, ""), ReasonWarming},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := world{
+				src:    tc.src,
+				nodes:  []corev1.Node{node("a", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{tc.rev},
+			}
+			ch := w.plan()
+			var got []v1alpha1.NodeRevision
+			if len(ch.NodeCaches) > 0 {
+				got = ch.NodeCaches[0].Revisions
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("NodeCache revisions = %+v, want %+v", got, tc.want)
+			}
+			if len(ch.Statuses) != 1 || ch.Statuses[0].Ready.Reason != tc.reason {
+				t.Errorf("statuses = %+v, want Ready reason %s", ch.Statuses, tc.reason)
+			}
+		})
+	}
+
+	// Turning the mirror off moves a node's entries to the origin, without refetching what it holds.
+	w := world{
+		src:    v1alpha1.SourceOrigin,
+		nodes:  []corev1.Node{node("a", gpu)},
+		caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+		revs:   []v1alpha1.ModelRevision{withOrigin(revision("r1", gb, "team-a"), "")},
+		ncs:    []v1alpha1.NodeCache{nodeCache("a", 100*gb, ready("r1"))},
+	}
+	w.ncs[0].Spec.Revisions[0].AuthorizedNamespaces = []string{"team-a"}
+	ch := w.plan()
+	if len(ch.NodeCaches) != 1 || !reflect.DeepEqual(ch.NodeCaches[0].Revisions, entry(v1alpha1.SourceOrigin, "")) {
+		t.Errorf("after the mirror went off: %+v, want r1 from the origin", ch.NodeCaches)
+	}
+	if s := summarize(ch).Statuses["team-a/qwen"]; s != "1/1/0/0 Ready=True/Ready" {
+		t.Errorf("status %q, want the node still Ready", s)
+	}
+
+	// Turning the mirror on keeps what a node holds, now listed for the mirror, and places nothing new until the
+	// revision is mirrored.
+	w = world{
+		src:    v1alpha1.SourceMirror,
+		nodes:  []corev1.Node{node("a", gpu), node("b", gpu)},
+		caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+		revs:   []v1alpha1.ModelRevision{withOrigin(unmirrored(revision("r1", gb, "team-a")), "")},
+		ncs:    []v1alpha1.NodeCache{nodeCache("a", 100*gb, ready("r1"))},
+	}
+	w.ncs[0].Spec.Revisions[0] = entry(v1alpha1.SourceOrigin, "")[0]
+	ch = w.plan()
+	if len(ch.NodeCaches) != 1 || ch.NodeCaches[0].Node != "a" || !reflect.DeepEqual(ch.NodeCaches[0].Revisions, entry(v1alpha1.SourceMirror, "")) {
+		t.Errorf("after the mirror went on: %+v, want r1 kept on a alone, for the mirror", ch.NodeCaches)
+	}
+	if s := summarize(ch); s.Statuses["team-a/qwen"] != "1/1/0/0 Ready=False/Pending" || s.Labels["a"] != "r1" {
+		t.Errorf("statuses %v, labels %v: want the cache Pending, with a still Ready and labelled", s.Statuses, s.Labels)
+	}
+
+	// Turning the mirror off keeps what a node holds before the revision's origin access is in place.
+	w = world{
+		src:    v1alpha1.SourceOrigin,
+		nodes:  []corev1.Node{node("a", gpu)},
+		caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+		revs:   []v1alpha1.ModelRevision{revision("r1", gb, "team-a")},
+		ncs:    []v1alpha1.NodeCache{nodeCache("a", 100*gb, fetching("r1"))},
+	}
+	w.ncs[0].Spec.Revisions[0].AuthorizedNamespaces = []string{"team-a"}
+	ch = w.plan()
+	if len(ch.NodeCaches) != 1 || !reflect.DeepEqual(ch.NodeCaches[0].Revisions, entry(v1alpha1.SourceOrigin, "")) {
+		t.Errorf("after the mirror went off: %+v, want r1 kept, from the origin", ch.NodeCaches)
+	}
+	if len(ch.Statuses) != 1 || ch.Statuses[0].Nodes.Fetching != 1 || !strings.Contains(ch.Statuses[0].Ready.Message, "origin credentials") {
+		t.Errorf("statuses %+v, want Pending on the origin credentials, with a fetching", ch.Statuses)
 	}
 }

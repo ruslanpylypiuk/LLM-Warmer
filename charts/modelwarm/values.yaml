@@ -9,8 +9,14 @@ controller:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {memory: 256Mi}
 
-# The regional mirror: one Job per revision copies it from Hugging Face into this bucket, and nodes read it from
-# there. Empty bucket turns mirroring off. The bucket must be in the nodes' region. Jobs run as the
+# Where the controller resolves revisions and, without a mirror, where nodes download them: Hugging Face, or an
+# in-house proxy of it.
+huggingFace:
+  endpoint: https://huggingface.co
+
+# The regional mirror, off by default: nodes then download each revision straight from Hugging Face, and each
+# ModelCache's rollout.maxConcurrentNodes bounds how many do at once. With a bucket, one Job per revision copies it
+# from Hugging Face into the bucket, and nodes read it from there. The bucket must be in the nodes' region. Jobs run as the
 # modelwarm-mirror service account, which needs s3:GetObject, s3:PutObject and s3:AbortMultipartUpload on
 # <bucket>/<prefix>/* and s3:ListBucket on the bucket (on EKS: an IRSA role through serviceAccountAnnotations;
 # elsewhere: the node's instance role).
@@ -21,13 +27,13 @@ mirror:
   tolerations: []
   serviceAccountAnnotations: {}
 
-# The node agent fetches the revisions in its node's NodeCache from the mirror into the node store. It reads the
-# mirror with the node's own cloud identity (instance role, or IRSA on EKS), which needs s3:GetObject on
-# <bucket>/<prefix>/*.
+# The node agent fetches the revisions in its node's NodeCache into the node store: from Hugging Face, with the
+# token Secret the controller copied for a gated revision, or, with a mirror bucket, from the mirror with the
+# node's own cloud identity (instance role, or IRSA on EKS), which needs s3:GetObject on <bucket>/<prefix>/*.
 agent:
   # The node store. On the playground this is the instance-store NVMe (wiped on stop).
   storeHostPath: /mnt/nvme/modelwarm
-  # Concurrent range reads from the mirror, across every revision the node fetches.
+  # Concurrent range reads from Hugging Face or the mirror, across every revision the node fetches.
   workers: 8
   # The kubelet's root dir. The agent mounts its pods/ dir at the same path, and the CSI socket goes in its plugins/.
   kubeletDir: /var/lib/kubelet
