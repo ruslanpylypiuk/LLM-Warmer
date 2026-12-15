@@ -90,7 +90,7 @@ What this taught us, and what ModelWarm now targets ([decision 0001](docs/decisi
 
 # Try what works today
 
-ModelWarm is pre-alpha. The pieces below are built and tested, and so are the node agent that fills each node's store from Hugging Face or the regional mirror, the placement controller that rolls a model out to its nodes in waves, labels the nodes that hold it, and lifts their startup taint, the CSI driver that mounts a ready model into a pod read-only, and warm-on-mount, which reads it into the node's RAM while the engine starts. The webhook is next.
+ModelWarm is pre-alpha. The pieces below are built and tested, and so are the node agent that fills each node's store from Hugging Face or the regional mirror, the placement controller that rolls a model out to its nodes in waves, labels the nodes that hold it, and lifts their startup taint, the CSI driver that mounts a ready model into a pod read-only, and warm-on-mount, which reads it into the node's RAM while the engine starts. The pod webhook then gives any pod the model from one annotation.
 
 **Trace any pod's cold start** (works on any cluster, no install):
 
@@ -137,15 +137,26 @@ kubectl get modelcache -A
 kubectl get modelrevision
 ```
 
-With the chart from `charts/modelwarm` installed (its namespace must allow privileged pods: the agent mounts models into pods, which needs Linux 5.12 or later on the nodes; without `--set mirror.bucket=...` it needs no bucket), a pod in `team-a` mounts the model by its revision name from `kubectl get mc`. Until the webhook lands, you write the volume yourself:
+With the chart from `charts/modelwarm` installed (it needs Kubernetes 1.30 or later, and its namespace must allow privileged pods: the agent mounts models into pods, which needs Linux 5.12 or later on the nodes; without `--set mirror.bucket=...` it needs no bucket), a pod in `team-a` gets the model from one annotation. Point the engine at the path it is given:
 
 ```yaml
-volumes:
-  - name: model
-    csi: {driver: modelwarm.io, readOnly: true, volumeAttributes: {revision: hf-a77369b4fff58a82}}
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: vllm, namespace: team-a}
+spec:
+  selector: {matchLabels: {app: vllm}}
+  template:
+    metadata:
+      labels: {app: vllm}
+      annotations: {modelwarm.io/cache: qwen}      # the ModelCache above
+    spec:
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.35.0
+          args: [--model, $(MODELWARM_MODEL_PATH)] # /models/qwen, read-only
 ```
 
-A pod in a namespace that has no `ModelCache` for that model is refused at mount time with `PermissionDenied`.
+The webhook mounts the model, keeps the pod on the cache's nodes, prefers those that already hold it, and sets `HF_HUB_OFFLINE=1`. A pod whose namespace has no such `ModelCache` is refused when it is created. [What it does, field by field](docs/api.md#using-a-model-in-a-pod).
 
 ## Test locally
 
@@ -155,6 +166,7 @@ make race       # unit tests under the race detector
 make lint       # golangci-lint v2.16 (install it first)
 make vuln       # known vulnerabilities our code can reach
 make secrets    # leaked credentials and AWS account IDs in the branch's history
+make e2e        # one annotation to a mounted model, on a cluster with the chart installed (stops its controller for a moment)
 make crdcheck   # valid and invalid objects against a real API server (uses your kubeconfig)
 ```
 
@@ -182,7 +194,8 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 - [x] **Node agent, placement, CSI driver.** Prefetch onto matching nodes in waves, ready labels, read-only mounts checked per namespace
 - [x] **Warm-on-mount.** A reader pod reads the mounted revision into page cache: vLLM reaches Ready in 104 s with a 1.8 s weight load
 - [x] **Origin-direct fetch.** Nodes fill straight from Hugging Face with no bucket; the regional mirror is opt-in
-- [ ] **Webhook, metrics.** The rest of the MVP. Pass mark: ≤ 104 s and at least 15 s faster than S3 streaming
+- [x] **Pod webhook.** One annotation mounts the model and steers the pod to a node that holds it
+- [ ] **Metrics.** The rest of the MVP. Pass mark: ≤ 104 s and at least 15 s faster than S3 streaming
 - [ ] **Compile cache and image warming.** The next 16 s and 28 s
 - [ ] **Lifecycle and distribution.** Rollout-aware prefetch, autoscaling with a startup taint, GC, peer-to-peer fetch
 

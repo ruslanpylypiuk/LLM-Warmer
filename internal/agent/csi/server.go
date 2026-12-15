@@ -27,11 +27,11 @@ import (
 )
 
 // DriverName is the CSIDriver object's name, and what pods put in their volume's csi.driver.
-const DriverName = "modelwarm.io"
+const DriverName = v1alpha1.CSIDriver
 
 // Volume attributes. The pod ones come from the kubelet because the CSIDriver sets podInfoOnMount.
 const (
-	attrRevision       = "revision"
+	attrRevision       = v1alpha1.CSIRevisionAttribute
 	attrPodNamespace   = "csi.storage.k8s.io/pod.namespace"
 	attrPodName        = "csi.storage.k8s.io/pod.name"
 	attrPodUID         = "csi.storage.k8s.io/pod.uid"

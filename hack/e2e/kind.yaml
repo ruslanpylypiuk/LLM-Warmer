@@ -1,0 +1,8 @@
+# One worker is a "GPU" node, so a test can tell a placed pod from a lucky one.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+  - role: worker
+    labels: {nvidia.com/gpu.present: "true"}
+  - role: worker

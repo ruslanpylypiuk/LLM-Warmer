@@ -121,9 +121,36 @@ The agent writes status at most once every 5 seconds while any fetch runs. Other
 | `revisions[].message` | A human-readable reason for `Pending` and `Failed`. |
 | `conditions` | Standard conditions, keyed by `type`. |
 
-## Mounting a model in a pod
+## Using a model in a pod
 
-The agent is also the node's CSI plugin, driver `modelwarm.io`. A pod mounts a revision as an inline ephemeral volume:
+A pod, usually through its Deployment's template, names a `ModelCache` in its own namespace:
+
+| Annotation | Meaning |
+|---|---|
+| `modelwarm.io/cache` | The `ModelCache` to use. |
+| `modelwarm.io/mount-path` | Optional. Where the model is mounted, an absolute path. Default `/models/<cache>`. |
+
+When the pod is created, the webhook:
+
+- adds the model volume, with the revision the cache is resolved to at that moment, and mounts it read-only in every container. Init containers do not get it;
+- sets `MODELWARM_MODEL_PATH` to the mount path, and `HF_HUB_OFFLINE=1` unless the container sets that variable itself. The engine's arguments must point at the path, for example `--model $(MODELWARM_MODEL_PATH)`. The webhook does not change arguments;
+- adds the cache's `placement.nodeSelector` to the pod's, so the pod runs only where the model is placed, and a preferred `nodeAffinity` for nodes whose label says the model is ready. It adds no tolerations: a tainted GPU node needs the pod's own;
+- sets the label `modelwarm.io/revision`, so `kubectl get pods -l modelwarm.io/revision=<revision>` lists a revision's pods.
+
+When no node is ready, the pod starts anyway and waits in `ContainerCreating` until the model is on its node. If the cache is placed on no node the pod fits on, or its node has no room for the model, it waits until that changes: look at the cache's `status.nodes` and the pod's events.
+
+The pod is refused, with the reason in the event of its ReplicaSet or Job, when:
+
+- the namespace has no such `ModelCache`, or the cache has no resolved revision yet. A ReplicaSet or Job tries again by itself, so a cache and a Deployment can be applied together;
+- the pod's `nodeSelector` contradicts the cache's, the mount path is taken or not absolute, or the pod has another volume named `modelwarm-model`;
+- it has a `modelwarm.io` volume, written by hand, of a revision its namespace may not use;
+- no controller replica answers. Pods that use no model never reach the webhook.
+
+Changing the source of a `ModelCache` that pods use is not supported yet: pods of one Deployment would mix revisions, and one created just before the change may never start. Create a new cache and point the Deployment at it.
+
+## Mounting a revision by hand
+
+The webhook writes this volume. The agent is also the node's CSI plugin, driver `modelwarm.io`. A pod mounts a revision as an inline ephemeral volume:
 
 ```yaml
 volumes:
