@@ -1,9 +1,7 @@
 package coldstart
 
 import (
-	"bufio"
 	"os"
-	"strings"
 	"testing"
 	"time"
 )
@@ -15,21 +13,11 @@ func loadLog(t *testing.T, path string) []LogLine {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	var out []LogLine
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
-		ts, text, ok := strings.Cut(sc.Text(), " ")
-		if !ok {
-			continue
-		}
-		tm, err := time.Parse(time.RFC3339Nano, ts)
-		if err != nil {
-			continue
-		}
-		out = append(out, LogLine{Time: tm, Text: text})
+	lines, err := ParseLogs(f)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return out
+	return lines
 }
 
 // A real vLLM v0.35.0 cold start on an A10G: Qwen2.5-7B-Instruct downloaded from Hugging Face,

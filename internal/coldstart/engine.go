@@ -3,7 +3,10 @@ package coldstart
 import (
 	"regexp"
 	"sort"
+	"strings"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
 // Engine finds engine-internal phases in container logs.
@@ -146,3 +149,23 @@ var VLLM = MarkerEngine{
 }
 
 var Engines = map[string]Engine{"vllm": VLLM}
+
+// PickEngine returns the container to trace and the parser of its log, by image name. An empty container picks the first
+// one that runs a known engine, so an injected sidecar is passed over, or else the first one. The engine is nil when the
+// container's is not known.
+func PickEngine(pod *corev1.Pod, container string) (string, Engine) {
+	for _, c := range pod.Spec.Containers {
+		if container != "" && c.Name != container {
+			continue
+		}
+		for name, e := range Engines {
+			if strings.Contains(c.Image, name) {
+				return c.Name, e
+			}
+		}
+	}
+	if container == "" && len(pod.Spec.Containers) > 0 {
+		container = pod.Spec.Containers[0].Name
+	}
+	return container, nil
+}

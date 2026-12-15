@@ -135,3 +135,25 @@ func TestNotReadyIsAnError(t *testing.T) {
 		t.Fatal("want error for a pod that is not Ready")
 	}
 }
+
+func TestPickEngine(t *testing.T) {
+	proxy, vllm := corev1.Container{Name: "proxy", Image: "envoy:v1"}, corev1.Container{Name: "main", Image: "docker.io/vllm/vllm-openai:v0.35.0"}
+	for _, tc := range []struct {
+		name, container string
+		containers      []corev1.Container
+		want            string
+		engine          bool
+	}{
+		{"a sidecar listed first is passed over", "", []corev1.Container{proxy, vllm}, "main", true},
+		{"the first container when no engine is known", "", []corev1.Container{{Name: "a", Image: "sglang"}, proxy}, "a", false},
+		{"a named container wins", "proxy", []corev1.Container{proxy, vllm}, "proxy", false},
+		{"a named container with a known engine", "main", []corev1.Container{proxy, vllm}, "main", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, e := PickEngine(&corev1.Pod{Spec: corev1.PodSpec{Containers: tc.containers}}, tc.container)
+			if got != tc.want || (e != nil) != tc.engine {
+				t.Errorf("container %q, engine %v; want %q, engine known %v", got, e, tc.want, tc.engine)
+			}
+		})
+	}
+}

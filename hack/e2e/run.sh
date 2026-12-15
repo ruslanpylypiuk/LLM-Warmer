@@ -45,6 +45,37 @@ spec:
 YAML
 }
 
+eventually() { # command: waits up to 30 s for it to succeed
+	for _ in $(seq 30); do "$@" >/dev/null 2>&1 && break; sleep 1; done
+	"$@" || fail "$*"
+}
+
+# Every engine pod has a breakdown that runs from its creation to Ready and adds up, to the second of Kubernetes timestamps.
+reported() { # pods
+	kubectl -n "$ns" get pod -l app=engine -o json | python3 -c '
+import json, sys
+from datetime import datetime
+when = lambda s: datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ")
+pods = json.load(sys.stdin)["items"]
+assert len(pods) == int(sys.argv[1]), f"{len(pods)} pods"
+for p in pods:
+    start = json.loads(p["metadata"]["annotations"]["modelwarm.io/coldstart"])
+    ready = next(c["lastTransitionTime"] for c in p["status"]["conditions"] if c["type"] == "Ready")
+    want = (when(ready) - when(p["metadata"]["creationTimestamp"])).total_seconds()
+    print(p["metadata"]["name"], start)
+    assert start["totalSeconds"] == want, f"want {want} s"
+    assert abs(sum(start["phaseSeconds"].values()) - want) <= 1, "the phases do not add up"' "$1"
+}
+
+metric() { # workload, series, test operator, value: compares the series' sum over the workload's pods
+	local pod got
+	got=$(for pod in $(kubectl -n "$system" get pod -l "app.kubernetes.io/name=$1" -o name); do
+		kubectl get --raw "/api/v1/namespaces/$system/pods/${pod#pod/}:8080/proxy/metrics"
+	done | awk -v s="$2" '$1 == s {n += $2} END {printf "%.0f", n}')
+	echo "$1 $2 = $got"
+	test "$got" "$3" "$4"
+}
+
 denied() { # what, namespace, expected text; the pod comes on stdin
 	local out
 	if out=$(kubectl -n "$2" create --dry-run=server -f - 2>&1); then fail "$1 was admitted"; fi
@@ -115,6 +146,18 @@ volume="volumes: [{name: m, csi: {driver: modelwarm.io, readOnly: true, volumeAt
 pod p '' "$volume" | denied "another namespace's revision, by hand" "$ns-other" "may not use model revision"
 pod p '' "$volume" | kubectl -n "$ns" create --dry-run=server -f - # its own namespace may
 
+step "every pod tells how long it took to start, and the metrics agree"
+eventually reported 3
+of_tiny="cache=\"tiny\",namespace=\"$ns\""
+read -r nodes bytes < <(kubectl -n "$ns" get modelcache tiny -o jsonpath='{.status.nodes.ready} {.status.totalBytes}{"\n"}')
+eventually metric modelwarm-controller "modelwarm_coldstart_seconds_count{$of_tiny}" -eq 3
+eventually metric modelwarm-controller "modelwarm_coldstart_phase_seconds_count{$of_tiny,phase=\"pod-setup\"}" -eq 3
+eventually metric modelwarm-controller "modelwarm_cache_nodes{$of_tiny,phase=\"Ready\"}" -eq $((nodes * replicas)) # every replica reports it
+eventually metric modelwarm-controller 'modelwarm_webhook_requests_total{result="denied"}' -ge 3
+eventually metric modelwarm-agent "modelwarm_mounts{rev=\"$rev\"}" -eq 3
+eventually metric modelwarm-agent modelwarm_fetch_bytes_total -ge "$bytes"
+eventually metric modelwarm-agent modelwarm_store_free_bytes -gt 0
+
 step "with no controller running, only pods that use a model are refused"
 kubectl -n "$system" scale deploy modelwarm-controller --replicas=0
 kubectl -n "$system" wait pod -l app.kubernetes.io/name=modelwarm-controller --for=delete --timeout=90s
@@ -129,5 +172,11 @@ for _ in $(seq 30); do
 	sleep 1
 done
 [ -n "${ok:-}" ] || fail "annotated pods are still refused"
+
+step "a new controller reports only new pods"
+kubectl -n "$ns" scale deploy/engine --replicas=4
+kubectl -n "$ns" rollout status deploy/engine --timeout=120s
+eventually reported 4
+eventually metric modelwarm-controller "modelwarm_coldstart_seconds_count{$of_tiny}" -eq 1
 echo
 echo "PASS"

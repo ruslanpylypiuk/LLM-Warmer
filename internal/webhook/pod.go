@@ -9,6 +9,8 @@ import (
 	"path"
 	"slices"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -31,14 +33,48 @@ const (
 	offlineEnv   = "HF_HUB_OFFLINE"
 )
 
-// Pods is the admission handler. Reader is the controller's informer cache.
+// Pods is the admission handler.
 type Pods struct {
-	Reader client.Reader
+	reader   client.Reader
+	requests *prometheus.CounterVec
 }
 
-// Default mutates an annotated pod, then checks every model volume the pod has, also the hand-written ones. The CSI
-// driver repeats that check at mount time and is the one that cannot be bypassed; here it fails early and readably.
+// The results of a request. An error is a failed lookup, which refuses the pod too, but not because of the pod.
+const (
+	resultAllowed = "allowed"
+	resultDenied  = "denied"
+	resultError   = "error"
+)
+
+// NewPods returns the handler with its counter registered on reg. reader is the controller's informer cache.
+func NewPods(reader client.Reader, reg prometheus.Registerer) *Pods {
+	p := &Pods{reader: reader, requests: promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
+		Name: "modelwarm_webhook_requests_total",
+		Help: "Pods the webhook was asked about, by result: allowed, denied, or error when it could not tell.",
+	}, []string{"result"})}
+	for _, r := range []string{resultAllowed, resultDenied, resultError} {
+		p.requests.WithLabelValues(r)
+	}
+	return p
+}
+
 func (p *Pods) Default(ctx context.Context, pod *corev1.Pod) error {
+	err := p.admit(ctx, pod)
+	result := resultAllowed
+	var status apierrors.APIStatus
+	switch {
+	case errors.As(err, &status):
+		result = resultError
+	case err != nil:
+		result = resultDenied
+	}
+	p.requests.WithLabelValues(result).Inc()
+	return err
+}
+
+// admit mutates an annotated pod, then checks every model volume the pod has, also the hand-written ones. The CSI
+// driver repeats that check at mount time and is the one that cannot be bypassed; here it fails early and readably.
+func (p *Pods) admit(ctx context.Context, pod *corev1.Pod) error {
 	req, err := admission.RequestFromContext(ctx)
 	if err != nil {
 		return apierrors.NewInternalError(err)
@@ -50,7 +86,7 @@ func (p *Pods) Default(ctx context.Context, pod *corev1.Pod) error {
 			return fmt.Errorf("annotation %s is empty; it names a ModelCache", v1alpha1.CacheAnnotation)
 		}
 		var cache v1alpha1.ModelCache
-		if err := p.Reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &cache); err != nil {
+		if err := p.reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &cache); err != nil {
 			if apierrors.IsNotFound(err) {
 				return fmt.Errorf("namespace %s has no ModelCache %q, which annotation %s names", ns, name, v1alpha1.CacheAnnotation)
 			}
@@ -78,7 +114,7 @@ func (p *Pods) authorize(ctx context.Context, ns string, v corev1.Volume) error 
 	name := v.CSI.VolumeAttributes[v1alpha1.CSIRevisionAttribute]
 	if name != "" {
 		var rev v1alpha1.ModelRevision
-		err := p.Reader.Get(ctx, client.ObjectKey{Name: name}, &rev)
+		err := p.reader.Get(ctx, client.ObjectKey{Name: name}, &rev)
 		if err == nil && slices.Contains(rev.Status.AuthorizedNamespaces, ns) {
 			return nil
 		}
@@ -121,6 +157,8 @@ func mutate(pod *corev1.Pod, cache *v1alpha1.ModelCache) error {
 		pod.Labels = map[string]string{}
 	}
 	pod.Labels[v1alpha1.RevisionLabel] = rev
+	// A pod copied from a running one carries that one's breakdown.
+	delete(pod.Annotations, v1alpha1.ColdstartAnnotation)
 	return nil
 }
 

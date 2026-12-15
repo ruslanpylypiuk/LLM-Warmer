@@ -42,7 +42,7 @@ A vLLM pod that starts on a fresh GPU node spends two to three minutes before it
 ✅ **Warm, not just downloaded -** Weights are fetched and verified on the node's local disk ahead of time, then read into the page cache when a pod mounts them, so the engine loads from RAM.</br>
 ✅ **Engine-agnostic -** Pods get a read-only directory through a CSI volume. vLLM, SGLang, TGI or anything else that reads files works unchanged.</br>
 ✅ **Safe sharing -** Two namespaces caching the same commit share one copy on disk, but each namespace must prove access to a gated model with its own token.</br>
-✅ **Measured -** `mwctl coldstart` breaks any pod's start into phases, so every claim here comes with a number.</br>
+✅ **Measured -** Every pod that gets a model is annotated with how long it took to start and where the time went, and Prometheus has the same per model. `mwctl coldstart` does it for any other pod.</br>
 
 &nbsp;
 
@@ -82,7 +82,7 @@ What this taught us, and what ModelWarm now targets ([decision 0001](docs/decisi
 2. **Place.** The controller writes the revision into the `NodeCache` of each matching node, a few nodes at a time, and labels nodes once they are ready.
 3. **Fetch.** Each node agent fetches only what is missing, straight from Hugging Face, into a content-addressed store: parallel ranged reads written in place, one sequential checksum pass, then rename. A crash at any point resumes cleanly. The regional mirror is optional. With `--mirror-bucket`, a Job first copies the revision into an in-region bucket once, verifying every checksum, and the agents read that instead, with the node's own cloud identity. The origin is then read once, not once per node, and tokens stay off the nodes ([decision 0002](docs/decisions/0002-origin-direct-by-default.md) says when that pays).
 4. **Mount and warm.** A pod gets the revision as a read-only CSI volume. On mount, a short-lived reader pod with no memory limit reads the files into the page cache. A separate pod is needed because Linux charges page cache to the cgroup that reads the file first.
-5. **Measure.** `mwctl coldstart` attributes the pod's start to scheduling, image pull, imports, weight load, compile and engine init.
+5. **Measure.** Once the pod is Ready, the controller attributes its start to scheduling, image pull, imports, weight load, compile and engine init, in an annotation on the pod and in Prometheus histograms. `mwctl coldstart` prints the same for any pod.
 
 [Read the architecture](docs/ARCHITECTURE.md) • [Read the plan](docs/PLAN.md)
 
@@ -90,7 +90,7 @@ What this taught us, and what ModelWarm now targets ([decision 0001](docs/decisi
 
 # Try what works today
 
-ModelWarm is pre-alpha. The pieces below are built and tested, and so are the node agent that fills each node's store from Hugging Face or the regional mirror, the placement controller that rolls a model out to its nodes in waves, labels the nodes that hold it, and lifts their startup taint, the CSI driver that mounts a ready model into a pod read-only, and warm-on-mount, which reads it into the node's RAM while the engine starts. The pod webhook then gives any pod the model from one annotation.
+ModelWarm is pre-alpha. The pieces below are built and tested, and so are the node agent that fills each node's store from Hugging Face or the regional mirror, the placement controller that rolls a model out to its nodes in waves, labels the nodes that hold it, and lifts their startup taint, the CSI driver that mounts a ready model into a pod read-only, and warm-on-mount, which reads it into the node's RAM while the engine starts. The pod webhook then gives any pod the model from one annotation, and the controller reports how long each of those pods took to start.
 
 **Trace any pod's cold start** (works on any cluster, no install):
 
@@ -158,6 +158,14 @@ spec:
 
 The webhook mounts the model, keeps the pod on the cache's nodes, prefers those that already hold it, and sets `HF_HUB_OFFLINE=1`. A pod whose namespace has no such `ModelCache` is refused when it is created. [What it does, field by field](docs/api.md#using-a-model-in-a-pod).
 
+Once the pod is Ready, it says where its start went ([every field](docs/api.md#how-long-a-pod-took-to-start)):
+
+```bash
+kubectl get pod -n team-a -l app=vllm -o jsonpath='{.items[0].metadata.annotations.modelwarm\.io/coldstart}'
+```
+
+The controller and the agent serve Prometheus metrics on port 8080. With the Prometheus operator and Grafana's dashboard sidecar, add `--set metrics.podMonitor.enabled=true,metrics.dashboard.enabled=true`. Reading engine phases needs the right to read pod logs in the whole cluster. `--set coldstart.readLogs=false` gives it up ([the tradeoff](docs/ARCHITECTURE.md#8-security)).
+
 ## Test locally
 
 ```bash
@@ -166,7 +174,7 @@ make race       # unit tests under the race detector
 make lint       # golangci-lint v2.16 (install it first)
 make vuln       # known vulnerabilities our code can reach
 make secrets    # leaked credentials and AWS account IDs in the branch's history
-make e2e        # one annotation to a mounted model, on a cluster with the chart installed (stops its controller for a moment)
+make e2e        # one annotation to a mounted model and its cold-start report, on a cluster with the chart installed (stops its controller for a moment)
 make crdcheck   # valid and invalid objects against a real API server (uses your kubeconfig)
 ```
 
@@ -195,7 +203,8 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 - [x] **Warm-on-mount.** A reader pod reads the mounted revision into page cache: vLLM reaches Ready in 104 s with a 1.8 s weight load
 - [x] **Origin-direct fetch.** Nodes fill straight from Hugging Face with no bucket; the regional mirror is opt-in
 - [x] **Pod webhook.** One annotation mounts the model and steers the pod to a node that holds it
-- [ ] **Metrics.** The rest of the MVP. Pass mark: ≤ 104 s and at least 15 s faster than S3 streaming
+- [x] **Metrics.** A cold-start breakdown on every pod with a model, Prometheus metrics, and a Grafana dashboard
+- [ ] **MVP proof.** The annotated vLLM Deployment on a GPU. Pass mark: ≤ 104 s and at least 15 s faster than S3 streaming
 - [ ] **Compile cache and image warming.** The next 16 s and 28 s
 - [ ] **Lifecycle and distribution.** Rollout-aware prefetch, autoscaling with a startup taint, GC, peer-to-peer fetch
 

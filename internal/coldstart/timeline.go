@@ -6,7 +6,9 @@
 package coldstart
 
 import (
+	"bufio"
 	"fmt"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,7 +23,7 @@ const (
 	PhaseScheduling    Phase = "scheduling"     // created -> PodScheduled
 	PhaseImagePull     Phase = "image-pull"     // from the kubelet's "Successfully pulled ... in Xs" event
 	PhaseInit          Phase = "init"           // init containers
-	PhasePodSetup      Phase = "pod-setup"      // sandbox, volume mounts, container create: the rest before start
+	PhasePodSetup      Phase = "pod-setup"      // volume mounts, also waiting for the model, sandbox, container create: the rest before start
 	PhaseRuntimeImport Phase = "runtime-import" // container start -> first log line (interpreter and framework imports)
 	PhaseModelDownload Phase = "model-download" // engine log
 	PhaseWeightLoad    Phase = "weight-load"    // engine log
@@ -30,6 +32,10 @@ const (
 	PhaseEngineOther   Phase = "engine-other"   // container start -> last engine marker, not covered above
 	PhaseReadyWait     Phase = "ready-wait"     // last engine marker (or start) -> Ready condition
 )
+
+// Phases is every phase, in the order they happen.
+var Phases = []Phase{PhaseScheduling, PhaseImagePull, PhaseInit, PhasePodSetup, PhaseRuntimeImport, PhaseModelDownload,
+	PhaseWeightLoad, PhaseCompile, PhaseEngineInit, PhaseEngineOther, PhaseReadyWait}
 
 type PhaseDuration struct {
 	Phase    Phase         `json:"phase"`
@@ -52,6 +58,26 @@ type Timeline struct {
 type LogLine struct {
 	Time time.Time
 	Text string
+}
+
+// ParseLogs reads log lines as "kubectl logs --timestamps" prints them: "<RFC3339Nano> <text>". It skips lines without
+// a timestamp.
+func ParseLogs(r io.Reader) ([]LogLine, error) {
+	var out []LogLine
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	for sc.Scan() {
+		ts, text, ok := strings.Cut(sc.Text(), " ")
+		if !ok {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339Nano, ts)
+		if err != nil {
+			continue
+		}
+		out = append(out, LogLine{Time: t, Text: text})
+	}
+	return out, sc.Err()
 }
 
 type Input struct {

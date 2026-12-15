@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -68,7 +70,12 @@ func cluster(t *testing.T) client.Reader {
 // admit sends raw through the handler the API server calls, and returns the pod after its patch.
 func admit(t *testing.T, r client.Reader, ns string, raw []byte) (admission.Response, *corev1.Pod) {
 	t.Helper()
-	h := admission.WithDefaulter(testScheme(t), &Pods{Reader: r})
+	return admitBy(t, NewPods(r, prometheus.NewRegistry()), ns, raw)
+}
+
+func admitBy(t *testing.T, p *Pods, ns string, raw []byte) (admission.Response, *corev1.Pod) {
+	t.Helper()
+	h := admission.WithDefaulter(testScheme(t), p)
 	resp := h.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
 		Operation: admissionv1.Create, Namespace: ns, Object: runtime.RawExtension{Raw: raw},
 	}})
@@ -187,6 +194,11 @@ func TestAdmittingAnAdmittedPod(t *testing.T) {
 	if !equality.Semantic.DeepEqual(first, again) {
 		t.Errorf("second admission changed the pod:\n%s\n%s", mustJSON(t, first), mustJSON(t, again))
 	}
+	measured := first.DeepCopy()
+	measured.Annotations["modelwarm.io/coldstart"] = `{"totalSeconds":104}`
+	if _, again = admit(t, cluster(t), "team-a", mustJSON(t, measured)); !equality.Semantic.DeepEqual(first, again) {
+		t.Errorf("the copy keeps the cold start of the pod it was copied from: %v", again.Annotations)
+	}
 
 	moved := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(modelCache("team-a", "qwen", revB), revision(revB, "team-a")).Build()
 	_, again = admit(t, moved, "team-a", mustJSON(t, first))
@@ -276,6 +288,26 @@ func TestLookupFailureIsNotADenial(t *testing.T) {
 		resp, _ := admit(t, broken, "team-a", mustJSON(t, pod))
 		if resp.Allowed || resp.Result.Code != http.StatusInternalServerError {
 			t.Errorf("%s: allowed=%v code=%d, want a 500", name, resp.Allowed, resp.Result.Code)
+		}
+	}
+}
+
+func TestRequestsAreCountedByResult(t *testing.T) {
+	reader := interceptor.NewClient(cluster(t).(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if key.Name == "broken" {
+				return context.DeadlineExceeded
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	p := NewPods(reader, prometheus.NewRegistry())
+	for _, cache := range []string{"qwen", "nope", "theirs", "broken"} {
+		admitBy(t, p, "team-a", mustJSON(t, annotated(map[string]string{"modelwarm.io/cache": cache})))
+	}
+	for result, want := range map[string]float64{"allowed": 1, "denied": 2, "error": 1} {
+		if got := testutil.ToFloat64(p.requests.WithLabelValues(result)); got != want {
+			t.Errorf("%s = %v, want %v", result, got, want)
 		}
 	}
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"flag"
@@ -12,19 +11,18 @@ import (
 	"text/tabwriter"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/coldstart"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/coldstart/collect"
 )
 
 func runColdstart(args []string) error {
 	fs := flag.NewFlagSet("coldstart", flag.ContinueOnError)
 	namespace := fs.String("n", "", "namespace (default: from kubeconfig)")
-	container := fs.String("container", "", "container (default: the first)")
+	container := fs.String("container", "", "container (default: the first that runs a known engine, or the first)")
 	engine := fs.String("engine", "auto", "auto, vllm or none")
 	output := fs.String("o", "table", "table or json")
 	if err := fs.Parse(args); err != nil {
@@ -54,7 +52,7 @@ func runColdstart(args []string) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	in, err := fetch(ctx, cs, *namespace, name, *container, *engine)
+	in, err := input(ctx, cs, *namespace, name, *container, *engine)
 	if err != nil {
 		return err
 	}
@@ -71,73 +69,23 @@ func runColdstart(args []string) error {
 	return nil
 }
 
-func fetch(ctx context.Context, cs kubernetes.Interface, ns, name, container, engine string) (coldstart.Input, error) {
+func input(ctx context.Context, cs kubernetes.Interface, ns, name, container, engine string) (coldstart.Input, error) {
 	pod, err := cs.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return coldstart.Input{}, err
 	}
-	in := coldstart.Input{Pod: *pod, Container: container}
-	if in.Container == "" && len(pod.Spec.Containers) > 0 {
-		in.Container = pod.Spec.Containers[0].Name
+	in := coldstart.Input{Pod: *pod}
+	in.Container, in.Engine = coldstart.PickEngine(pod, container)
+	if engine != "auto" {
+		in.Engine = coldstart.Engines[engine] // "none" and unknown names give nil
 	}
-
-	events, err := cs.CoreV1().Events(ns).List(ctx, metav1.ListOptions{
-		FieldSelector: fields.OneTermEqualSelector("involvedObject.uid", string(pod.UID)).String(),
-	})
-	if err != nil {
-		return in, fmt.Errorf("list events: %w", err)
+	if in.Events, err = collect.Events(ctx, cs, pod); err != nil {
+		return in, err
 	}
-	in.Events = events.Items
-
-	in.Engine = pickEngine(engine, *pod, in.Container)
-	if in.Engine == nil {
-		return in, nil
+	if in.Engine != nil {
+		in.Logs, err = collect.Logs(ctx, cs, pod, in.Container)
 	}
-	// The first run's logs hold the cold start; after a restart they are in Previous.
-	previous := false
-	for _, s := range pod.Status.ContainerStatuses {
-		if s.Name == in.Container && s.RestartCount > 0 {
-			previous = true
-		}
-	}
-	stream, err := cs.CoreV1().Pods(ns).GetLogs(name, &corev1.PodLogOptions{Container: in.Container, Timestamps: true, Previous: previous}).Stream(ctx)
-	if err != nil {
-		return in, fmt.Errorf("logs: %w", err)
-	}
-	defer stream.Close()
-	in.Logs, err = parseLogs(stream)
 	return in, err
-}
-
-func pickEngine(flagValue string, pod corev1.Pod, container string) coldstart.Engine {
-	if flagValue != "auto" {
-		return coldstart.Engines[flagValue] // "none" and unknown names give nil
-	}
-	for _, c := range pod.Spec.Containers {
-		if c.Name == container && strings.Contains(c.Image, "vllm") {
-			return coldstart.VLLM
-		}
-	}
-	return nil
-}
-
-// parseLogs reads "kubectl logs --timestamps" lines: "<RFC3339Nano> <text>".
-func parseLogs(r io.Reader) ([]coldstart.LogLine, error) {
-	var out []coldstart.LogLine
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
-		ts, text, ok := strings.Cut(sc.Text(), " ")
-		if !ok {
-			continue
-		}
-		t, err := time.Parse(time.RFC3339Nano, ts)
-		if err != nil {
-			continue
-		}
-		out = append(out, coldstart.LogLine{Time: t, Text: text})
-	}
-	return out, sc.Err()
 }
 
 func printTable(w io.Writer, tl coldstart.Timeline) {

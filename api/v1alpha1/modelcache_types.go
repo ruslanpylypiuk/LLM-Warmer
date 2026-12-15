@@ -144,6 +144,9 @@ type ModelCacheStatus struct {
 	TotalBytes int64 `json:"totalBytes,omitempty"`
 	// +optional
 	Nodes NodeCounts `json:"nodes,omitempty"`
+	// ReadyAt is when every targeted node first held the model. It stays when the Ready condition later changes.
+	// +optional
+	ReadyAt *metav1.Time `json:"readyAt,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type

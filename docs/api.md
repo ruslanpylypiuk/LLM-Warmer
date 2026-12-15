@@ -32,9 +32,10 @@ Namespaced. A tenant's request to keep one model warm on a set of nodes. The use
 | `totalBytes` | The size of all files in the revision. |
 | `nodes.desired` | The nodes the cache targets: its selector matches them, and they hold the revision already or have room for it. |
 | `nodes.ready`, `.fetching`, `.failed` | Of the targeted nodes whose `NodeCache.spec` lists the revision, how many report that phase. |
+| `readyAt` | When every targeted node first held the model. It stays when `Ready` later turns `False`, as when a node joins. |
 | `conditions` | Standard conditions, keyed by `type`. |
 
-Two parts of the controller write this status, each by server-side apply of only its own fields, so neither overwrites the other. The resolver (field manager `modelwarm-modelcache`) owns `observedGeneration`, `resolvedRevision`, `commit`, `totalBytes`, and the `Resolved` condition. Placement (`modelwarm-placement`) owns `nodes` and the `Ready` condition.
+Two parts of the controller write this status, each by server-side apply of only its own fields, so neither overwrites the other. The resolver (field manager `modelwarm-modelcache`) owns `observedGeneration`, `resolvedRevision`, `commit`, `totalBytes`, and the `Resolved` condition. Placement (`modelwarm-placement`) owns `nodes`, `readyAt`, and the `Ready` condition.
 
 Conditions:
 
@@ -135,6 +136,7 @@ When the pod is created, the webhook:
 - adds the model volume, with the revision the cache is resolved to at that moment, and mounts it read-only in every container. Init containers do not get it;
 - sets `MODELWARM_MODEL_PATH` to the mount path, and `HF_HUB_OFFLINE=1` unless the container sets that variable itself. The engine's arguments must point at the path, for example `--model $(MODELWARM_MODEL_PATH)`. The webhook does not change arguments;
 - adds the cache's `placement.nodeSelector` to the pod's, so the pod runs only where the model is placed, and a preferred `nodeAffinity` for nodes whose label says the model is ready. It adds no tolerations: a tainted GPU node needs the pod's own;
+- removes `modelwarm.io/coldstart`, which a pod copied from a running one would bring along;
 - sets the label `modelwarm.io/revision`, so `kubectl get pods -l modelwarm.io/revision=<revision>` lists a revision's pods.
 
 When no node is ready, the pod starts anyway and waits in `ContainerCreating` until the model is on its node. If the cache is placed on no node the pod fits on, or its node has no room for the model, it waits until that changes: look at the cache's `status.nodes` and the pod's events.
@@ -147,6 +149,27 @@ The pod is refused, with the reason in the event of its ReplicaSet or Job, when:
 - no controller replica answers. Pods that use no model never reach the webhook.
 
 Changing the source of a `ModelCache` that pods use is not supported yet: pods of one Deployment would mix revisions, and one created just before the change may never start. Create a new cache and point the Deployment at it.
+
+### How long a pod took to start
+
+When a pod with a model is first Ready, the controller writes the annotation `modelwarm.io/coldstart` on it, once, and adds the same numbers to its [metrics](ARCHITECTURE.md#7-observability). For example:
+
+```json
+{"totalSeconds":104,"phaseSeconds":{"scheduling":0,"image-pull":0,"init":0,"pod-setup":2,"runtime-import":24.7,"weight-load":1.8,"compile":22.3,"engine-init":23.5,"engine-other":28.3,"ready-wait":1.4}}
+```
+
+| Field | Meaning |
+|---|---|
+| `totalSeconds` | From the pod's creation to its `Ready` condition. |
+| `phaseSeconds` | The same time, split. `scheduling`: until a node was picked. `image-pull`. `init`: init containers. `pod-setup`: the rest until the engine's container started, which includes waiting for the model to be on the node and mounting it. `runtime-import`, `model-download`, `weight-load`, `compile`, `engine-init` and `engine-other`: from the engine's log. `ready-wait`: the rest until Ready. |
+| `notes` | What limits the breakdown, for example that the log could not be read. |
+| `skipped` | Alone, instead of the fields above: why the pod was not measured. |
+
+- **Engine phases** need a known engine, today vLLM, recognized by `vllm` in the image name. Without them, or with the chart's `coldstart.readLogs: false`, the engine's whole start is in `ready-wait`. The controller reads the first 10 MiB of the log, for at most 15 seconds, and does not try again.
+- **Skipped pods.** A pod with a container that restarted, and one first seen more than an hour after its engine started, as when the controller was away. Kubernetes keeps only the last start of a container and the last change to Ready, so their numbers would be wrong.
+- **Precision.** Kubernetes timestamps have 1 second resolution. Image pull and engine phases are finer.
+
+`mwctl coldstart pod/<name>` prints the same breakdown for any pod, with where each number comes from.
 
 ## Mounting a revision by hand
 
