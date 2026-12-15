@@ -15,7 +15,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -90,7 +89,7 @@ func kindName(t *testing.T, obj runtime.ApplyConfiguration) string {
 func (e *env) reconcile() {
 	e.t.Helper()
 	e.writes, e.statusApplies = nil, nil
-	if _, err := e.r.Reconcile(e.ctx, ctrl.Request{NamespacedName: everything.NamespacedName}); err != nil {
+	if _, err := e.r.Reconcile(e.ctx, everything); err != nil {
 		e.t.Fatalf("reconcile: %v", err)
 	}
 }

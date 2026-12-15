@@ -197,7 +197,7 @@ func readBody(r *http.Request) []byte {
 func writeXML(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/xml")
 	b, _ := xml.Marshal(v)
-	w.Write(b)
+	_, _ = w.Write(b)
 }
 
 func writeError(w http.ResponseWriter, r *http.Request, status int, code string) {

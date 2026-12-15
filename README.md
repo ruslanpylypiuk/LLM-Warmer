@@ -151,6 +151,10 @@ A pod in a namespace that has no `ModelCache` for that model is refused at mount
 
 ```bash
 make check      # gofmt, vet, unit tests (incl. a 200-kill crash test of the store), generated-file freshness, helm lint
+make race       # unit tests under the race detector
+make lint       # golangci-lint v2.16 (install it first)
+make vuln       # known vulnerabilities our code can reach
+make secrets    # leaked credentials and AWS account IDs in the branch's history
 make crdcheck   # valid and invalid objects against a real API server (uses your kubeconfig)
 ```
 

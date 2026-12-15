@@ -5,9 +5,10 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 BINS := controller agent mwctl
 IMAGES := controller agent
 CONTROLLER_GEN := go run -p 2 sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
+GITLEAKS := go run -p 2 github.com/zricethezav/gitleaks/v8@v8.30.1
 GENERATED = api/v1alpha1/zz_generated.deepcopy.go charts/modelwarm/crds/*.yaml
 
-.PHONY: check fmt vet test build linux images push helm-lint generate manifests generated-fresh crdcheck
+.PHONY: check lint vuln secrets fmt vet test race build linux images push helm-lint generate manifests generated-fresh crdcheck
 
 check: generated-fresh fmt vet test helm-lint
 
@@ -23,6 +24,18 @@ generated-fresh:
 	$(MAKE) -s generate manifests || exit 1; \
 	[ "$$before" = "$$(cat $(GENERATED) | shasum)" ] || { echo "generated files were stale; regenerated them, review and commit"; exit 1; }
 
+# The agent only runs on Linux, so lint what ships. CI pins golangci-lint v2.16.0.
+lint:
+	GOOS=linux CGO_ENABLED=0 golangci-lint run --concurrency 2 ./...
+
+vuln:
+	GOBIN=$(CURDIR)/bin go install -p 2 golang.org/x/vuln/cmd/govulncheck@v1.11.0
+	GOOS=linux bin/govulncheck ./...
+
+# Scans every commit on the current branch, so a secret that was added and then removed still fails.
+secrets:
+	$(GITLEAKS) git --redact --no-banner --log-opts=HEAD .
+
 # Needs KUBECONFIG pointing at a real cluster.
 crdcheck:
 	hack/crdcheck/run.sh
@@ -35,6 +48,9 @@ vet:
 
 test:
 	go test -p 2 ./...
+
+race:
+	go test -race -p 2 ./...
 
 build:
 	@mkdir -p bin

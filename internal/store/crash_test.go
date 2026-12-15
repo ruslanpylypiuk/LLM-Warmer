@@ -137,13 +137,13 @@ func TestCrashConverges(t *testing.T) {
 			time.Sleep(rng.N(30 * time.Millisecond))
 		} else {
 			if line, err := bufio.NewReader(stdout).ReadString('\n'); line != "ready\n" {
-				cmd.Process.Kill()
-				cmd.Wait()
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
 				t.Fatalf("run %d: child did not start (%q, %v): %s", i, line, err, stderr.String())
 			}
 			time.Sleep(rng.N(400 * time.Millisecond))
 		}
-		cmd.Process.Kill()
+		_ = cmd.Process.Kill()
 		err = cmd.Wait()
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) || !exit.Sys().(syscall.WaitStatus).Signaled() {
@@ -206,7 +206,7 @@ func TestCrashConverges(t *testing.T) {
 func verifyBlobs(t *testing.T, root string) {
 	t.Helper()
 	blobs := filepath.Join(root, "blobs")
-	filepath.WalkDir(blobs, func(p string, e fs.DirEntry, err error) error {
+	err := filepath.WalkDir(blobs, func(p string, e fs.DirEntry, err error) error {
 		if err != nil || !e.Type().IsRegular() {
 			return err
 		}
@@ -228,13 +228,16 @@ func verifyBlobs(t *testing.T, root string) {
 		}
 		return nil
 	})
+	if err != nil {
+		t.Error(err)
+	}
 }
 
 // assertTree checks that dir holds exactly files, plus the marker.
 func assertTree(t *testing.T, dir string, files map[string][]byte) {
 	t.Helper()
 	seen := 0
-	filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+	err := filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
 		if err != nil || !e.Type().IsRegular() {
 			return err
 		}
@@ -250,6 +253,9 @@ func assertTree(t *testing.T, dir string, files map[string][]byte) {
 		seen++
 		return nil
 	})
+	if err != nil {
+		t.Error(err)
+	}
 	if seen != len(files) {
 		t.Errorf("complete revision %s holds %d files, want %d", filepath.Base(dir), seen, len(files))
 	}

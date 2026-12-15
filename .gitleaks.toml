@@ -1,0 +1,10 @@
+# The repo is public and is tested in a private AWS account, so account-specific names are treated as secrets too.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "aws-account-id"
+description = "AWS account ID in an ECR host or an ARN"
+regex = '''\b(\d{12})\.dkr\.ecr\.|\barn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:(\d{12}):'''
+[rules.allowlist]
+regexes = ['''123456789012|000000000000|111122223333''']
