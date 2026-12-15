@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -23,6 +25,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	ctrlwebhook "sigs.k8s.io/controller-runtime/pkg/webhook"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/mirror"
@@ -30,6 +34,7 @@ import (
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/placement"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/hf"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/s3"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/webhook"
 )
 
 var version = "dev"
@@ -43,6 +48,7 @@ type options struct {
 	mirrorImage, mirrorSA             string
 	mirrorNodeSelector                string
 	mirrorTolerations                 string
+	webhookName                       string
 }
 
 func main() {
@@ -66,6 +72,7 @@ func main() {
 	flag.StringVar(&o.mirrorSA, "mirror-service-account", "modelwarm-mirror", "service account of mirror Jobs: it must read ModelRevisions and write the bucket")
 	flag.StringVar(&o.mirrorNodeSelector, "mirror-node-selector", "", `node selector of mirror Jobs, as a JSON object such as {"kubernetes.io/os":"linux"}`)
 	flag.StringVar(&o.mirrorTolerations, "mirror-tolerations", "", "tolerations of mirror Jobs, as a JSON list of Kubernetes tolerations")
+	flag.StringVar(&o.webhookName, "webhook-name", "", "name of the pod webhook's MutatingWebhookConfiguration and Service; the controller keeps its certificate in a Secret of that name. Empty turns the webhook off, as outside the cluster, where the API server cannot reach it")
 	flag.Parse()
 	if err := run(o); err != nil {
 		slog.Error("controller exited", "err", err)
@@ -137,7 +144,12 @@ func run(o options) error {
 			Label:      mirror.JobSelector(),
 		}}
 	}
+	certs := &webhook.Certs{Namespace: namespace, Name: o.webhookName, Now: time.Now, Log: ctrl.Log.WithName("webhook-certs")}
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+		// Starts only once something is registered on it.
+		WebhookServer: ctrlwebhook.NewServer(ctrlwebhook.Options{TLSOpts: []func(*tls.Config){func(c *tls.Config) {
+			c.GetCertificate = certs.GetCertificate
+		}}}),
 		Scheme:                        scheme(),
 		Cache:                         cacheOpts,
 		HealthProbeBindAddress:        o.healthAddr,
@@ -184,7 +196,32 @@ func run(o options) error {
 	if err := m.SetupWithManager(mgr); err != nil {
 		return err
 	}
+	if o.webhookName != "" {
+		if err := setupWebhook(ctx, mgr, certs); err != nil {
+			return fmt.Errorf("pod webhook: %w", err)
+		}
+	}
 	slog.Info("modelwarm controller starting", "version", version, "namespace", namespace, "hfEndpoint", o.hfEndpoint,
-		"revisionTTL", o.revisionTTL, "mirror", mirrorURI, "nodesFetchFrom", src)
+		"revisionTTL", o.revisionTTL, "mirror", mirrorURI, "nodesFetchFrom", src, "webhook", o.webhookName != "")
 	return mgr.Start(ctx)
+}
+
+// setupWebhook serves the pod webhook on every replica. The certificate is ready before the server starts, and the
+// replica reports ready once the server answers.
+func setupWebhook(ctx context.Context, mgr ctrl.Manager, certs *webhook.Certs) error {
+	certs.Reader, certs.Writer = mgr.GetAPIReader(), mgr.GetClient()
+	if err := certs.Sync(ctx); err != nil {
+		return err
+	}
+	if err := mgr.Add(certs); err != nil {
+		return err
+	}
+	// A replica that does not lead runs no reconciler, so these informers would otherwise start on the first pod.
+	for _, o := range []client.Object{&v1alpha1.ModelCache{}, &v1alpha1.ModelRevision{}} {
+		if _, err := mgr.GetCache().GetInformer(ctx, o, cache.BlockUntilSynced(false)); err != nil {
+			return err
+		}
+	}
+	mgr.GetWebhookServer().Register(webhook.Path, admission.WithDefaulter(mgr.GetScheme(), &webhook.Pods{Reader: mgr.GetClient()}))
+	return mgr.AddReadyzCheck("webhook", mgr.GetWebhookServer().StartedChecker())
 }

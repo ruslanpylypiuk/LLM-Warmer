@@ -70,7 +70,8 @@ Each row has exactly one writer. This is the core invariant. Anything that needs
 | Origin token for one mirror Job | Secret `mw-cred-<revision>` in `modelwarm-system`, deleted when the Job ends | Controller | That Job |
 | Origin token for nodes (direct mode) | Secret `mw-cred-<revision>` in `modelwarm-system`, owned by the `ModelRevision`, updated when its source changes, deleted when no authorized cache names a token | Controller | Agents, by name |
 | A warm in progress | Reader pod `mw-warm-<revision>-<node hash>` in `modelwarm-system`, owned by the agent pod, deleted when it finishes | Agent | Agent |
-| Revision a pod uses | Pod annotation `modelwarm.io/revision` | Webhook, at admission | CSI driver, cold-start reporter |
+| Revision a pod uses | The pod's `modelwarm.io` volume, and the label `modelwarm.io/revision` for selecting such pods | Webhook, at admission | CSI driver (the volume), cold-start reporter (the label) |
+| The webhook's certificate and its CA | Secret `modelwarm-webhook` in `modelwarm-system`; the CA also as `caBundle` in the MutatingWebhookConfiguration | Controller: any replica, with conflicts detected | Every controller replica, kube-apiserver |
 | Cold-start breakdown | Pod annotation plus Prometheus histograms | Controller | `mwctl`, Grafana |
 
 ## 4. Module boundaries
@@ -87,7 +88,7 @@ internal/controller/placement  Plan(src, nodes, caches, revisions, nodeCaches, n
 internal/coldstart      Build(Pod, []Event, LogLines) Timeline       (pure)
 internal/controller/*   thin reconcilers: read informers → call pure function → apply diff
 internal/agent/*        nodecache reconciler (calls store.Ensure), csi server (store.Path under store.Lock, then a mount)
-internal/webhook        Mutate(Pod, Lookup) (Patch, error)            (pure, given a lookup)
+internal/webhook        mutate(Pod, ModelCache) error (pure) behind the admission handler; Certs, its certificate
 api/v1alpha1            CRD types only
 ```
 
@@ -131,7 +132,7 @@ With the mirror on, only the mirror Job talks to the origin and only it ever hol
 ### 5.2 Pod admission and mount
 
 1. The user's Deployment pod carries `modelwarm.io/cache: llama-8b`.
-2. The webhook (any replica) looks up the cache and its current revision, and checks the namespace is in `authorizedNamespaces`. It then patches in the CSI volume, the mount, the env, the required affinity on the placement selector, the preferred affinity on the ready label, and the `modelwarm.io/revision` annotation.
+2. The webhook (any replica) looks up the cache and its current revision, and checks the namespace is in `authorizedNamespaces`. It then patches in the CSI volume, the mount, the env, the placement selector as `nodeSelector`, the preferred affinity on the ready label, and the `modelwarm.io/revision` label.
 3. The scheduler places the pod. Warming taints keep it off cold nodes.
 4. The kubelet calls `NodePublishVolume`. The agent checks the pod namespace (`podInfoOnMount`) against `NodeCache.spec`, then checks `.complete`, then bind-mounts read-only and records the mount.
 5. The engine starts from `$(MODELWARM_MODEL_PATH)` with `HF_HUB_OFFLINE=1`.
@@ -174,6 +175,7 @@ The agent DaemonSet tolerates `modelwarm.io/warming`, so it runs on a node that 
 - **Agent privileges.** The agent container is privileged, runs as UID 0, and has a read-only root filesystem. Privileged is the least Kubernetes allows here: the mount needs `CAP_SYS_ADMIN`, the runtime's default seccomp and AppArmor profiles deny mount calls, and the API server accepts `mountPropagation: Bidirectional` (which carries the mount back to the kubelet) only for privileged containers. UID 0 is needed because the kubelet creates the hostPath dirs root-owned. Its hostPaths are the store, its own plugin dir, and the kubelet's `pods/` dir. The node-driver-registrar sidecar is not privileged: UID 0 with every capability dropped, writing only its socket into `plugins_registry/`. The image is distroless static; the mounts use syscalls, not a `mount` binary.
 - **The mount is read-only on the host too.** The agent clones the revision dir as a detached mount, sets it read-only, nosuid and nodev, and only then attaches it at the kubelet's target path (`open_tree`, `mount_setattr`, `move_mount`, Linux 5.12 or later). A bind followed by a remount would leave the copy that propagates to the host writable, because a remount's flags do not propagate. Inside the pod, the runtime mounts the volume again read-only, because the CSI volume says `readOnly: true`. That second mount does not keep nosuid and nodev. The store holds no setuid files or device nodes.
 - **Two access checks.** The webhook checks at admission and the CSI driver checks at mount. The CSI check is the one that matters.
+- **Webhook certificate.** The controller issues it itself, so there is no cert-manager to install: a 10-year CA and a one-year certificate, renewed 30 days before it ends by the same CA, so a renewal needs no change at the API server. Both keys are in the Secret `modelwarm-webhook`. Anything that may read Secrets in `modelwarm-system`, which in direct mode includes the agents, could pose as the webhook. The agents are privileged on every node they run on already.
 - **Read-only for pods.** Model files are mounted read-only. Pods never get write access to the store.
 
 ## 9. Test environment on AWS with L4 GPUs

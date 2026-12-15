@@ -8,7 +8,7 @@ CONTROLLER_GEN := go run -p 2 sigs.k8s.io/controller-tools/cmd/controller-gen@v0
 GITLEAKS := go run -p 2 github.com/zricethezav/gitleaks/v8@v8.30.1
 GENERATED = api/v1alpha1/zz_generated.deepcopy.go charts/modelwarm/crds/*.yaml
 
-.PHONY: check lint vuln secrets fmt vet test race build linux images push helm-lint generate manifests generated-fresh crdcheck
+.PHONY: check lint vuln secrets fmt vet test race build linux images push helm-lint generate manifests generated-fresh crdcheck e2e
 
 check: generated-fresh fmt vet test helm-lint
 
@@ -39,6 +39,10 @@ secrets:
 # Needs KUBECONFIG pointing at a real cluster.
 crdcheck:
 	hack/crdcheck/run.sh
+
+# Needs KUBECONFIG pointing at a cluster with the chart installed, and stops its controller for a moment.
+e2e:
+	hack/e2e/run.sh
 
 fmt:
 	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "$$out"; echo "gofmt needed"; exit 1; fi

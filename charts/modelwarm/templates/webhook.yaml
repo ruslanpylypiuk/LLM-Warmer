@@ -1,0 +1,43 @@
+# The pod webhook, served by every controller replica. The controller keeps its certificate in the Secret
+# modelwarm-webhook and fills in clientConfig.caBundle, which is left out here so that an upgrade does not clear it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: modelwarm-webhook
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+webhooks:
+  - name: pods.modelwarm.io
+    admissionReviewVersions: [v1]
+    sideEffects: None
+    timeoutSeconds: 5
+    # An annotated pod is refused while no controller replica answers, rather than started without its model. The
+    # match conditions keep every other pod away from the webhook.
+    failurePolicy: Fail
+    clientConfig:
+      service: {name: modelwarm-webhook, namespace: {{ .Release.Namespace }}, path: /mutate-pod}
+    rules:
+      - {apiGroups: [""], apiVersions: [v1], resources: [pods], operations: [CREATE], scope: Namespaced}
+    matchConditions:
+      - name: uses-a-model
+        expression: >-
+          (has(object.metadata.annotations) && 'modelwarm.io/cache' in object.metadata.annotations) ||
+          (has(object.spec.volumes) && object.spec.volumes.exists(v, has(v.csi) && v.csi.driver == '{{ include "modelwarm.csiDriver" . }}'))
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: modelwarm-webhook
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+spec:
+  selector: {app.kubernetes.io/name: modelwarm-controller}
+  ports: [{name: https, port: 443, targetPort: webhook}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: modelwarm-controller
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: modelwarm-controller}

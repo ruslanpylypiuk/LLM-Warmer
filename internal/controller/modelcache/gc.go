@@ -51,7 +51,8 @@ const (
 )
 
 // sweep decides one revision's fate, and how long to wait before looking again when that is all it does.
-// TODO(PR8): count pods pinned to the revision (modelwarm.io/revision) as references too.
+// Pods do not count: placement takes a revision off its nodes as soon as no cache uses it, so keeping the object for a
+// pod that still names it would not let that pod mount it again.
 func sweep(annotations map[string]string, referenced bool, now time.Time, ttl time.Duration) (sweepAction, time.Duration) {
 	since, marked := annotations[UnreferencedSince]
 	switch {
