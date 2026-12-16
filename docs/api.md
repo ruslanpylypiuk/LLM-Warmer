@@ -164,7 +164,8 @@ The volume is a read-only view of the revision's directory, the files at their m
 |---|---|
 | `InvalidArgument` | `readOnly` is not `true`, the volume is a block volume, or `revision` is not a valid revision name. |
 | `PermissionDenied` | The pod's namespace is not in `authorizedNamespaces` of that revision in this node's `NodeCache.spec`, or the revision is not in the spec. This is checked first, so it does not tell whether the revision is on the node. |
-| `FailedPrecondition` | The revision is in the spec but not complete on this node yet. The kubelet retries. |
+| `FailedPrecondition` | The revision is in the spec but not complete on this node yet, and no fetch of it is running. The kubelet retries. |
+| `DeadlineExceeded` | A fetch of the revision ran longer than the kubelet waits for one call (2 minutes). The kubelet calls again, so the pod starts as soon as the fetch ends. |
 
 For example: `MountVolume.SetUp failed for volume "model" : rpc error: code = PermissionDenied desc = namespace mw-test-b may not mount revision hf-a77369b4fff58a82 on node ip-10-92-1-208`.
 

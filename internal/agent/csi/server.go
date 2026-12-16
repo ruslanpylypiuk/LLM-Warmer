@@ -181,9 +181,13 @@ func (s *Server) publish(ctx context.Context, req *csi.NodePublishVolumeRequest,
 	if err := s.authorize(ctx, rev, pod.Namespace); err != nil {
 		return err
 	}
+	// A fetch holds this lock, so a pod that arrives during one waits here and starts the moment the fetch ends.
 	unlock := s.store.Lock(rev)
 	dir, err := s.store.Path(rev)
 	switch {
+	case ctx.Err() != nil:
+		// The kubelet gave up on this call. It may have torn the pod down since, and then nothing would undo the mount.
+		err = status.FromContextError(ctx.Err()).Err()
 	case err == nil:
 		err = s.bind(dir, target)
 	case errors.Is(err, store.ErrNotReady):

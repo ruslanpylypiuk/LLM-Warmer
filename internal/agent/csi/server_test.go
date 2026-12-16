@@ -259,6 +259,27 @@ func TestPublishRefusals(t *testing.T) {
 	}
 }
 
+// A publish waits for a fetch of its revision. If the kubelet gave up meanwhile, the pod may be gone, and a mount made
+// for it would keep the revision in use for ever.
+func TestPublishAbandonedDuringAFetchMountsNothing(t *testing.T) {
+	e := newEnv(t)
+	unlock := e.st.Lock(e.rev)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error)
+	go func() {
+		_, err := e.srv.NodePublishVolume(ctx, e.publishReq("hf-a", "team-a", "p1"))
+		done <- err
+	}()
+	cancel()
+	unlock()
+	if err := <-done; status.Code(err) != codes.Canceled {
+		t.Errorf("err = %v, want Canceled", err)
+	}
+	if n := e.inUse()[e.rev]; n != 0 || len(e.warmer.calls) != 0 {
+		t.Errorf("%d mounts and %d warms for an abandoned publish", n, len(e.warmer.calls))
+	}
+}
+
 func TestRemoveRefusedWhileMounted(t *testing.T) {
 	e := newEnv(t)
 	if _, err := e.srv.NodePublishVolume(t.Context(), e.publishReq("hf-a", "team-a", "pod-1")); err != nil {

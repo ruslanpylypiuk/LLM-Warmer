@@ -13,7 +13,7 @@ for path in sorted(glob.glob(os.path.join(here, "*.json"))):
 
 names = {"a": "HF download", "b": "S3 runai_streamer", "c": "local NVMe", "d": "local NVMe runai_streamer", "e": "local NVMe, page cache warm", "f": "S3 streamer + kept compile cache",
          "g": "f with image files warm", "h": "local NVMe + warm-on-create pod", "i": "ModelWarm CSI, warm OnMount",
-         "i0": "ModelWarm CSI, warm None"}
+         "i0": "ModelWarm CSI, warm None", "j": "ModelWarm annotation only", "b2": "arm b again, on arm j's day"}
 phases = ["pod-setup", "runtime-import", "model-download", "weight-load", "compile", "engine-init", "engine-other", "ready-wait"]
 
 print("| arm | runs | total median (min-max) s | " + " | ".join(phases) + " |")
