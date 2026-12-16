@@ -11,6 +11,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -94,6 +95,11 @@ func (s *Store) Close() error { return s.lockf.Close() }
 // Lock serializes work on one revision within this Store. Ensure and Remove take it, so callers must not hold it
 // while calling them.
 func (s *Store) Lock(rev manifest.RevisionName) (unlock func()) { return s.revs.lock(rev) }
+
+// LockContext is Lock that gives up when ctx ends. A fetch holds the lock until it is done.
+func (s *Store) LockContext(ctx context.Context, rev manifest.RevisionName) (unlock func(), err error) {
+	return s.revs.lockContext(ctx, rev)
+}
 
 func (s *Store) revDir(rev manifest.RevisionName) string {
 	return filepath.Join(s.root, "revisions", rev.String())

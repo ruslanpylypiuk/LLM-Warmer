@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"sync"
 	"time"
 
 	csi "github.com/container-storage-interface/spec/lib/go/csi"
@@ -86,6 +87,9 @@ type Server struct {
 	notify func()
 	cfg    Config
 	log    logr.Logger
+
+	// targets is held while a target is mounted or unmounted, so an unpublish never runs in the middle of a publish.
+	targets sync.Mutex
 }
 
 // New returns a Server. nodes reads this node's NodeCache, whose spec says which namespaces may mount what.
@@ -181,15 +185,15 @@ func (s *Server) publish(ctx context.Context, req *csi.NodePublishVolumeRequest,
 	if err := s.authorize(ctx, rev, pod.Namespace); err != nil {
 		return err
 	}
-	// A fetch holds this lock, so a pod that arrives during one waits here and starts the moment the fetch ends.
-	unlock := s.store.Lock(rev)
+	// A fetch holds this lock, so a pod that arrives during one waits here, and the mount follows the end of the fetch.
+	unlock, err := s.store.LockContext(ctx, rev)
+	if err != nil {
+		return status.FromContextError(err).Err()
+	}
 	dir, err := s.store.Path(rev)
 	switch {
-	case ctx.Err() != nil:
-		// The kubelet gave up on this call. It may have torn the pod down since, and then nothing would undo the mount.
-		err = status.FromContextError(ctx.Err()).Err()
 	case err == nil:
-		err = s.bind(dir, target)
+		err = s.bind(ctx, dir, target)
 	case errors.Is(err, store.ErrNotReady):
 		err = status.Errorf(codes.FailedPrecondition, "revision %s is not complete on node %s", rev, s.cfg.NodeName)
 	default:
@@ -224,7 +228,14 @@ func (s *Server) authorize(ctx context.Context, rev manifest.RevisionName, ns st
 }
 
 // bind mounts dir on target unless it is there already. The caller holds the revision's lock.
-func (s *Server) bind(dir, target string) error {
+func (s *Server) bind(ctx context.Context, dir, target string) error {
+	s.targets.Lock()
+	defer s.targets.Unlock()
+	// Once the kubelet has given up on this call, it may have unpublished the target of a deleted pod already, and then
+	// nothing would ever undo this mount.
+	if ctx.Err() != nil {
+		return status.FromContextError(ctx.Err()).Err()
+	}
 	t, err := s.mounts()
 	if err != nil {
 		return status.Error(codes.Internal, err.Error())
@@ -265,6 +276,8 @@ func (s *Server) unpublish(req *csi.NodeUnpublishVolumeRequest) error {
 	case !s.isTarget(target):
 		return status.Errorf(codes.InvalidArgument, "target_path %q is not under %s", target, s.podsDir())
 	}
+	s.targets.Lock()
+	defer s.targets.Unlock()
 	t, err := s.mounts()
 	if err != nil {
 		return status.Error(codes.Internal, err.Error())

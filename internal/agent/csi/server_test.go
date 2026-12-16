@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	csi "github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/go-logr/logr"
@@ -259,24 +260,51 @@ func TestPublishRefusals(t *testing.T) {
 	}
 }
 
-// A publish waits for a fetch of its revision. If the kubelet gave up meanwhile, the pod may be gone, and a mount made
-// for it would keep the revision in use for ever.
-func TestPublishAbandonedDuringAFetchMountsNothing(t *testing.T) {
+// A fetch holds the revision's lock, often for longer than the kubelet waits. The call must end with the kubelet's
+// patience, not with the fetch, or every retry would leave one more behind.
+func TestPublishGivesUpWithTheKubelet(t *testing.T) {
 	e := newEnv(t)
-	unlock := e.st.Lock(e.rev)
+	defer e.st.Lock(e.rev)()
 	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error)
+	done := make(chan error, 1)
 	go func() {
 		_, err := e.srv.NodePublishVolume(ctx, e.publishReq("hf-a", "team-a", "p1"))
 		done <- err
 	}()
-	cancel()
-	unlock()
-	if err := <-done; status.Code(err) != codes.Canceled {
-		t.Errorf("err = %v, want Canceled", err)
+	select {
+	case err := <-done:
+		t.Fatalf("did not wait for the fetch: %v", err)
+	case <-time.After(50 * time.Millisecond):
 	}
-	if n := e.inUse()[e.rev]; n != 0 || len(e.warmer.calls) != 0 {
-		t.Errorf("%d mounts and %d warms for an abandoned publish", n, len(e.warmer.calls))
+	cancel()
+	select {
+	case err := <-done:
+		if status.Code(err) != codes.Canceled {
+			t.Errorf("err = %v, want Canceled", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still waits for the fetch")
+	}
+	e.wantNothingPublished()
+}
+
+// The pod may be gone when the kubelet has given up, and a mount made for it would keep the revision in use for ever.
+func TestAbandonedPublishMountsNothing(t *testing.T) {
+	e := newEnv(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 20 { // the lock is free and the context over: either may be seen first
+		if _, err := e.srv.NodePublishVolume(ctx, e.publishReq("hf-a", "team-a", "p1")); status.Code(err) != codes.Canceled {
+			t.Fatalf("err = %v, want Canceled", err)
+		}
+	}
+	e.wantNothingPublished()
+}
+
+func (e *env) wantNothingPublished() {
+	e.t.Helper()
+	if n := e.inUse()[e.rev]; n != 0 || len(e.warmer.calls) != 0 || e.notified != 0 {
+		e.t.Errorf("%d mounts, %d warms and %d notifications for an abandoned publish", n, len(e.warmer.calls), e.notified)
 	}
 }
 
