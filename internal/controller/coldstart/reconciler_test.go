@@ -94,7 +94,12 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 				e.stale.DeepCopyInto(pod)
 				return nil
 			}
-			return c.Get(ctx, key, obj, opts...)
+			err := c.Get(ctx, key, obj, opts...)
+			if pod, ok := obj.(*corev1.Pod); ok && err == nil {
+				cached, _ := trim(pod.DeepCopy()) // as the informer would
+				cached.(*corev1.Pod).DeepCopyInto(pod)
+			}
+			return err
 		},
 		Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
 			return errors.New("the controller may patch pods/status, not pods")
@@ -230,6 +235,10 @@ func TestReportsAPodOnce(t *testing.T) {
 			t.Errorf("%s: %d pods, %v s; want 1 pod, %v s", p, count[string(p)], sum[string(p)], s)
 		}
 	}
+	// A download took no time, which is an observation; without it the median would be over the pods that had one.
+	if count["model-download"] != 1 || sum["model-download"] != 0 {
+		t.Errorf("model-download: %d pods, %v s; want 1 pod, 0 s", count["model-download"], sum["model-download"])
+	}
 	if len(e.logReads) != 1 || e.logReads[0].Container != "vllm" || e.logReads[0].LimitBytes == nil {
 		t.Errorf("log reads %+v, want one bounded read of vllm", e.logReads)
 	}
@@ -306,6 +315,9 @@ func TestKubernetesPhasesWithoutTheEngineLog(t *testing.T) {
 				t.Errorf("notes %q, want %q", notes, tc.note)
 			}
 			e.wantCount("reported", 1)
+			if count, _ := e.observed(); count["weight-load"] != 0 {
+				t.Error("weight-load was counted without the log that tells it")
+			}
 			if len(e.logReads) != tc.reads {
 				t.Errorf("%d log reads, want %d", len(e.logReads), tc.reads)
 			}
@@ -405,5 +417,37 @@ func TestSeriesFollowTheCache(t *testing.T) {
 	late.breakdown()
 	if count, _ := late.observed(); count != nil {
 		t.Errorf("a pod of a deleted cache left series %v", count)
+	}
+}
+
+// The cache is deleted, and its series dropped, while a report of one of its pods is between the annotation and the
+// histograms.
+func TestDeletedCacheStaysGoneDuringAReport(t *testing.T) {
+	e := newEnv(t, modelCache(), vllmPod())
+	key := client.ObjectKey{Namespace: "team-a", Name: "qwen"}
+	dropped := make(chan error, 1)
+	inner := e.r.client
+	e.r.client = interceptor.NewClient(inner.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+			err := c.Get(ctx, k, o, opts...)
+			if _, ok := o.(*v1alpha1.ModelCache); ok && err == nil {
+				if err := inner.Delete(ctx, modelCache()); err != nil {
+					t.Error(err)
+				}
+				go func() {
+					_, err := e.r.syncSeries(context.Background(), ctrl.Request{NamespacedName: key})
+					dropped <- err
+				}()
+				time.Sleep(20 * time.Millisecond) // long enough to finish, if nothing holds it back
+			}
+			return err
+		},
+	})
+	e.mustReconcile()
+	if err := <-dropped; err != nil {
+		t.Fatal(err)
+	}
+	if count, _ := e.observed(); count != nil {
+		t.Errorf("series %v of a deleted cache", count)
 	}
 }

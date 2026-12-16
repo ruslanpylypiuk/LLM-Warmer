@@ -68,10 +68,13 @@ for p in pods:
 }
 
 metric() { # workload, series, test operator, value: compares the series' sum over the workload's pods
-	local pod got
-	got=$(for pod in $(kubectl -n "$system" get pod -l "app.kubernetes.io/name=$1" -o name); do
-		kubectl get --raw "/api/v1/namespaces/$system/pods/${pod#pod/}:8080/proxy/metrics"
-	done | awk -v s="$2" '$1 == s {n += $2} END {printf "%.0f", n}')
+	local pods pod got all=
+	pods=$(kubectl -n "$system" get pod -l "app.kubernetes.io/name=$1" --field-selector=status.phase=Running -o name) || return 1
+	[ -n "$pods" ] || return 1
+	for pod in $pods; do
+		all+=$(kubectl get --raw "/api/v1/namespaces/$system/pods/${pod#pod/}:8080/proxy/metrics")$'\n' || return 1
+	done
+	got=$(awk -v s="$2" '$1 == s {n += $2} END {printf "%.0f", n}' <<<"$all")
 	echo "$1 $2 = $got"
 	test "$got" "$3" "$4"
 }

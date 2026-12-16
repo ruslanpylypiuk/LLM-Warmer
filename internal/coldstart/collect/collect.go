@@ -29,8 +29,13 @@ func Events(ctx context.Context, cs kubernetes.Interface, pod *corev1.Pod) ([]co
 	return events.Items, nil
 }
 
-// Logs reads the log of the container's first run, which holds the cold start. After a restart that is the previous one.
+// Logs reads the log of the container's first run, which holds the cold start, until the pod was Ready. After a restart
+// that is the previous one.
 func Logs(ctx context.Context, cs kubernetes.Interface, pod *corev1.Pod, container string) ([]coldstart.LogLine, error) {
+	until, ok := coldstart.ReadyAt(pod)
+	if !ok {
+		return nil, fmt.Errorf("pod %s is not Ready yet", pod.Name)
+	}
 	previous := false
 	for _, s := range pod.Status.ContainerStatuses {
 		if s.Name == container && s.RestartCount > 0 {
@@ -44,7 +49,7 @@ func Logs(ctx context.Context, cs kubernetes.Interface, pod *corev1.Pod, contain
 		return nil, fmt.Errorf("logs: %w", err)
 	}
 	defer stream.Close()
-	lines, err := coldstart.ParseLogs(stream)
+	lines, err := coldstart.ParseLogs(stream, until)
 	if err != nil {
 		return nil, fmt.Errorf("logs: %w", err)
 	}

@@ -183,7 +183,7 @@ Both binaries serve `/metrics` on port 8080 (`--metrics-addr`), over plain HTTP.
 - **Replicas.** Only the leader has the cold-start histograms. A leader that loses its lease exits, so its series end and the next leader starts from zero: take `increase` or `rate` per pod, then `sum`. The webhook counter adds up over replicas the same way. The two cache gauges are the same on every replica: take `max`, never `sum`.
 - **Once per pod.** The annotation is written first and the histograms after it, so a restart or a failover never counts a pod twice. A controller that dies between the two loses that pod's observation, not its annotation.
 - **Rare events.** The leader creates every series of a cache at zero, because `increase` cannot see a series' first value.
-- **Cardinality.** About 240 cold-start series per cache, 5 gauges per cache, and 2 gauges per revision on a node. `fetch_duration` is a gauge because a histogram per revision and node would hold one observation in 17 buckets. Gauges are read from the informer cache at scrape time, and the histograms drop a deleted cache, so nothing outlives its object.
+- **Cardinality.** About 250 cold-start series per cache, 5 gauges per cache, and 2 gauges per revision on a node. `fetch_duration` is a gauge because a histogram per revision and node would hold one observation in 18 buckets. Gauges are read from the informer cache at scrape time, and the histograms drop a deleted cache, so nothing outlives its object.
 - **No mount phase.** Kubernetes records when a pod was scheduled and when its container started, but not when its volumes were mounted. The time a pod waits for its model is inside `pod-setup`.
 
 ## 8. Security

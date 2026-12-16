@@ -13,7 +13,7 @@ func loadLog(t *testing.T, path string) []LogLine {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	lines, err := ParseLogs(f)
+	lines, err := ParseLogs(f, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

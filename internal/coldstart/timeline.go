@@ -7,6 +7,7 @@ package coldstart
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -32,6 +33,9 @@ const (
 	PhaseEngineOther   Phase = "engine-other"   // container start -> last engine marker, not covered above
 	PhaseReadyWait     Phase = "ready-wait"     // last engine marker (or start) -> Ready condition
 )
+
+// EnginePhases are the phases an engine's log tells. One that is missing from a Timeline with others of them took no time.
+var EnginePhases = []Phase{PhaseRuntimeImport, PhaseModelDownload, PhaseWeightLoad, PhaseCompile, PhaseEngineInit}
 
 // Phases is every phase, in the order they happen.
 var Phases = []Phase{PhaseScheduling, PhaseImagePull, PhaseInit, PhasePodSetup, PhaseRuntimeImport, PhaseModelDownload,
@@ -60,14 +64,26 @@ type LogLine struct {
 	Text string
 }
 
-// ParseLogs reads log lines as "kubectl logs --timestamps" prints them: "<RFC3339Nano> <text>". It skips lines without
-// a timestamp.
-func ParseLogs(r io.Reader) ([]LogLine, error) {
+// maxLine is the longest line kept whole. Markers are short; an engine can log a whole request in one line.
+const maxLine = 64 << 10
+
+// ParseLogs reads log lines as "kubectl logs --timestamps" prints them: "<RFC3339Nano> <text>", up to the first one
+// after until. It skips lines without a timestamp, and the rest of a line past maxLine.
+func ParseLogs(r io.Reader, until time.Time) ([]LogLine, error) {
 	var out []LogLine
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
-		ts, text, ok := strings.Cut(sc.Text(), " ")
+	br := bufio.NewReaderSize(r, maxLine)
+	for {
+		line, more, err := br.ReadLine()
+		if errors.Is(err, io.EOF) {
+			return out, nil
+		}
+		if err != nil {
+			return out, err
+		}
+		ts, text, ok := strings.Cut(string(line), " ")
+		for more && err == nil {
+			_, more, err = br.ReadLine()
+		}
 		if !ok {
 			continue
 		}
@@ -75,10 +91,15 @@ func ParseLogs(r io.Reader) ([]LogLine, error) {
 		if err != nil {
 			continue
 		}
+		if t.After(until) {
+			return out, nil
+		}
 		out = append(out, LogLine{Time: t, Text: text})
 	}
-	return out, sc.Err()
 }
+
+// ReadyAt is when pod became Ready, if it is.
+func ReadyAt(pod *corev1.Pod) (time.Time, bool) { return conditionTime(*pod, corev1.PodReady) }
 
 type Input struct {
 	Pod       corev1.Pod
@@ -110,7 +131,7 @@ func Build(in Input) (Timeline, error) {
 		return tl, fmt.Errorf("pod %s is not Ready yet", tl.Pod)
 	}
 	tl.Ready = ready
-	tl.Total = ready.Sub(tl.Created)
+	tl.Total = max(ready.Sub(tl.Created), 0) // the API server and the node have different clocks
 
 	scheduled, ok := conditionTime(pod, corev1.PodScheduled)
 	if !ok {

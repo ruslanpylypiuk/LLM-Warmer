@@ -60,7 +60,7 @@ func (c Collector) Collect(ch chan<- prometheus.Metric) {
 		}
 		if at := mc.Status.ReadyAt; at != nil {
 			ch <- prometheus.MustNewConstMetric(timeToReadyDesc, prometheus.GaugeValue,
-				at.Sub(mc.CreationTimestamp.Time).Seconds(), mc.Namespace, mc.Name)
+				max(0, at.Sub(mc.CreationTimestamp.Time).Seconds()), mc.Namespace, mc.Name)
 		}
 	}
 }

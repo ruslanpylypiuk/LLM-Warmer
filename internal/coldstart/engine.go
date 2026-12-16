@@ -53,6 +53,9 @@ func (e MarkerEngine) Spans(logs []LogLine, started, ready time.Time) []Span {
 			if l.Time.Before(started) {
 				continue
 			}
+			if l.Time.After(ready) {
+				break
+			}
 			if d := l.Time.Sub(started); d > 0 {
 				covered = append(covered, interval{started, l.Time})
 				spans = append(spans, Span{Phase: PhaseRuntimeImport, Duration: d, At: l.Time, Marker: "first log line"})

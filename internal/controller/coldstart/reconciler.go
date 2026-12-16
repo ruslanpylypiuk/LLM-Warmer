@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -19,9 +21,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
@@ -34,12 +38,12 @@ const (
 	// while no controller ran. Its events are gone (the API server keeps them for an hour), and its Ready condition may
 	// date from a readiness probe that failed and recovered, which would count days of serving as a cold start.
 	maxAge = time.Hour
-	// logTimeout bounds the one read of an engine's log.
-	logTimeout = 15 * time.Second
+	// readTimeout bounds the reads of a pod's events and of its engine's log, each.
+	readTimeout = 15 * time.Second
 )
 
 // buckets are finest around 100 s, where a vLLM start with a warm model lands.
-var buckets = []float64{1, 2, 5, 10, 20, 30, 45, 60, 75, 90, 100, 110, 120, 150, 180, 300, 600}
+var buckets = []float64{0.1, 1, 2, 5, 10, 20, 30, 45, 60, 75, 90, 100, 110, 120, 150, 180, 300, 600}
 
 // breakdown is the annotation of a pod that was measured.
 type breakdown struct {
@@ -61,6 +65,9 @@ type Reconciler struct {
 	readLogs bool
 	now      func() time.Time
 
+	// series is held from looking up a cache until its series are written or dropped. Without it, a pod reported while its
+	// cache is deleted could bring the series back for good.
+	series        sync.Mutex
 	phases, total *prometheus.HistogramVec
 }
 
@@ -88,7 +95,38 @@ func PodCache() ctrlcache.ByObject {
 	if err != nil {
 		panic(err)
 	}
-	return ctrlcache.ByObject{Label: labels.NewSelector().Add(*given)}
+	return ctrlcache.ByObject{Label: labels.NewSelector().Add(*given), Transform: trim}
+}
+
+// trim keeps what a report reads of a pod. Every managed pod in the cluster is cached, and most of a pod is not read.
+func trim(o any) (any, error) {
+	p, ok := o.(*corev1.Pod)
+	if !ok {
+		return o, nil // a tombstone
+	}
+	out := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: p.Namespace, Name: p.Name, UID: p.UID, ResourceVersion: p.ResourceVersion, CreationTimestamp: p.CreationTimestamp},
+		Spec:       corev1.PodSpec{NodeName: p.Spec.NodeName},
+		Status: corev1.PodStatus{Conditions: p.Status.Conditions,
+			InitContainerStatuses: p.Status.InitContainerStatuses, ContainerStatuses: p.Status.ContainerStatuses},
+	}
+	for _, k := range []string{v1alpha1.CacheAnnotation, v1alpha1.ColdstartAnnotation} {
+		if v, ok := p.Annotations[k]; ok {
+			metav1.SetMetaDataAnnotation(&out.ObjectMeta, k, v)
+		}
+	}
+	for _, c := range p.Spec.Containers {
+		out.Spec.Containers = append(out.Spec.Containers, corev1.Container{Name: c.Name, Image: c.Image})
+	}
+	return out, nil
+}
+
+// due reports whether pod still needs a report and can have one.
+func due(o client.Object) bool {
+	a := o.GetAnnotations()
+	_, done := a[v1alpha1.ColdstartAnnotation]
+	_, ready := coldstart.ReadyAt(o.(*corev1.Pod))
+	return !done && ready && a[v1alpha1.CacheAnnotation] != ""
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -100,7 +138,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("coldstart").
-		For(&corev1.Pod{}).
+		For(&corev1.Pod{}, builder.WithPredicates(predicate.NewPredicateFuncs(due))).
 		Complete(r)
 }
 
@@ -109,17 +147,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.client.Get(ctx, req.NamespacedName, &pod); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	cache := pod.Annotations[v1alpha1.CacheAnnotation]
-	if _, done := pod.Annotations[v1alpha1.ColdstartAnnotation]; done || cache == "" || !ready(&pod) {
+	if !due(&pod) {
 		return ctrl.Result{}, nil
 	}
+	cache := pod.Annotations[v1alpha1.CacheAnnotation]
 	container, engine := coldstart.PickEngine(&pod, "")
 	if why := unmeasurable(&pod, container, r.now()); why != "" {
 		return ctrl.Result{}, r.skip(ctx, &pod, why)
 	}
 	in := coldstart.Input{Pod: pod, Container: container}
 	var err error
-	if in.Events, err = collect.Events(ctx, r.kube, &pod); err != nil {
+	if in.Events, err = r.events(ctx, &pod); err != nil {
 		return ctrl.Result{}, err
 	}
 	var notes []string
@@ -148,17 +186,34 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	log.FromContext(ctx).Info("cold start", "cache", cache, "node", tl.Node, "totalSeconds", b.TotalSeconds, "phaseSeconds", b.PhaseSeconds)
-	for p, s := range b.PhaseSeconds {
-		r.phases.WithLabelValues(string(p), pod.Namespace, cache).Observe(s)
+	return ctrl.Result{}, r.observe(ctx, types.NamespacedName{Namespace: pod.Namespace, Name: cache}, b)
+}
+
+func (r *Reconciler) observe(ctx context.Context, cache types.NamespacedName, b breakdown) error {
+	r.series.Lock()
+	defer r.series.Unlock()
+	if err := r.client.Get(ctx, cache, &v1alpha1.ModelCache{}); err != nil {
+		return client.IgnoreNotFound(err)
 	}
-	r.total.WithLabelValues(pod.Namespace, cache).Observe(b.TotalSeconds)
-	// After observing, not before: the cache may be gone, and then so must be the series just made.
-	return r.syncSeries(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: pod.Namespace, Name: cache}})
+	seconds := maps.Clone(b.PhaseSeconds)
+	if slices.ContainsFunc(coldstart.EnginePhases, func(p coldstart.Phase) bool { _, ok := seconds[p]; return ok }) {
+		// A phase most pods skip, such as a download, would otherwise show the median of the few that had it.
+		for _, p := range coldstart.EnginePhases {
+			seconds[p] += 0
+		}
+	}
+	for p, s := range seconds {
+		r.phases.WithLabelValues(string(p), cache.Namespace, cache.Name).Observe(s)
+	}
+	r.total.WithLabelValues(cache.Namespace, cache.Name).Observe(b.TotalSeconds)
+	return nil
 }
 
 // syncSeries gives a ModelCache its series, all zero, so that a rate over them does not miss the first pod, and drops
 // those of a deleted one.
 func (r *Reconciler) syncSeries(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	r.series.Lock()
+	defer r.series.Unlock()
 	err := r.client.Get(ctx, req.NamespacedName, &v1alpha1.ModelCache{})
 	switch {
 	case apierrors.IsNotFound(err):
@@ -176,8 +231,14 @@ func (r *Reconciler) syncSeries(ctx context.Context, req ctrl.Request) (ctrl.Res
 	return ctrl.Result{}, nil
 }
 
+func (r *Reconciler) events(ctx context.Context, pod *corev1.Pod) ([]corev1.Event, error) {
+	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	return collect.Events(ctx, r.kube, pod)
+}
+
 func (r *Reconciler) logs(ctx context.Context, pod *corev1.Pod, container string) ([]coldstart.LogLine, error) {
-	ctx, cancel := context.WithTimeout(ctx, logTimeout)
+	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
 	return collect.Logs(ctx, r.kube, pod, container)
 }
@@ -198,12 +259,6 @@ func (r *Reconciler) annotate(ctx context.Context, pod *corev1.Pod, v any) error
 	patch := client.MergeFromWithOptions(pod.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	metav1.SetMetaDataAnnotation(&pod.ObjectMeta, v1alpha1.ColdstartAnnotation, string(b))
 	return r.client.Status().Patch(ctx, pod, patch)
-}
-
-func ready(pod *corev1.Pod) bool {
-	return slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
-		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
-	})
 }
 
 // unmeasurable says why the pod's timestamps no longer tell how it started, or "" when they do. After a restart,
