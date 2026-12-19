@@ -36,11 +36,27 @@ func (w world) plan() Changes {
 	return Plan(cmp.Or(w.src, v1alpha1.SourceMirror), w.nodes, w.caches, w.revs, w.ncs, t0)
 }
 
+// node is a node whose kubelet is Ready.
 func node(name string, labels map[string]string, taints ...string) corev1.Node {
 	n := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name), Labels: maps.Clone(labels)}}
+	n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
 	for _, k := range taints {
 		n.Spec.Taints = append(n.Spec.Taints, corev1.Taint{Key: k, Effect: corev1.TaintEffectNoSchedule})
 	}
+	return n
+}
+
+// unready sets n's kubelet Ready condition to status, or removes it when status is empty.
+func unready(n corev1.Node, status corev1.ConditionStatus) corev1.Node {
+	n.Status.Conditions = nil
+	if status != "" {
+		n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: status}}
+	}
+	return n
+}
+
+func cordoned(n corev1.Node) corev1.Node {
+	n.Spec.Unschedulable = true
 	return n
 }
 
@@ -84,6 +100,15 @@ type held struct {
 	phase    v1alpha1.RevisionPhase
 	bytes    int64
 	verified time.Time
+}
+
+func failed(name string) held { return held{name: name, phase: v1alpha1.PhaseFailed} }
+
+// written says placement wrote nc's spec at, and created nc then.
+func written(nc v1alpha1.NodeCache, at time.Time) v1alpha1.NodeCache {
+	nc.CreationTimestamp = metav1.NewTime(at)
+	nc.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: FieldManager, Operation: metav1.ManagedFieldsOperationApply, Time: &metav1.Time{Time: at}}}
+	return nc
 }
 
 func ready(name string) held { return held{name: name, phase: v1alpha1.PhaseReady, verified: t0} }
@@ -256,16 +281,100 @@ func TestPlan(t *testing.T) {
 			},
 		},
 		{
-			name: "a failed node holds its slot in the wave",
+			name: "a failed node holds its slot while no node holds the revision Ready",
 			w: world{
 				nodes:  []corev1.Node{node("a", gpu), node("b", gpu)},
 				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 1, gpu)},
 				revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
-				ncs:    []v1alpha1.NodeCache{nodeCache("a", -1, held{name: "r1", phase: v1alpha1.PhaseFailed})},
+				ncs:    []v1alpha1.NodeCache{nodeCache("a", -1, failed("r1"))},
 			},
 			want: summary{
 				Specs:    map[string]string{},
 				Statuses: map[string]string{"team-a/qwen": "2/0/0/1 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "a failed node keeps the revision and frees its slot once a node holds it Ready",
+			w: world{
+				nodes:  []corev1.Node{node("a", gpu), node("b", gpu), node("c", gpu), node("d", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 1, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+				ncs:    []v1alpha1.NodeCache{nodeCache("a", -1, failed("r1")), nodeCache("b", -1, ready("r1"))},
+			},
+			want: summary{
+				Specs:    map[string]string{"c": "r1"},
+				Labels:   map[string]string{"b": "r1"},
+				Statuses: map[string]string{"team-a/qwen": "4/1/0/1 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "nodes that make no progress hold no slot, and unready or cordoned nodes get nothing new",
+			w: world{
+				nodes: []corev1.Node{
+					node("a", gpu),
+					unready(node("b", gpu), corev1.ConditionFalse),
+					node("c", gpu),
+					unready(node("d", gpu), corev1.ConditionUnknown),
+					cordoned(node("e", gpu)),
+					unready(node("f", gpu), ""),
+					node("g", gpu),
+					node("h", gpu),
+					node("i", gpu),
+					node("z", gpu),
+				},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+				ncs: []v1alpha1.NodeCache{
+					nodeCache("a", -1, failed("r1")),
+					nodeCache("b", -1, fetching("r1")),
+					// No agent ever reported on c.
+					written(nodeCache("c", -1, held{name: "r1"}), t0.Add(-AgentTimeout)),
+					written(nodeCache("d", -1, held{name: "r1"}), t0),
+					nodeCache("z", -1, ready("r1")),
+				},
+			},
+			want: summary{
+				Specs:    map[string]string{"g": "r1", "h": "r1", "i": "r1"},
+				Labels:   map[string]string{"z": "r1"},
+				Statuses: map[string]string{"team-a/qwen": "5/1/0/1 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "a cache is Ready once every node that can take its revision holds it",
+			w: world{
+				nodes: []corev1.Node{
+					node("a", gpu),
+					unready(node("b", gpu), corev1.ConditionFalse),
+					cordoned(node("c", gpu)),
+					node("d", gpu),
+					cordoned(node("e", gpu)),
+				},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb), revision("r2", gb)},
+				ncs: []v1alpha1.NodeCache{
+					nodeCache("a", -1, ready("r1")),
+					nodeCache("b", -1, fetching("r1")),
+					nodeCache("c", -1, fetching("r1")),
+					// d's agent reports, but not r1, placed there long ago.
+					written(nodeCache("d", 100*gb, held{name: "r1"}, ready("r2")), t0.Add(-time.Hour)),
+				},
+			},
+			want: summary{
+				Specs:    map[string]string{"d": "r1"},
+				Labels:   map[string]string{"a": "r1"},
+				Statuses: map[string]string{"team-a/qwen": "1/1/0/0 Ready=True/Ready"},
+			},
+		},
+		{
+			name: "an unready node keeps its warming taint and waits for its kubelet",
+			w: world{
+				nodes:  []corev1.Node{unready(node("a", gpu, WarmingTaint), corev1.ConditionFalse)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+			},
+			want: summary{
+				Specs:    map[string]string{},
+				Statuses: map[string]string{"team-a/qwen": "0/0/0/0 Ready=False/NoNodes"},
 			},
 		},
 		{
@@ -508,6 +617,36 @@ func TestPlan(t *testing.T) {
 				t.Errorf("got  %+v\nwant %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A revision with no status yet holds its slot for AgentTimeout after placement wrote it, and Plan asks to run again
+// when that ends.
+func TestAgentTimeout(t *testing.T) {
+	w := world{
+		nodes:  []corev1.Node{node("a", gpu), node("b", gpu)},
+		caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 1, gpu)},
+		revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+		ncs: []v1alpha1.NodeCache{
+			written(nodeCache("a", 100*gb, held{name: "r1"}), t0.Add(-time.Minute)),
+			// Written long ago: a revision placed there now still counts while its agent has not seen it.
+			written(nodeCache("b", 100*gb), t0.Add(-time.Hour)),
+		},
+	}
+	ch := w.plan()
+	if s := summarize(ch); len(s.Specs) != 0 || s.Statuses["team-a/qwen"] != "2/0/0/0 Ready=False/Warming" {
+		t.Errorf("got %+v, want a holding the slot", s)
+	}
+	if want := AgentTimeout - time.Minute; ch.Recheck != want {
+		t.Errorf("Recheck = %v, want %v", ch.Recheck, want)
+	}
+
+	ch = Plan(v1alpha1.SourceMirror, w.nodes, w.caches, w.revs, w.ncs, t0.Add(AgentTimeout))
+	if s := summarize(ch); s.Specs["b"] != "r1" || s.Statuses["team-a/qwen"] != "1/0/0/0 Ready=False/Warming" {
+		t.Errorf("after the timeout got %+v, want b placed and a not counted", s)
+	}
+	if ch.Recheck != 0 {
+		t.Errorf("Recheck = %v after the timeout, want 0", ch.Recheck)
 	}
 }
 

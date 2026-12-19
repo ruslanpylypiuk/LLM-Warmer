@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 )
@@ -326,5 +327,28 @@ func TestReconcileWritesOriginAndCredentials(t *testing.T) {
 	e.reconcile()
 	if len(e.writes) != 0 {
 		t.Errorf("a converged cluster got writes %v", e.writes)
+	}
+}
+
+func TestNodeChangedSkipsHeartbeats(t *testing.T) {
+	old := node("a", gpu)
+	old.Status.Conditions[0].LastHeartbeatTime = metav1.NewTime(t0)
+	for _, tc := range []struct {
+		name   string
+		change func(*corev1.Node)
+		want   bool
+	}{
+		{"heartbeat", func(n *corev1.Node) { n.Status.Conditions[0].LastHeartbeatTime = metav1.NewTime(t0.Add(time.Minute)) }, false},
+		{"kubelet not Ready", func(n *corev1.Node) { n.Status.Conditions[0].Status = corev1.ConditionUnknown }, true},
+		{"cordoned", func(n *corev1.Node) { n.Spec.Unschedulable = true }, true},
+		{"labels", func(n *corev1.Node) { n.Labels["pool"] = "b" }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := old.DeepCopy()
+			tc.change(n)
+			if got := nodeChanged.Update(event.UpdateEvent{ObjectOld: &old, ObjectNew: n}); got != tc.want {
+				t.Errorf("Update = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
