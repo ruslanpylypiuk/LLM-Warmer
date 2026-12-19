@@ -197,6 +197,20 @@ func TestAgentRights(t *testing.T) {
 	}
 }
 
+// Each agent reads by name only the ModelRevisions its NodeCache names. A right to list or watch them would let every
+// node cache every ModelRevision in the cluster.
+func TestAgentReadsModelRevisionsByName(t *testing.T) {
+	g := agentGrants(t, render(t))
+	if !allowsIn(g, "modelwarm.io", "", "modelrevisions", "get") {
+		t.Error("the agent may not get ModelRevisions")
+	}
+	for _, verb := range []string{"list", "watch"} {
+		if allowsIn(g, "modelwarm.io", "", "modelrevisions", verb) {
+			t.Errorf("the agent may %s ModelRevisions", verb)
+		}
+	}
+}
+
 // The node namespace holds the readers and the token copies nodes read, both made at run time. The chart puts in it
 // nothing but the namespace's RBAC, and Pod Security there must admit a reader's read-only hostPath.
 func TestNodeNamespace(t *testing.T) {

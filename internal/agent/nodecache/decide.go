@@ -39,7 +39,7 @@ const (
 type observed struct {
 	spec []v1alpha1.NodeRevision
 	prev v1alpha1.NodeCacheStatus
-	// revisions are the ModelRevisions in the cache, by name.
+	// revisions are the ModelRevisions the spec names that exist, by name.
 	revisions map[string]*v1alpha1.ModelRevision
 	disk      []store.Revision
 	fetches   map[manifest.RevisionName]fetchState
