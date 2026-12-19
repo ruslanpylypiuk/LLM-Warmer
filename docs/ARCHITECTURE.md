@@ -161,7 +161,7 @@ The agent DaemonSet tolerates `modelwarm.io/warming`, so it runs on a node that 
 | Gated token rotated in direct mode | Nodes read the old copy until the controller updates it | Updated when the revision is next reconciled, at most 24 hours later |
 | Disk full | `Ensure` fails before writing | Placement skips nodes without free bytes. LRU GC in Phase 2 |
 | Corrupt blob on disk | Verify fails on `Scan()` or a periodic re-verify | Blob deleted, revision drops to Fetching, then refetched |
-| Token revoked | Next 24h auth check fails | Namespace removed from `authorizedNamespaces`. New mounts are refused and existing ones kept |
+| Token revoked, or one wrong 401 or 404 from the origin | Next 24h auth check fails | Namespace removed from `authorizedNamespaces` at once. New mounts are refused and existing ones kept. The files stay on the nodes, and go only if access has not come back 24 hours later |
 | Last cache in a namespace deleted, or moved to another revision | The namespace no longer uses the revision | GC removes the namespace from `authorizedNamespaces` at once. New mounts there are refused, though another namespace keeps the revision |
 
 ## 7. Observability

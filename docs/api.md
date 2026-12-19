@@ -41,7 +41,7 @@ Conditions:
 
 | Type | Meaning |
 |---|---|
-| `Resolved` | `True` (`Resolved`) once the source resolved to a commit with this namespace's own token. `False` with `Unauthorized`, `NotFound`, `RateLimited` or `Error` otherwise. A namespace loses `resolvedRevision` only on `Unauthorized` and `NotFound`, so a rate limit never pulls a model off its nodes. |
+| `Resolved` | `True` (`Resolved`) once the source resolved to a commit with this namespace's own token. `False` with `Unauthorized`, `NotFound`, `RateLimited` or `Error` otherwise. On `Unauthorized` and `NotFound` the namespace leaves the revision's `authorizedNamespaces` at once, so new pods and mounts are refused, but the cache keeps `resolvedRevision`, and the nodes keep the files, until the condition has been `False` for 24 hours. The other failures keep `resolvedRevision` for good, so a rate limit never pulls a model off its nodes. |
 | `Ready` | `True` (`Ready`) when `nodes.ready == nodes.desired > 0`. `False` with `Warming` while some targeted node is not Ready, `NoNodes` when no node matches with room, and `Pending` until the cache has a resolved revision that nodes can fetch: one that is mirrored when the controller mirrors, otherwise one whose `status.origin` is set (see [Placement](#placement)). |
 
 `kubectl get mc` shows Revision, Desired, Ready, and Age.

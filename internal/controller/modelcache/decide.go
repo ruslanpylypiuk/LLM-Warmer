@@ -74,10 +74,18 @@ func ref(c *v1alpha1.ModelCache) string {
 	return c.Spec.Source.HuggingFace.Revision
 }
 
-// holds reports whether c keeps its namespace authorized on the revision called rev: c is not being deleted and its
-// status names rev. GC takes a revision away from every namespace in which no cache holds it.
+// holds reports whether c keeps its namespace authorized on the revision called rev: c is not being deleted, its
+// status names rev, and the origin did not refuse its last resolve. GC takes a revision away from every namespace in
+// which no cache holds it.
 func holds(c *v1alpha1.ModelCache, rev string) bool {
-	return c.DeletionTimestamp.IsZero() && c.Status.ResolvedRevision == rev
+	return c.DeletionTimestamp.IsZero() && c.Status.ResolvedRevision == rev && !LostAccess(&c.Status)
+}
+
+// LostAccess reports whether the origin refused the cache's last resolve, with Unauthorized or NotFound. Its token, if
+// it has one, is no good for the repo.
+func LostAccess(st *v1alpha1.ModelCacheStatus) bool {
+	cond := meta.FindStatusCondition(st.Conditions, ConditionResolved)
+	return cond != nil && cond.Status == metav1.ConditionFalse && (cond.Reason == ReasonUnauthorized || cond.Reason == ReasonNotFound)
 }
 
 func revisionNameOf(c *v1alpha1.ModelCache, commit string) string {
@@ -103,14 +111,18 @@ func decide(o observed) plan {
 		if reason == ReasonRateLimited && after > 0 {
 			p = plan{requeueAfter: after}
 		}
-		// Unauthorized and NotFound mean this namespace no longer proves access, so it loses the revision.
-		// Transient failures keep the last good binding, so a rate limit never pulls a model off its nodes.
-		if reason == ReasonUnauthorized || reason == ReasonNotFound {
+		// Unauthorized and NotFound mean this namespace no longer proves access, so it loses the revision at once:
+		// the webhook and the CSI driver refuse new mounts. The cache keeps its binding, and with it the files on its
+		// nodes, until access has been failing for RecheckInterval, so one bad answer from the origin does not delete
+		// the model from every node. Transient failures keep the binding for good.
+		if LostAccess(&st) {
 			p = plan{requeueAfter: AccessRetryInterval}
 			if !o.shared {
 				p.deauthorize = st.ResolvedRevision
 			}
-			st.ResolvedRevision, st.TotalBytes = "", 0
+			if since := meta.FindStatusCondition(st.Conditions, ConditionResolved).LastTransitionTime; !o.now.Before(since.Add(RecheckInterval)) {
+				st.ResolvedRevision, st.TotalBytes = "", 0
+			}
 		}
 		p.status = st
 		return p

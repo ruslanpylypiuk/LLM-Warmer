@@ -679,3 +679,60 @@ func (h listHook) List(ctx context.Context, l client.ObjectList, opts ...client.
 	h.after()
 	return err
 }
+
+// Once the origin refuses a cache, the cache keeps its revision for a while but no longer keeps its namespace
+// authorized on it. Only another cache there that the origin still accepts does.
+func TestARefusedCacheDoesNotKeepItsNamespaceAuthorized(t *testing.T) {
+	for name, then := range map[string]func(t *testing.T, e *env){
+		"the other cache is refused too": func(t *testing.T, e *env) {
+			e.revoke("hf-token-2")
+			e.mustReconcile("team-a", "llama-2")
+		},
+		"the other cache is deleted": func(t *testing.T, e *env) {
+			if err := e.c.Delete(e.ctx, e.cache("team-a", "llama-2")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			second := tokenSecret("team-a", goodToken)
+			second.Name = "hf-token-2"
+			e.apply(tokenSecret("team-a", goodToken), second,
+				newCache("team-a", "llama", gatedRepo, "hf-token"), newCache("team-a", "llama-2", gatedRepo, "hf-token-2"))
+			e.mustReconcile("team-a", "llama")
+			e.mustReconcile("team-a", "llama-2")
+			rev := e.cache("team-a", "llama").Status.ResolvedRevision
+
+			e.now = e.now.Add(RecheckInterval)
+			e.revoke("hf-token")
+			e.mustReconcile("team-a", "llama")
+			e.sweep(rev)
+			if got := e.revision(rev).Status.AuthorizedNamespaces; !slices.Equal(got, []string{"team-a"}) {
+				t.Fatalf("authorizedNamespaces = %v, want [team-a] while llama-2 is accepted", got)
+			}
+
+			then(t, e)
+			e.sweep(rev)
+			if got := e.revision(rev).Status.AuthorizedNamespaces; len(got) != 0 {
+				t.Errorf("authorizedNamespaces = %v, want team-a removed", got)
+			}
+			if got := e.cache("team-a", "llama").Status.ResolvedRevision; got != rev {
+				t.Errorf("llama resolvedRevision = %q, want %s kept", got, rev)
+			}
+		})
+	}
+}
+
+// revoke makes the token in team-a's Secret name one the hub refuses.
+func (e *env) revoke(secret string) {
+	e.t.Helper()
+	var s corev1.Secret
+	if err := e.c.Get(e.ctx, types.NamespacedName{Namespace: "team-a", Name: secret}, &s); err != nil {
+		e.t.Fatal(err)
+	}
+	s.Data["token"] = []byte("hf_revoked")
+	if err := e.c.Update(e.ctx, &s); err != nil {
+		e.t.Fatal(err)
+	}
+}

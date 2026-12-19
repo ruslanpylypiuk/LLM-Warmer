@@ -564,6 +564,29 @@ func TestNodeCacheSpecCarriesOwnerAndAuthorizedNamespaces(t *testing.T) {
 	}
 }
 
+// For a while after the origin refuses a cache, the resolver keeps the cache's revision but takes it away from the
+// namespace. The node keeps the files, and the spec stops listing the namespace, so the CSI driver refuses new mounts.
+func TestANamespaceThatLostAccessKeepsTheFilesButCannotMount(t *testing.T) {
+	for _, src := range []v1alpha1.FetchSource{v1alpha1.SourceMirror, v1alpha1.SourceOrigin} {
+		t.Run(string(src), func(t *testing.T) {
+			rev := revision("r1", gb)
+			if src == v1alpha1.SourceOrigin {
+				// With no namespace authorized, the controller takes status.origin away.
+				rev.Status.Mirror = nil
+			}
+			nc := nodeCache("a", 100*gb, ready("r1"))
+			nc.Spec.Revisions[0].AuthorizedNamespaces = []string{"team-a"}
+			nc.Spec.Revisions[0].Source = src
+			w := world{src: src, nodes: []corev1.Node{node("a", gpu)}, caches: []v1alpha1.ModelCache{cache("team-a", "llama", "r1", 4, gpu)},
+				revs: []v1alpha1.ModelRevision{rev}, ncs: []v1alpha1.NodeCache{nc}}
+			want := []NodeCacheSpec{{Node: "a", NodeUID: "uid-a", Revisions: []v1alpha1.NodeRevision{{Name: "r1", Warm: v1alpha1.WarmOnMount, Source: src}}}}
+			if ch := w.plan(); !reflect.DeepEqual(ch.NodeCaches, want) {
+				t.Errorf("NodeCaches = %+v, want %+v", ch.NodeCaches, want)
+			}
+		})
+	}
+}
+
 // A node warms a revision on mount when any cache that placed it there asks to, since the bytes and the RAM are
 // shared, and turning warming off for the last such cache rewrites the spec.
 func TestWarmPolicyReachesNodeCache(t *testing.T) {
