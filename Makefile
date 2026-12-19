@@ -73,3 +73,4 @@ push: images
 
 helm-lint:
 	helm lint charts/modelwarm
+	helm lint charts/modelwarm --set metrics.podMonitor.enabled=true,metrics.dashboard.enabled=true,coldstart.readLogs=false

@@ -44,6 +44,22 @@ rules:
   - apiGroups: ["", events.k8s.io]
     resources: [events]
     verbs: [create, patch]
+  # Cold-start reports: watch the pods the webhook gave a model, read their events, and annotate them. The annotation
+  # goes through pods/status, because patch on pods would allow changing a container's image.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/status]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [list]
+  {{- if .Values.coldstart.readLogs }}
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -130,6 +146,7 @@ spec:
             - --namespace={{ .Release.Namespace }}
             - --hf-endpoint={{ .Values.huggingFace.endpoint }}
             - --webhook-name=modelwarm-webhook
+            - --coldstart-read-logs={{ .Values.coldstart.readLogs }}
             {{- with .Values.mirror }}
             {{- if .bucket }}
             - --mirror-bucket={{ .bucket }}
@@ -139,7 +156,7 @@ spec:
             - {{ printf "--mirror-tolerations=%s" (toJson .tolerations) | quote }}
             {{- end }}
             {{- end }}
-          ports: [{name: health, containerPort: 8081}, {name: webhook, containerPort: 9443}]
+          ports: [{name: health, containerPort: 8081}, {name: metrics, containerPort: 8080}, {name: webhook, containerPort: 9443}]
           {{- include "modelwarm.probes" . | nindent 10 }}
           resources: {{- toYaml .Values.controller.resources | nindent 12 }}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}

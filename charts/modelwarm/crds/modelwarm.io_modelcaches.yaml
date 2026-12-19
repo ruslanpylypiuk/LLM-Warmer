@@ -250,6 +250,11 @@ spec:
               observedGeneration:
                 format: int64
                 type: integer
+              readyAt:
+                description: ReadyAt is when every targeted node first held the model.
+                  It stays when the Ready condition later changes.
+                format: date-time
+                type: string
               resolvedRevision:
                 description: ResolvedRevision is the name of the ModelRevision this
                   cache uses.

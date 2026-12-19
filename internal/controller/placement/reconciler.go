@@ -28,7 +28,7 @@ import (
 )
 
 // FieldManager owns, through server-side apply, every NodeCache spec, the ready labels on each Node, and
-// status.nodes plus the Ready condition of each ModelCache. The modelcache reconciler applies the rest of that
+// status.nodes, status.readyAt and the Ready condition of each ModelCache. The modelcache reconciler applies the rest of that
 // status under its own manager, so neither writer can overwrite the other's fields.
 const FieldManager = "modelwarm-placement"
 
@@ -166,7 +166,7 @@ func statusApply(s CacheStatus) (runtime.ApplyConfiguration, error) {
 	u.SetKind("ModelCache")
 	u.SetNamespace(s.Namespace)
 	u.SetName(s.Name)
-	u.Object["status"] = map[string]any{
+	st := map[string]any{
 		"nodes": map[string]any{
 			"desired":  int64(s.Nodes.Desired),
 			"ready":    int64(s.Nodes.Ready),
@@ -175,6 +175,10 @@ func statusApply(s CacheStatus) (runtime.ApplyConfiguration, error) {
 		},
 		"conditions": []any{cond},
 	}
+	if s.ReadyAt != nil {
+		st["readyAt"] = s.ReadyAt.ToUnstructured()
+	}
+	u.Object["status"] = st
 	return client.ApplyConfigurationFromUnstructured(u), nil
 }
 

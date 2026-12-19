@@ -1,0 +1,34 @@
+{{- if .Values.metrics.podMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: modelwarm
+  labels:
+    {{- include "modelwarm.labels" . | nindent 4 }}
+    {{- with .Values.metrics.podMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchExpressions:
+      - {key: app.kubernetes.io/name, operator: In, values: [modelwarm-controller, modelwarm-agent]}
+  podMetricsEndpoints:
+    - port: metrics
+      # The namespace label is the ModelCache's. Without this, Prometheus would overwrite it with the scraped pod's.
+      honorLabels: true
+      relabelings:
+        - {sourceLabels: [__meta_kubernetes_pod_node_name], targetLabel: node}
+{{- end }}
+{{- if .Values.metrics.dashboard.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: modelwarm-dashboard
+  labels:
+    {{- include "modelwarm.labels" . | nindent 4 }}
+    # What Grafana's dashboard sidecar looks for.
+    grafana_dashboard: "1"
+data:
+  {{- (.Files.Glob "dashboards/*.json").AsConfig | nindent 2 }}
+{{- end }}
