@@ -204,7 +204,9 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 			}
 		}
 		if nc.Status.CapacityBytes > 0 {
-			n.roomKnown, n.room = true, nc.Status.FreeBytes
+			// The agent preallocates the files it fetches, so free space already lacks their unfetched chunks, which
+			// the loop below takes away too. Adding them back counts them once.
+			n.roomKnown, n.room = true, nc.Status.FreeBytes+nc.Status.ReservedBytes
 			for r := range n.have {
 				if s := n.stat[r]; s.Phase != v1alpha1.PhaseReady {
 					n.room -= max(0, size[r]-s.Bytes)

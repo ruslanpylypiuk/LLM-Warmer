@@ -41,7 +41,7 @@ Conditions:
 
 | Type | Meaning |
 |---|---|
-| `Resolved` | `True` (`Resolved`) once the source resolved to a commit with this namespace's own token. `False` with `Unauthorized`, `NotFound`, `RateLimited` or `Error` otherwise. On `Unauthorized` and `NotFound` the namespace leaves the revision's `authorizedNamespaces` at once, so new pods and mounts are refused, but the cache keeps `resolvedRevision`, and the nodes keep the files, until the condition has been `False` for 24 hours. The other failures keep `resolvedRevision` for good, so a rate limit never pulls a model off its nodes. |
+| `Resolved` | `True` (`Resolved`) once the source resolved to a commit with this namespace's own token. `False` with `Unauthorized`, `NotFound`, `RateLimited` or `Error` otherwise. `Error` covers a `ModelRevision` the API server refused to create too, such as one with more files than `spec.files` allows, with the API server's message. On `Unauthorized` and `NotFound` the namespace leaves the revision's `authorizedNamespaces` at once, so new pods and mounts are refused, but the cache keeps `resolvedRevision`, and the nodes keep the files, until the condition has been `False` for 24 hours. The other failures keep `resolvedRevision` for good, so a rate limit never pulls a model off its nodes. |
 | `Ready` | `True` (`Ready`) when `nodes.ready == nodes.desired > 0`. `False` with `Warming` while some counted node is not Ready (a `Failed` one included), `NoNodes` when no node matches that can take the revision, and `Pending` until the cache has a resolved revision that nodes can fetch: one that is mirrored when the controller mirrors, otherwise one whose `status.origin` is set (see [Placement](#placement)). |
 
 `kubectl get mc` shows Revision, Desired, Ready, and Age.
@@ -58,8 +58,8 @@ The name must be a DNS-1123 label (at most 63 characters of `a-z`, `0-9`, and `-
 |---|---|---|
 | `source.huggingFace.repo` | string, required | The repo id, `owner/name`. |
 | `source.huggingFace.commit` | string, required | The full 40-character commit hash. |
-| `files[]` | list, at most 10000, keyed by `path` | The manifest. |
-| `files[].path` | string, required | Slash-separated, relative to the revision root. |
+| `files[]` | list, at most 400, keyed by `path` | The manifest. With `path` at most 255 characters, the largest revision fits in etcd's 1.5 MiB limit on an object. A repo with more files needs `include` on its `ModelCache`. |
+| `files[].path` | string, at most 255 characters | Slash-separated, relative to the revision root. |
 | `files[].size` | int64, at least 0 | The size in bytes. |
 | `files[].digest` | string, required | `sha256:<64 hex>` for LFS files, `gitsha1:<40 hex>` (the git blob id) for the rest. |
 | `manifestDigest` | string, required | `sha256:<64 hex>` over the canonical file list. |
@@ -109,6 +109,7 @@ The agent writes status at most once every 5 seconds while any fetch runs. Other
 | Field | Meaning |
 |---|---|
 | `capacityBytes`, `freeBytes` | The size and free space of the store's filesystem. |
+| `reservedBytes` | Space that partial downloads hold beyond their fetched chunks. The agent preallocates each file when it starts fetching it, so `freeBytes` already excludes this space. |
 | `io.diskReadBps` | Sustained read throughput of the store's disk, in bytes per second. After it starts, the agent reads a 1 GiB probe file in the store root (`.probe`, written once and kept) with `O_DIRECT`, as 4 sequential streams of 1 MiB reads, and starts no fetch meanwhile. It re-reads the file for 8 seconds and reports the last pass, because some disks read faster for a short while after being idle. A restart keeps the number already here and skips the probe, unless the store root has no `.probe`, as on a new disk. Absent on systems without `O_DIRECT`. |
 | `io.mirrorReadBps` | Read throughput from the mirror, in bytes per second. The agent reads up to 512 MiB of the largest file of any mirrored revision in its spec, as `--workers` concurrent ranged reads. It does this once per start, before its first fetch. Absent when no `Mirror` entry's revision is mirrored, as in direct mode. |
 | `io.measuredAt` | When the last of the two was measured. |
@@ -218,7 +219,7 @@ The agent logs `warm started`, `warm skipped` (with the reason), and `warm finis
 The controller decides which nodes hold which revision, from the objects above.
 
 - **Which caches.** A cache is placed once its `resolvedRevision` exists and nodes can fetch it: when the controller mirrors, once it is mirrored (`ModelRevision.status.mirror`); otherwise once `ModelRevision.status.origin` is set. Until then, the nodes whose spec lists the revision keep it, and the cache is `Pending` with those nodes in its counts. So turning the mirror on or off deletes nothing nodes hold.
-- **Which nodes.** It targets every node its `placement.nodeSelector` matches that holds the revision already or has room for it. Room is `NodeCache.status.freeBytes` minus what the revisions in the spec still have to fetch. A node whose agent has not reported its disk counts as having room; the agent reports `Failed` if the disk fills. A node holds at most 64 revisions, the limit of `NodeCache.spec.revisions`.
+- **Which nodes.** It targets every node its `placement.nodeSelector` matches that holds the revision already or has room for it. Room is `NodeCache.status.freeBytes` plus `reservedBytes`, minus what the revisions in the spec still have to fetch, so a file being fetched is not counted twice. A node whose agent has not reported its disk counts as having room; the agent reports `Failed` if the disk fills. A node holds at most 64 revisions, the limit of `NodeCache.spec.revisions`.
 - **Nodes that cannot take a revision.** A revision is added only to a node whose kubelet is `Ready` and that is not cordoned (`spec.unschedulable`), and not to one whose `NodeCache` has gone 5 minutes since it was created without its agent writing any status. A node that stops being one of these keeps every revision it holds or is fetching, so running pods keep their files, but it leaves `status.nodes` and holds no slot in a wave until it is back. So does a node whose agent has not reported a revision 5 minutes after placement last wrote its `NodeCache.spec` (the time of the `modelwarm-placement` entry in its `managedFields`): the agent reports every revision in the spec within seconds, so its silence means it is not running. A cache is `Ready` once every node that can take its revision holds it.
 - **Waves.** See `rollout.maxConcurrentNodes`. A node holds a slot while it counts in `status.nodes` and its agent is fetching the revision or about to. A `Failed` node holds its slot while no node holds the revision `Ready`, since the failure may then be the source's (a Hub rate limit, a bad token) and the slots keep its load bounded; once some node holds it `Ready`, the failure is the node's own and its slot goes to the next node. A `Failed` node that retries takes its slot back, so a wave may briefly run past the limit. Caches that share a revision share its slots: a node fetching it counts against each of them.
 - **Removal.** A revision leaves a node's spec once no cache targeting that node uses it: the cache was deleted, lost its revision, or stopped matching the node.

@@ -17,10 +17,13 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -401,6 +404,33 @@ func TestRateLimitRequeuesAfterRetryAfter(t *testing.T) {
 	}
 	if n := len(e.revisions()); n != 0 {
 		t.Errorf("%d revisions, want none", n)
+	}
+}
+
+// The API server refuses a revision it cannot hold, such as one with more files than the CRD allows. The cache then
+// says why in its status rather than only in the controller's log.
+func TestRefusedRevisionShowsInTheCacheStatus(t *testing.T) {
+	e := newEnv(t)
+	e.apply(newCache("team-a", "qwen", qwen, ""))
+	refused := apierrors.NewInvalid(schema.GroupKind{Group: v1alpha1.GroupVersion.Group, Kind: "ModelRevision"}, "hf-qwen",
+		field.ErrorList{field.TooMany(field.NewPath("spec", "files"), 401, 400)})
+	e.r.Client = interceptor.NewClient(e.c.(client.WithWatch), interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*v1alpha1.ModelRevision); ok {
+				return refused
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+	if _, err := e.reconcile("team-a", "qwen"); err == nil {
+		t.Error("reconcile succeeded, want the refusal back so the workqueue backs off")
+	}
+	c := e.cache("team-a", "qwen")
+	if cond := resolved(t, c); cond.Status != metav1.ConditionFalse || cond.Reason != ReasonError || !strings.Contains(cond.Message, refused.Error()) {
+		t.Errorf("Resolved = %s/%s: %q, want False/Error with %q", cond.Status, cond.Reason, cond.Message, refused.Error())
+	}
+	if c.Status.ResolvedRevision != "" {
+		t.Errorf("resolvedRevision = %q, want none: the revision does not exist", c.Status.ResolvedRevision)
 	}
 }
 

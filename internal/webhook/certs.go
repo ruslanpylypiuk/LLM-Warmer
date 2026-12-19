@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -30,6 +31,11 @@ const (
 	certLifetime = 365 * 24 * time.Hour
 	renewBefore  = 30 * 24 * time.Hour
 	syncInterval = time.Minute
+	// clockSkew backdates every certificate, for clocks that disagree.
+	clockSkew = time.Hour
+	// caOverlap is how long a replaced CA stays in the webhook's CA bundle. A replica still serving a certificate the
+	// old CA signed reads the new one within syncInterval.
+	caOverlap = time.Hour
 
 	caCertKey = "ca.crt"
 	caKeyKey  = "ca.key"
@@ -98,8 +104,9 @@ func (c *Certs) Sync(ctx context.Context) error {
 	patch := client.StrategicMergeFrom(cfg.DeepCopy())
 	changed := false
 	for i := range cfg.Webhooks {
-		if cc := &cfg.Webhooks[i].ClientConfig; !bytes.Equal(cc.CABundle, data[caCertKey]) {
-			cc.CABundle, changed = data[caCertKey], true
+		cc := &cfg.Webhooks[i].ClientConfig
+		if want := c.bundle(data[caCertKey], cc.CABundle); !bytes.Equal(cc.CABundle, want) {
+			cc.CABundle, changed = want, true
 		}
 	}
 	if !changed {
@@ -144,6 +151,26 @@ func (c *Certs) secret(ctx context.Context) (map[string][]byte, error) {
 	return nil, fmt.Errorf("secret %s/%s keeps changing", c.Namespace, c.Name)
 }
 
+// bundle is the CA bundle a webhook should hold, given the one it holds: the CA in caPEM, and, until caOverlap after
+// that CA was issued, every other unexpired certificate it holds already, so a CA it replaces stays trusted meanwhile.
+func (c *Certs) bundle(caPEM, held []byte) []byte {
+	b, _ := pem.Decode(caPEM)
+	if b == nil {
+		return caPEM
+	}
+	ca, err := x509.ParseCertificate(b.Bytes)
+	if err != nil || !c.Now().Before(ca.NotBefore.Add(clockSkew+caOverlap)) {
+		return caPEM
+	}
+	out := slices.Clone(caPEM)
+	for p, rest := pem.Decode(held); p != nil; p, rest = pem.Decode(rest) {
+		if old, err := x509.ParseCertificate(p.Bytes); err == nil && !old.Equal(ca) && c.Now().Before(old.NotAfter) {
+			out = append(out, pem.EncodeToMemory(p)...)
+		}
+	}
+	return out
+}
+
 func (c *Certs) dnsName() string { return c.Name + "." + c.Namespace + ".svc" }
 
 // usable reports whether data's certificate is signed by its CA for the Service and not due for renewal.
@@ -164,7 +191,7 @@ func (c *Certs) usable(data map[string][]byte) bool {
 
 // renew returns a new certificate, signed by the CA in old if that outlives it, and by a new CA otherwise.
 func (c *Certs) renew(old map[string][]byte) (map[string][]byte, error) {
-	notBefore := c.Now().Add(-time.Hour) // allows for clocks that disagree
+	notBefore := c.Now().Add(-clockSkew)
 	notAfter := c.Now().Add(certLifetime)
 
 	caPEM, caKeyPEM := old[caCertKey], old[caKeyKey]

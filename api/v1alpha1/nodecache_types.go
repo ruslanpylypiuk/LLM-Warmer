@@ -68,6 +68,10 @@ type NodeCacheStatus struct {
 	CapacityBytes int64 `json:"capacityBytes,omitempty"`
 	// +optional
 	FreeBytes int64 `json:"freeBytes,omitempty"`
+	// ReservedBytes is the space partial downloads hold beyond their fetched chunks: the agent preallocates each file
+	// it starts fetching, so freeBytes already excludes it.
+	// +optional
+	ReservedBytes int64 `json:"reservedBytes,omitempty"`
 	// +optional
 	IO *NodeIO `json:"io,omitempty"`
 	// +optional

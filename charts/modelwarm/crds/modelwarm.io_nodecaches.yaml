@@ -181,6 +181,12 @@ spec:
                 - diskReadBps
                 - mirrorReadBps
                 type: object
+              reservedBytes:
+                description: |-
+                  ReservedBytes is the space partial downloads hold beyond their fetched chunks: the agent preallocates each file
+                  it starts fetching, so freeBytes already excludes it.
+                format: int64
+                type: integer
               revisions:
                 items:
                   properties:
