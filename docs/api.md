@@ -41,7 +41,7 @@ Conditions:
 
 | Type | Meaning |
 |---|---|
-| `Resolved` | `True` (`Resolved`) once the source resolved to a commit with this namespace's own token. `False` with `Unauthorized`, `NotFound`, `RateLimited` or `Error` otherwise. On `Unauthorized` and `NotFound` the namespace leaves the revision's `authorizedNamespaces` at once, so new pods and mounts are refused, but the cache keeps `resolvedRevision`, and the nodes keep the files, until the condition has been `False` for 24 hours. The other failures keep `resolvedRevision` for good, so a rate limit never pulls a model off its nodes. |
+| `Resolved` | `True` (`Resolved`) once the source resolved to a commit with this namespace's own token. `False` with `Unauthorized`, `NotFound`, `RateLimited` or `Error` otherwise. `Error` covers a `ModelRevision` the API server refused to create too, such as one with more files than `spec.files` allows, with the API server's message. On `Unauthorized` and `NotFound` the namespace leaves the revision's `authorizedNamespaces` at once, so new pods and mounts are refused, but the cache keeps `resolvedRevision`, and the nodes keep the files, until the condition has been `False` for 24 hours. The other failures keep `resolvedRevision` for good, so a rate limit never pulls a model off its nodes. |
 | `Ready` | `True` (`Ready`) when `nodes.ready == nodes.desired > 0`. `False` with `Warming` while some counted node is not Ready (a `Failed` one included), `NoNodes` when no node matches that can take the revision, and `Pending` until the cache has a resolved revision that nodes can fetch: one that is mirrored when the controller mirrors, otherwise one whose `status.origin` is set (see [Placement](#placement)). |
 
 `kubectl get mc` shows Revision, Desired, Ready, and Age.
@@ -58,8 +58,8 @@ The name must be a DNS-1123 label (at most 63 characters of `a-z`, `0-9`, and `-
 |---|---|---|
 | `source.huggingFace.repo` | string, required | The repo id, `owner/name`. |
 | `source.huggingFace.commit` | string, required | The full 40-character commit hash. |
-| `files[]` | list, at most 10000, keyed by `path` | The manifest. |
-| `files[].path` | string, required | Slash-separated, relative to the revision root. |
+| `files[]` | list, at most 400, keyed by `path` | The manifest. With `path` at most 255 characters, the largest revision fits in etcd's 1.5 MiB limit on an object. A repo with more files needs `include` on its `ModelCache`. |
+| `files[].path` | string, at most 255 characters | Slash-separated, relative to the revision root. |
 | `files[].size` | int64, at least 0 | The size in bytes. |
 | `files[].digest` | string, required | `sha256:<64 hex>` for LFS files, `gitsha1:<40 hex>` (the git blob id) for the rest. |
 | `manifestDigest` | string, required | `sha256:<64 hex>` over the canonical file list. |

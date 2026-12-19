@@ -53,7 +53,9 @@ spec:
           spec:
             properties:
               files:
-                description: Files is the manifest, one entry per file, keyed by path.
+                description: |-
+                  Files is the manifest, one entry per file, keyed by path. With path, its bound keeps the largest revision within
+                  etcd's 1.5 MiB limit on an object.
                 items:
                   properties:
                     digest:
@@ -64,7 +66,7 @@ spec:
                     path:
                       description: Path is slash-separated and relative to the revision
                         root.
-                      maxLength: 1024
+                      maxLength: 255
                       minLength: 1
                       type: string
                     size:
@@ -76,7 +78,7 @@ spec:
                   - path
                   - size
                   type: object
-                maxItems: 10000
+                maxItems: 400
                 type: array
                 x-kubernetes-list-map-keys:
                 - path

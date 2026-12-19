@@ -1,8 +1,15 @@
 package v1alpha1
 
 import (
+	"encoding/json"
+	"math"
+	"os"
 	"strings"
 	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/yaml"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 )
@@ -73,5 +80,98 @@ func TestManifestRejects(t *testing.T) {
 				t.Fatal("Manifest succeeded, want error")
 			}
 		})
+	}
+}
+
+const (
+	// etcdLimit is the largest request etcd takes by default (--max-request-bytes), so the largest object it stores.
+	etcdLimit = 1536 << 10
+	// statusRoom is left for what the API server and the controller add later: metadata, and the status, which holds a
+	// few conditions, the mirror's URI, and one entry per authorized namespace.
+	statusRoom = 64 << 10
+)
+
+// expanding are characters that JSON writes as a 6-byte escape, \u00XX, and a managedFields key, which escapes that
+// escape, as 7 bytes. No other character takes more.
+var expanding = []rune("\x01\x02\x03\x04\x05\x06\x07\x0b\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f")
+
+// bounds is the part of a CRD's OpenAPI schema that bounds an object's size.
+type bounds struct {
+	MaxItems   int               `json:"maxItems"`
+	MaxLength  int               `json:"maxLength"`
+	Items      *bounds           `json:"items"`
+	Properties map[string]bounds `json:"properties"`
+}
+
+// The largest ModelRevision the CRD admits, stored with the managedFields the API server records when the controller
+// creates it, fits in etcd with room left for its status.
+func TestLargestRevisionFitsInEtcd(t *testing.T) {
+	b, err := os.ReadFile("../../charts/modelwarm/crds/modelwarm.io_modelrevisions.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crd struct {
+		Spec struct {
+			Versions []struct {
+				Schema struct {
+					OpenAPIV3Schema bounds `json:"openAPIV3Schema"`
+				} `json:"schema"`
+			} `json:"versions"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(b, &crd); err != nil {
+		t.Fatal(err)
+	}
+	spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+	files := spec.Properties["files"]
+	maxPath, maxRepo := files.Items.Properties["path"].MaxLength, spec.Properties["source"].Properties["huggingFace"].Properties["repo"].MaxLength
+	if files.MaxItems == 0 || maxPath == 0 || maxRepo == 0 {
+		t.Fatalf("the CRD does not bound spec.files (maxItems %d), their path (maxLength %d), or the repo (maxLength %d)", files.MaxItems, maxPath, maxRepo)
+	}
+
+	rev := ModelRevision{
+		TypeMeta: metav1.TypeMeta{APIVersion: GroupVersion.String(), Kind: "ModelRevision"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "hf-" + strings.Repeat("f", 60), UID: "8e0a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8",
+			ResourceVersion: "18446744073709551615", Generation: math.MaxInt64, CreationTimestamp: metav1.Now(),
+		},
+		Spec: ModelRevisionSpec{
+			Source:         RevisionSource{HuggingFace: &HuggingFaceCommit{Repo: strings.Repeat("a", maxRepo), Commit: strings.Repeat("0", 40)}},
+			ManifestDigest: weightsDigest,
+		},
+	}
+	managed := fieldpath.NewSet(
+		fieldpath.MakePathOrDie("spec", "source", "huggingFace", "repo"),
+		fieldpath.MakePathOrDie("spec", "source", "huggingFace", "commit"),
+		fieldpath.MakePathOrDie("spec", "manifestDigest"),
+	)
+	for i := range files.MaxItems {
+		path := make([]rune, maxPath)
+		for j, n := 0, i; j < maxPath; j, n = j+1, n/len(expanding) {
+			path[j] = expanding[n%len(expanding)]
+		}
+		rev.Spec.Files = append(rev.Spec.Files, RevisionFile{Path: string(path), Size: math.MaxInt64, Digest: weightsDigest})
+		key := fieldpath.KeyByFields("path", string(path))
+		managed.Insert(fieldpath.MakePathOrDie("spec", "files", key))
+		for _, f := range []string{"digest", "path", "size"} {
+			managed.Insert(fieldpath.MakePathOrDie("spec", "files", key, f))
+		}
+	}
+	fields, err := managed.ToJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := metav1.Now()
+	rev.ManagedFields = []metav1.ManagedFieldsEntry{{
+		Manager: "modelwarm-controller", Operation: metav1.ManagedFieldsOperationUpdate, APIVersion: GroupVersion.String(),
+		Time: &now, FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(string(fields)),
+	}}
+	stored, err := json.Marshal(rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d files with %d-character paths take %d bytes", files.MaxItems, maxPath, len(stored))
+	if n := len(stored) + statusRoom; n > etcdLimit {
+		t.Errorf("with %d bytes for the status that makes %d, over etcd's %d", statusRoom, n, etcdLimit)
 	}
 }

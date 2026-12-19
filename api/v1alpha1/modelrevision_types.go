@@ -31,11 +31,12 @@ type ModelRevisionSpec struct {
 	// +required
 	Source RevisionSource `json:"source"`
 
-	// Files is the manifest, one entry per file, keyed by path.
+	// Files is the manifest, one entry per file, keyed by path. With path, its bound keeps the largest revision within
+	// etcd's 1.5 MiB limit on an object.
 	// +required
 	// +listType=map
 	// +listMapKey=path
-	// +kubebuilder:validation:MaxItems=10000
+	// +kubebuilder:validation:MaxItems=400
 	Files []RevisionFile `json:"files"`
 
 	// ManifestDigest is the sha256 of the canonical file list, as internal/manifest computes it.
@@ -65,7 +66,7 @@ type RevisionFile struct {
 	// Path is slash-separated and relative to the revision root.
 	// +required
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=1024
+	// +kubebuilder:validation:MaxLength=255
 	Path string `json:"path"`
 	// +required
 	// +kubebuilder:validation:Minimum=0

@@ -119,9 +119,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	logger := log.FromContext(ctx)
 	if p.create != nil {
 		if err := r.Client.Create(ctx, p.create); err != nil && !apierrors.IsAlreadyExists(err) {
-			return ctrl.Result{}, err
+			// The cache cannot bind to a revision the API server refused, as one with too many files: its status says
+			// why, as for a failed resolve.
+			o.res = resolution{err: fmt.Errorf("create ModelRevision %s: %w", p.create.Name, err)}
+			p = decide(o)
+		} else {
+			logger.Info("created revision", "revision", p.create.Name, "commit", o.res.commit)
 		}
-		logger.Info("created revision", "revision", p.create.Name, "commit", o.res.commit)
 	}
 	if p.deauthorize != "" {
 		if err := setAuthorized(ctx, r.Client, r.APIReader, p.deauthorize, c.Namespace, false); err != nil {
