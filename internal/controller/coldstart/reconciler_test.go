@@ -253,6 +253,25 @@ func TestReportsAPodOnce(t *testing.T) {
 	}
 }
 
+// The Ready condition only has seconds: Ready at 100 s may be up to 100.999 s, and the engine can log its last phase in
+// between.
+func TestALogLineInReadysSecondCounts(t *testing.T) {
+	e := newEnv(t, modelCache(), vllmPod())
+	e.log = vllmLog + "2026-12-14T10:01:40.200Z INFO init engine (profile, create kv cache, warmup model) took 15.50 seconds\n"
+	e.mustReconcile()
+
+	// engine-init ends at Ready, not 0.2 s past it, so that the phases still add up to the total.
+	want := map[coldstart.Phase]float64{"scheduling": 2, "image-pull": 6, "init": 0, "pod-setup": 2,
+		"runtime-import": 20, "weight-load": 20, "engine-init": 15.3, "engine-other": 34.7, "ready-wait": 0}
+	b := e.breakdown()
+	if b.TotalSeconds != 100 || !maps.Equal(b.PhaseSeconds, want) {
+		t.Errorf("annotation = %+v, want 100 s in %v", b, want)
+	}
+	if count, sum := e.observed(); count["engine-init"] != 1 || sum["engine-init"] != 15.3 {
+		t.Errorf("engine-init: %d pods, %v s; want 1 pod, 15.3 s", count["engine-init"], sum["engine-init"])
+	}
+}
+
 // The informer can still hold the pod from before the annotation when the next event about it is handled.
 func TestStaleCopyIsNotReportedTwice(t *testing.T) {
 	e := newEnv(t, modelCache(), vllmPod())
