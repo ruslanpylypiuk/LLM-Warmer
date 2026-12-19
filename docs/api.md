@@ -109,7 +109,7 @@ The agent writes status at most once every 5 seconds while any fetch runs. Other
 | Field | Meaning |
 |---|---|
 | `capacityBytes`, `freeBytes` | The size and free space of the store's filesystem. |
-| `io.diskReadBps` | Sustained read throughput of the store's disk, in bytes per second. At startup, the agent reads a 1 GiB probe file in the store root (`.probe`, written once and kept) with `O_DIRECT`, as 4 sequential streams of 1 MiB reads. It re-reads the file for 8 seconds and reports the last pass, because some disks read faster for a short while after being idle. Absent on systems without `O_DIRECT`. |
+| `io.diskReadBps` | Sustained read throughput of the store's disk, in bytes per second. After it starts, the agent reads a 1 GiB probe file in the store root (`.probe`, written once and kept) with `O_DIRECT`, as 4 sequential streams of 1 MiB reads, and starts no fetch meanwhile. It re-reads the file for 8 seconds and reports the last pass, because some disks read faster for a short while after being idle. A restart keeps the number already here and skips the probe, unless the store root has no `.probe`, as on a new disk. Absent on systems without `O_DIRECT`. |
 | `io.mirrorReadBps` | Read throughput from the mirror, in bytes per second. The agent reads up to 512 MiB of the largest file of any mirrored revision in its spec, as `--workers` concurrent ranged reads. It does this once per start, before its first fetch. Absent when no `Mirror` entry's revision is mirrored, as in direct mode. |
 | `io.measuredAt` | When the last of the two was measured. |
 | `revisions[]` | One entry per `spec.revisions[]`, in spec order. A revision that leaves the spec loses its entry, and its files are deleted, unless a pod still mounts it. Then it keeps an entry after the spec's, with `inUse` and the message `not in spec; kept until no pod mounts it`, and its files are deleted after the last pod unmounts it. No new pod can mount it. |
@@ -186,7 +186,7 @@ The volume is a read-only view of the revision's directory, the files at their m
 | Code | Why |
 |---|---|
 | `InvalidArgument` | `readOnly` is not `true`, the volume is a block volume, or `revision` is not a valid revision name. |
-| `PermissionDenied` | The pod's namespace is not in `authorizedNamespaces` of that revision in this node's `NodeCache.spec`, or the revision is not in the spec. This is checked first, so it does not tell whether the revision is on the node. |
+| `PermissionDenied` | The pod's namespace is not in `authorizedNamespaces` of that revision in this node's `NodeCache.spec`, or the revision is not in the spec. This is checked first, so it does not tell whether the revision is on the node, and again after waiting for a fetch, so access taken away meanwhile still refuses the mount. |
 | `FailedPrecondition` | The revision is in the spec but not complete on this node yet, and its files are not being fetched at this moment. The kubelet retries. |
 | `DeadlineExceeded` | The revision is being fetched, and the kubelet stopped waiting (after 2 minutes). It calls again, with a pause that grows to about 2 minutes. A pod whose call is waiting when the fetch ends starts at once; one that is in a pause starts after it. |
 

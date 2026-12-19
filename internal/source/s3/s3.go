@@ -84,6 +84,26 @@ func LoadClient(ctx context.Context) (*s3api.Client, error) {
 	return s3api.NewFromConfig(cfg, func(o *s3api.Options) { o.DisableLogOutputChecksumValidationSkipped = true }), nil
 }
 
+// LazyClient returns a getter that calls load at its first use, so a node that never reads a mirror needs no cloud
+// configuration. It keeps the client once a load succeeds, and loads again after a failure.
+func LazyClient(load func() (*s3api.Client, error)) func() (*s3api.Client, error) {
+	var mu sync.Mutex
+	var client *s3api.Client
+	return func() (*s3api.Client, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if client != nil {
+			return client, nil
+		}
+		c, err := load()
+		if err != nil {
+			return nil, err
+		}
+		client = c
+		return c, nil
+	}
+}
+
 // Bucket reads and writes the blobs under one Location. It is safe for concurrent use.
 type Bucket struct {
 	client   *s3api.Client
