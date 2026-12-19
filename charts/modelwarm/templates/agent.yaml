@@ -5,8 +5,9 @@ metadata:
   labels: {{- include "modelwarm.labels" . | nindent 4 }}
 ---
 # The agent reads its own NodeCache (its cache is limited to it by a field selector) and the ModelRevisions, and
-# writes only that NodeCache's status, and Events about it. Its Role below adds the token Secrets when it reads
-# Hugging Face itself. With a mirror it reads the mirror with the node's cloud identity and gets no Secrets.
+# writes only that NodeCache's status, and Events about it. Its Role below, in the node namespace, adds its reader pods
+# and, when it reads Hugging Face itself, the token copies. With a mirror it reads the mirror with the node's cloud
+# identity and gets no Secrets.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -32,11 +33,14 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: modelwar
 subjects:
   - {kind: ServiceAccount, name: modelwarm-agent, namespace: {{ .Release.Namespace }}}
 ---
-# Warm-on-mount: the agent runs a reader pod on its own node, in its own namespace, and deletes it when it finishes.
+# Warm-on-mount: the agent runs a reader pod on its own node and deletes it when it finishes. Root on any GPU node holds
+# this token, and a pod may run as any service account of its namespace, so these rights are in the node namespace
+# only, which holds nothing else. The policy in node-namespace.yaml limits the pods the agent creates to readers.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: modelwarm-agent
+  namespace: {{ include "modelwarm.nodeNamespace" . }}
   labels: {{- include "modelwarm.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
@@ -55,6 +59,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: modelwarm-agent
+  namespace: {{ include "modelwarm.nodeNamespace" . }}
   labels: {{- include "modelwarm.labels" . | nindent 4 }}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: modelwarm-agent}
 subjects:
@@ -96,16 +101,11 @@ spec:
             # Warm-on-mount: reader pods run this image's "warm" subcommand over a read-only hostPath of the revision.
             - --warm-image={{ include "modelwarm.image" (dict "root" . "name" "agent") }}
             - --store-host-dir={{ .Values.agent.storeHostPath }}
+            # Reader pods go in this namespace, and the token Secrets the controller copies for nodes are there.
+            - --namespace={{ include "modelwarm.nodeNamespace" . }}
           env:
             - name: NODE_NAME
               valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
-            # Reader pods go in this namespace, owned by this pod, and so do the token Secrets the controller copies.
-            - name: POD_NAMESPACE
-              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
-            - name: POD_NAME
-              valueFrom: {fieldRef: {fieldPath: metadata.name}}
-            - name: POD_UID
-              valueFrom: {fieldRef: {fieldPath: metadata.uid}}
           ports: [{name: health, containerPort: 8081}, {name: metrics, containerPort: 8080}]
           {{- include "modelwarm.probes" . | nindent 10 }}
           resources: {{- toYaml .Values.agent.resources | nindent 12 }}

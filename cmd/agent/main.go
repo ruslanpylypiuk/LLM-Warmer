@@ -20,10 +20,8 @@ import (
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -46,11 +44,11 @@ import (
 var version = "dev"
 
 type options struct {
-	healthAddr, metricsAddr                             string
-	storeDir, nodeName, csiSocket, kubeletDir           string
-	workers                                             int
-	warmImage, storeHostDir, namespace, podName, podUID string
-	hfEndpoint                                          string
+	healthAddr, metricsAddr                   string
+	storeDir, nodeName, csiSocket, kubeletDir string
+	workers                                   int
+	warmImage, storeHostDir, namespace        string
+	hfEndpoint                                string
 }
 
 func main() {
@@ -74,9 +72,7 @@ func main() {
 	flag.StringVar(&o.kubeletDir, "kubelet-dir", "/var/lib/kubelet", "the kubelet's root dir, mounted at the same path in the agent")
 	flag.StringVar(&o.warmImage, "warm-image", "", "agent image that reader pods run to warm a mounted revision; empty turns warming off")
 	flag.StringVar(&o.storeHostDir, "store-host-dir", "", "--store-dir as a path on the node, which reader pods mount; required with --warm-image")
-	flag.StringVar(&o.namespace, "namespace", os.Getenv("POD_NAMESPACE"), "the agent's namespace, which holds its reader pods and the credentials Secrets its NodeCache names")
-	flag.StringVar(&o.podName, "pod-name", os.Getenv("POD_NAME"), "the agent's pod, which owns its reader pods")
-	flag.StringVar(&o.podUID, "pod-uid", os.Getenv("POD_UID"), "the agent pod's UID")
+	flag.StringVar(&o.namespace, "namespace", "", "namespace that holds the reader pods and the credentials Secrets its NodeCache names. The agent may create pods there, so it must not be the controller's")
 	flag.Parse()
 	if err := run(o); err != nil {
 		slog.Error("agent exited", "err", err)
@@ -120,9 +116,6 @@ func run(o options) error {
 		return err
 	}
 	warmCfg := warm.Config{NodeName: o.nodeName, Namespace: o.namespace, Image: o.warmImage, StoreDir: o.storeDir, HostStoreDir: o.storeHostDir}
-	if o.podName != "" && o.podUID != "" {
-		warmCfg.Owner = &metav1.OwnerReference{APIVersion: "v1", Kind: "Pod", Name: o.podName, UID: types.UID(o.podUID)}
-	}
 	byObject := map[client.Object]cache.ByObject{
 		&v1alpha1.NodeCache{}: {Field: fields.OneTermEqualSelector("metadata.name", o.nodeName)},
 	}

@@ -1,0 +1,86 @@
+{{- $ns := include "modelwarm.nodeNamespace" . -}}
+{{- $agent := printf "system:serviceaccount:%s:modelwarm-agent" .Release.Namespace -}}
+{{- $revisions := printf "%s/revisions/" (trimSuffix "/" .Values.agent.storeHostPath) -}}
+# The agent's token is on every GPU node, so root on one of them holds it. It may create pods and, without a mirror,
+# read Secrets here and nowhere else. A pod may run as any service account of its namespace, so this one holds no
+# service account but the default, which has no rights, and no Secret but the token copies agents read anyway.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns }}
+  labels:
+    {{- include "modelwarm.labels" . | nindent 4 }}
+    # A reader mounts a hostPath, which no Pod Security level below privileged admits. The policy below limits what
+    # the agent creates here.
+    pod-security.kubernetes.io/enforce: privileged
+---
+# A pod the agent creates in the node namespace must be a reader: on the agent's own node, running the agent image's
+# warm subcommand as a non-root user with no privileges, no service account token, and only read-only hostPaths of
+# revisions in the store. A stolen agent token then starts nothing the agent could not run on its own node.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: modelwarm-readers
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [""], apiVersions: [v1], operations: [CREATE], resources: [pods]}
+  matchConditions:
+    - name: by-the-agent
+      expression: request.userInfo.username == {{ $agent | toJson }}
+  variables:
+    # The node of the pod whose token made the request, which the API server adds for a token bound to a pod.
+    - name: node
+      expression: >-
+        has(request.userInfo.extra) && 'authentication.kubernetes.io/node-name' in request.userInfo.extra
+        ? request.userInfo.extra['authentication.kubernetes.io/node-name'][0] : ''
+  validations:
+    - expression: variables.node != '' && has(object.spec.nodeName) && object.spec.nodeName == variables.node
+      message: the agent may start a reader only on its own node
+    - expression: >-
+        !(has(object.spec.hostNetwork) && object.spec.hostNetwork) && !(has(object.spec.hostPID) && object.spec.hostPID)
+        && !(has(object.spec.hostIPC) && object.spec.hostIPC)
+      message: a reader may not use the node's namespaces
+    - expression: >-
+        has(object.spec.securityContext) && has(object.spec.securityContext.runAsNonRoot)
+        && object.spec.securityContext.runAsNonRoot
+      message: a reader must run as non-root
+    - expression: >-
+        has(object.spec.volumes) && object.spec.volumes.all(v, has(v.hostPath)
+        && v.hostPath.path.startsWith({{ $revisions | toJson }}) && !v.hostPath.path.contains('..'))
+      message: a reader may mount only hostPaths of revisions in the store, and no service account token
+    - expression: >-
+        !has(object.spec.initContainers) || size(object.spec.initContainers) == 0
+      message: a reader has no init containers
+    - expression: >-
+        object.spec.containers.all(c, c.image == {{ include "modelwarm.image" (dict "root" . "name" "agent") | toJson }}
+        && !has(c.command) && has(c.args) && size(c.args) > 0 && c.args[0] == 'warm'
+        && !has(c.env) && !has(c.envFrom) && !has(c.ports))
+      message: a reader runs the agent image's warm subcommand, with no environment and no ports
+    - expression: >-
+        object.spec.containers.all(c, !has(c.volumeMounts) || c.volumeMounts.all(m, has(m.readOnly) && m.readOnly))
+      message: a reader mounts its volumes read-only
+    - expression: >-
+        object.spec.containers.all(c, has(c.securityContext)
+        && has(c.securityContext.allowPrivilegeEscalation) && !c.securityContext.allowPrivilegeEscalation
+        && !(has(c.securityContext.privileged) && c.securityContext.privileged)
+        && !(has(c.securityContext.runAsNonRoot) && !c.securityContext.runAsNonRoot)
+        && !(has(c.securityContext.runAsUser) && c.securityContext.runAsUser == 0)
+        && has(c.securityContext.capabilities) && has(c.securityContext.capabilities.drop)
+        && 'ALL' in c.securityContext.capabilities.drop
+        && !(has(c.securityContext.capabilities.add) && size(c.securityContext.capabilities.add) > 0))
+      message: a reader drops every capability and may not gain privileges
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: modelwarm-readers
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+spec:
+  policyName: modelwarm-readers
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: {{ $ns }}}

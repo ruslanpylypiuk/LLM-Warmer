@@ -1,7 +1,8 @@
 // Package mirror gives each ModelRevision what nodes need to fetch it. When the controller mirrors, a Job copies the
 // revision from its origin into the regional mirror bucket once, and nodes read the mirror. Otherwise nodes read the
 // origin, and the revision's status.origin names the token Secret they send. A gated repo's token is copied from a
-// ModelCache in an authorized namespace into that Secret, in the controller's namespace, for the Job or the nodes.
+// ModelCache in an authorized namespace into that Secret, in the controller's namespace for the Job, or in the node
+// namespace for the nodes.
 package mirror
 
 import (

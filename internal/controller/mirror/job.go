@@ -20,8 +20,11 @@ import (
 // then say how mirror Jobs run.
 type Config struct {
 	Location s3.Location
-	// Namespace holds the token Secrets and the Jobs: the controller's own.
+	// Namespace holds the Jobs and the token Secrets they read: the controller's own.
 	Namespace string
+	// NodeNamespace holds the token Secrets that nodes read when the controller does not mirror. Agents may create pods
+	// and read Secrets there, so it holds nothing else.
+	NodeNamespace string
 	// Image is a controller image. The Job runs its "mirror" subcommand.
 	Image string
 	// ServiceAccount may read ModelRevisions, and on EKS carries the IAM role that may write the bucket.
@@ -33,6 +36,16 @@ type Config struct {
 
 // Mirroring reports whether the controller copies revisions into the regional mirror for nodes to read.
 func (c Config) Mirroring() bool { return c.Location.Bucket != "" }
+
+// tokenNamespaces returns where a revision's token copy lives, next to what reads it: the Jobs when the controller
+// mirrors, the nodes otherwise. A copy in the other namespace is stale, left by a mode switch or by an older
+// controller that kept the nodes' copies in its own namespace.
+func (c Config) tokenNamespaces() (home, stale string) {
+	if c.Mirroring() {
+		return c.Namespace, c.NodeNamespace
+	}
+	return c.NodeNamespace, c.Namespace
+}
 
 const (
 	LabelRevision = "modelwarm.io/revision"
@@ -62,11 +75,11 @@ func JobName(rev string) string {
 	return prefix + hex.EncodeToString(sum[:8])
 }
 
-// TokenSecretName is the Secret, in Config.Namespace, that holds the revision's origin token for its mirror Job, or
-// for the nodes when the controller does not mirror.
+// TokenSecretName is the Secret that holds the revision's origin token: in Config.Namespace for its mirror Job, or in
+// Config.NodeNamespace for the nodes when the controller does not mirror.
 func TokenSecretName(rev string) string { return "mw-cred-" + rev }
 
-// ownedBy makes the revision own an object in the controller's namespace, so deleting the revision deletes it. A
+// ownedBy makes the revision own a namespaced object, so deleting the revision deletes it. A
 // namespaced object may have a cluster-scoped owner. blockOwnerDeletion stays unset, which needs no finalizer rights.
 func ownedBy(rev *v1alpha1.ModelRevision) []metav1.OwnerReference {
 	return []metav1.OwnerReference{{
@@ -149,8 +162,10 @@ func jobFor(cfg Config, rev *v1alpha1.ModelRevision, withToken bool) *batchv1.Jo
 }
 
 func tokenSecret(cfg Config, rev *v1alpha1.ModelRevision, token []byte) *corev1.Secret {
+	om := objectMeta(cfg, TokenSecretName(rev.Name), rev)
+	om.Namespace, _ = cfg.tokenNamespaces()
 	return &corev1.Secret{
-		ObjectMeta: objectMeta(cfg, TokenSecretName(rev.Name), rev),
+		ObjectMeta: om,
 		Type:       corev1.SecretTypeOpaque,
 		Data:       map[string][]byte{TokenKey: token},
 	}

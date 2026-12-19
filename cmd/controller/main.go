@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -42,11 +43,15 @@ import (
 
 var version = "dev"
 
-const inClusterNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+const (
+	inClusterNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+	cacheSyncWait          = 200 * time.Millisecond
+)
 
 type options struct {
 	healthAddr, metricsAddr    string
-	namespace, hfEndpoint      string
+	namespace, nodeNamespace   string
+	hfEndpoint                 string
 	revisionTTL                time.Duration
 	mirrorBucket, mirrorPrefix string
 	mirrorImage, mirrorSA      string
@@ -69,7 +74,8 @@ func main() {
 	var o options
 	flag.StringVar(&o.healthAddr, "health-addr", ":8081", "address for /healthz and /readyz")
 	flag.StringVar(&o.metricsAddr, "metrics-addr", ":8080", "address for /metrics, over plain HTTP; 0 turns it off")
-	flag.StringVar(&o.namespace, "namespace", "", "the controller's namespace, which holds its leader-election Lease, the token Secrets that nodes or mirror Jobs read, and mirror Jobs; empty means the pod's own namespace")
+	flag.StringVar(&o.namespace, "namespace", "", "the controller's namespace, which holds its leader-election Lease, mirror Jobs and the token Secrets they read; empty means the pod's own namespace")
+	flag.StringVar(&o.nodeNamespace, "node-namespace", "", "the namespace where agents run reader pods and read the token Secrets of nodes that fetch from the origin. Agents may create pods there, so it must hold nothing else; empty means <namespace>-node")
 	flag.StringVar(&o.hfEndpoint, "hf-endpoint", hf.DefaultBaseURL, "Hugging Face endpoint")
 	flag.DurationVar(&o.revisionTTL, "revision-ttl", time.Hour, "how long a ModelRevision that no ModelCache uses is kept before it is deleted")
 	flag.StringVar(&o.mirrorBucket, "mirror-bucket", "", "S3 bucket, in the nodes' region, that holds the regional mirror, which nodes then fetch from; empty turns mirroring off, and nodes fetch from Hugging Face")
@@ -98,10 +104,14 @@ func scheme() *runtime.Scheme {
 	return s
 }
 
-// mirrorConfig parses the mirror flags. Mirroring is off, and the Config holds only the namespace, without a bucket.
+// mirrorConfig parses the mirror flags. Mirroring is off, and the Config holds only the namespaces, without a bucket.
 func mirrorConfig(o options, namespace string) (mirror.Config, error) {
+	nodeNamespace := cmp.Or(o.nodeNamespace, namespace+"-node")
+	if nodeNamespace == namespace {
+		return mirror.Config{}, errors.New("--node-namespace must differ from --namespace: agents may create pods there, as any of its service accounts")
+	}
 	if o.mirrorBucket == "" {
-		return mirror.Config{Namespace: namespace}, nil
+		return mirror.Config{Namespace: namespace, NodeNamespace: nodeNamespace}, nil
 	}
 	if o.mirrorImage == "" {
 		return mirror.Config{}, errors.New("--mirror-image is required with --mirror-bucket")
@@ -110,7 +120,7 @@ func mirrorConfig(o options, namespace string) (mirror.Config, error) {
 	if err != nil {
 		return mirror.Config{}, err
 	}
-	cfg := mirror.Config{Location: loc, Namespace: namespace, Image: o.mirrorImage, ServiceAccount: o.mirrorSA, HFEndpoint: o.hfEndpoint}
+	cfg := mirror.Config{Location: loc, Namespace: namespace, NodeNamespace: nodeNamespace, Image: o.mirrorImage, ServiceAccount: o.mirrorSA, HFEndpoint: o.hfEndpoint}
 	if o.mirrorNodeSelector != "" {
 		if err := json.Unmarshal([]byte(o.mirrorNodeSelector), &cfg.NodeSelector); err != nil {
 			return mirror.Config{}, fmt.Errorf("--mirror-node-selector: %w", err)
@@ -172,7 +182,7 @@ func run(o options) error {
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		return err
 	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+	if err := mgr.AddReadyzCheck("caches", cachesSynced(mgr.GetCache())); err != nil {
 		return err
 	}
 	ctx := ctrl.SetupSignalHandler()
@@ -216,13 +226,27 @@ func run(o options) error {
 			return fmt.Errorf("pod webhook: %w", err)
 		}
 	}
-	slog.Info("modelwarm controller starting", "version", version, "namespace", namespace, "hfEndpoint", o.hfEndpoint,
+	slog.Info("modelwarm controller starting", "version", version, "namespace", namespace, "nodeNamespace", mirrorCfg.NodeNamespace, "hfEndpoint", o.hfEndpoint,
 		"revisionTTL", o.revisionTTL, "mirror", mirrorURI, "nodesFetchFrom", src, "webhook", o.webhookName != "", "coldstartReadLogs", o.coldstartReadLogs)
 	return mgr.Start(ctx)
 }
 
+// cachesSynced fails until the manager's informers have synced. The manager starts its HTTP servers, the webhook's
+// included, before its caches, and a webhook read before the sync waits for it past the admission request's timeout.
+// The check answers within cacheSyncWait, well inside the kubelet's probe timeout.
+func cachesSynced(c interface{ WaitForCacheSync(context.Context) bool }) healthz.Checker {
+	return func(req *http.Request) error {
+		ctx, cancel := context.WithTimeout(req.Context(), cacheSyncWait)
+		defer cancel()
+		if !c.WaitForCacheSync(ctx) {
+			return errors.New("informer caches have not synced")
+		}
+		return nil
+	}
+}
+
 // setupWebhook serves the pod webhook on every replica. The certificate is ready before the server starts, and the
-// replica reports ready once the server answers.
+// replica reports ready once the server answers and, through the caches check, the informers it reads have synced.
 func setupWebhook(ctx context.Context, mgr ctrl.Manager, certs *webhook.Certs) error {
 	certs.Reader, certs.Writer = mgr.GetAPIReader(), mgr.GetClient()
 	if err := certs.Sync(ctx); err != nil {

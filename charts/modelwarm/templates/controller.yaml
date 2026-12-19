@@ -70,9 +70,9 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: modelwar
 subjects:
   - {kind: ServiceAccount, name: modelwarm-controller, namespace: {{ .Release.Namespace }}}
 ---
-# Mirror Jobs, and the token Secrets that the Jobs or the nodes read, live in the controller's own namespace. The
-# controller reads a copy by name to compare it with its source, so it needs no list or watch. The webhook's certificate
-# is a Secret here too.
+# Mirror Jobs, and the token Secrets they read, live in the controller's own namespace. The controller reads a copy by
+# name to compare it with its source, so it needs no list or watch. The webhook's certificate is a Secret here too. It
+# also deletes the nodes' token copies that controllers kept here before the node namespace existed.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -90,6 +90,29 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: modelwarm-controller
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: modelwarm-controller}
+subjects:
+  - {kind: ServiceAccount, name: modelwarm-controller, namespace: {{ .Release.Namespace }}}
+---
+# The token Secrets that nodes read when they fetch from Hugging Face, in the namespace the agents read them from. With
+# a mirror the controller only deletes copies left from before it was turned on.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: modelwarm-controller
+  namespace: {{ include "modelwarm.nodeNamespace" . }}
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, create, update, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: modelwarm-controller
+  namespace: {{ include "modelwarm.nodeNamespace" . }}
   labels: {{- include "modelwarm.labels" . | nindent 4 }}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: modelwarm-controller}
 subjects:
@@ -144,6 +167,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - --namespace={{ .Release.Namespace }}
+            - --node-namespace={{ include "modelwarm.nodeNamespace" . }}
             - --hf-endpoint={{ .Values.huggingFace.endpoint }}
             - --webhook-name=modelwarm-webhook
             - --coldstart-read-logs={{ .Values.coldstart.readLogs }}

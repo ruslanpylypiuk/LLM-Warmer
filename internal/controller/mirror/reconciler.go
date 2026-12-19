@@ -80,12 +80,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		logger.Info("deleted failed mirror job", "job", job.Name)
 	}
+	home, stale := r.Config.tokenNamespaces()
 	if p.deleteToken {
-		s := &corev1.Secret{}
-		s.Name, s.Namespace = TokenSecretName(rev.Name), r.Config.Namespace
-		if err := r.Client.Delete(ctx, s); client.IgnoreNotFound(err) != nil {
+		if err := r.deleteToken(ctx, home, rev.Name); err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+	if err := r.deleteToken(ctx, stale, rev.Name); err != nil {
+		return ctrl.Result{}, err
 	}
 	if !equality.Semantic.DeepEqual(rev.Status, p.status) {
 		// Only this reconciler writes mirror and conditions, so a merge patch of them cannot drop another
@@ -97,6 +99,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 	return ctrl.Result{RequeueAfter: p.requeueAfter}, nil
+}
+
+func (r *Reconciler) deleteToken(ctx context.Context, namespace, rev string) error {
+	s := &corev1.Secret{}
+	s.Name, s.Namespace = TokenSecretName(rev), namespace
+	return client.IgnoreNotFound(r.Client.Delete(ctx, s))
 }
 
 // copyToken makes the revision's token Secret hold the cache's token: it creates the Secret, or rewrites it when the
