@@ -118,7 +118,7 @@ The agent writes status at most once every 5 seconds while any fetch runs. Other
 | `revisions[].residentBytes` | For a `Ready` revision, how much of it is in the node's page cache, counted page by page with `mincore`. Refreshed every 30 seconds, and as soon as a warm finishes. |
 | `revisions[].verifiedAt` | When the store marked the revision complete, after verifying every file. |
 | `revisions[].fetchSeconds` | How long the last fetch took. After an agent restart, this covers only the resumed part. |
-| `revisions[].inUse` | How many pods mount the revision. The agent reads it from the node's mount table on every pass, so it survives an agent restart. |
+| `revisions[].inUse` | How many pods mount the revision, counting the reader that warms it while it runs. The agent reads the mounts from the node's mount table and the readers from its watch on them, on every pass, so it survives an agent restart. |
 | `revisions[].message` | A human-readable reason for `Pending` and `Failed`. |
 | `conditions` | Standard conditions, keyed by `type`. |
 

@@ -57,12 +57,17 @@ type PodInfo struct {
 // NodePublishVolume returns, so it must not block.
 type Warmer interface {
 	OnPublish(ctx context.Context, rev manifest.RevisionName, pod PodInfo)
+	// Readers counts the pods it runs that still read each revision. They read it through a hostPath, which the
+	// agent's mount table does not show.
+	Readers() (map[manifest.RevisionName]int32, error)
 }
 
 // NoWarm is the default Warmer: files are read from disk when the engine reads them.
 type NoWarm struct{}
 
 func (NoWarm) OnPublish(context.Context, manifest.RevisionName, PodInfo) {}
+
+func (NoWarm) Readers() (map[manifest.RevisionName]int32, error) { return nil, nil }
 
 type Config struct {
 	NodeName string
@@ -117,13 +122,21 @@ func (s *Server) Serve(ctx context.Context, socket string) error {
 	return g.Serve(lis)
 }
 
-// InUse counts the pods that mount each revision.
+// InUse counts the pods that mount each revision: through this driver, and the warmer's readers.
 func (s *Server) InUse() (map[manifest.RevisionName]int32, error) {
 	t, err := s.mounts()
 	if err != nil {
 		return nil, err
 	}
-	return t.inUse(s.cfg.StoreDir, s.podsDir()), nil
+	readers, err := s.warmer.Readers()
+	if err != nil {
+		return nil, err
+	}
+	n := t.inUse(s.cfg.StoreDir, s.podsDir())
+	for rev, k := range readers {
+		n[rev] += k
+	}
+	return n, nil
 }
 
 func (s *Server) GetPluginInfo(context.Context, *csi.GetPluginInfoRequest) (*csi.GetPluginInfoResponse, error) {

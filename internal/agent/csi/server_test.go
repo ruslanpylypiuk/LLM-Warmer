@@ -75,11 +75,16 @@ type warmCall struct {
 	pod PodInfo
 }
 
-type recordingWarmer struct{ calls []warmCall }
+type recordingWarmer struct {
+	calls   []warmCall
+	readers map[manifest.RevisionName]int32
+}
 
 func (w *recordingWarmer) OnPublish(_ context.Context, rev manifest.RevisionName, pod PodInfo) {
 	w.calls = append(w.calls, warmCall{rev, pod})
 }
+
+func (w *recordingWarmer) Readers() (map[manifest.RevisionName]int32, error) { return w.readers, nil }
 
 type env struct {
 	t        *testing.T
@@ -381,6 +386,27 @@ func TestRemoveRefusedWhileMounted(t *testing.T) {
 	}
 	if _, err := e.st.Path(e.rev); !errors.Is(err, store.ErrNotReady) {
 		t.Errorf("Path after Remove: err = %v, want ErrNotReady", err)
+	}
+}
+
+// A reader reads the revision through a hostPath, which the agent's mount table does not show. It still holds the
+// revision, so the revision must not be removed under it.
+func TestReaderCountsAsInUse(t *testing.T) {
+	e := newEnv(t)
+	e.warmer.readers = map[manifest.RevisionName]int32{e.rev: 1}
+	if n := e.inUse()[e.rev]; n != 1 {
+		t.Fatalf("inUse with a reader and no mount = %d, want 1", n)
+	}
+	if _, err := e.srv.NodePublishVolume(t.Context(), e.publishReq("hf-a", "team-a", "pod-1")); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.inUse()[e.rev]; n != 2 {
+		t.Fatalf("inUse with a reader and a mount = %d, want 2", n)
+	}
+	e.unpublish("pod-1")
+	e.warmer.readers = nil
+	if n := e.inUse()[e.rev]; n != 0 {
+		t.Errorf("inUse after the reader and the mount are gone = %d, want 0", n)
 	}
 }
 
