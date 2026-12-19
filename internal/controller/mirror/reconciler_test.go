@@ -2,6 +2,7 @@ package mirror
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,8 +17,12 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/modelcache"
 )
 
 // nodeNs holds what agents read: the token copies in direct mode.
@@ -226,8 +231,8 @@ func TestDirectModeKeepsTheTokenForNodes(t *testing.T) {
 	cache := tokenCache()
 	e := newEnvWith(t, Config{Namespace: ns, NodeNamespace: nodeNs}, newRevision("team-a"), cache, src, staleCopy(ns))
 
-	if res := e.reconcile(); res.RequeueAfter != 24*time.Hour {
-		t.Errorf("requeueAfter = %v, want the daily token recheck", res.RequeueAfter)
+	if res := e.reconcile(); res.RequeueAfter != TokenResyncInterval {
+		t.Errorf("requeueAfter = %v, want %v", res.RequeueAfter, TokenResyncInterval)
 	}
 	s := e.tokenSecret(nodeNs)
 	if s == nil || string(s.Data[TokenKey]) != "hf_good" {
@@ -264,5 +269,167 @@ func TestDirectModeKeepsTheTokenForNodes(t *testing.T) {
 	}
 	if o := e.revision().Status.Origin; o == nil || o.CredentialsSecret != "" {
 		t.Errorf("status.origin = %+v, want set with no Secret", o)
+	}
+}
+
+func (e *env) reconcileErr() error {
+	e.t.Helper()
+	_, err := e.r.Reconcile(e.ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: revName}})
+	return err
+}
+
+// cacheIn is tokenCache in namespace, naming the Secret hf, key token, there.
+func cacheIn(namespace string) *v1alpha1.ModelCache {
+	c := tokenCache()
+	c.Namespace = namespace
+	return c
+}
+
+func tokenIn(namespace, token string) *corev1.Secret {
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "hf"}, Data: map[string][]byte{"token": []byte(token)}}
+}
+
+// A cache whose Secret is gone, or lacks its key, has no token to lend, so the copy comes from the next authorized
+// cache.
+func TestDirectModeFallsBackToAnotherToken(t *testing.T) {
+	noKey := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "hf"}, Data: map[string][]byte{"other": []byte("x")}}
+	good := tokenIn("team-c", "hf_c")
+	e := newEnvWith(t, Config{Namespace: ns, NodeNamespace: nodeNs}, newRevision("team-a", "team-b", "team-c"),
+		cacheIn("team-a"), cacheIn("team-b"), cacheIn("team-c"), noKey, good)
+
+	if err := e.reconcileErr(); err != nil {
+		t.Fatalf("reconcile: %v; want the token of team-c", err)
+	}
+	if s := e.tokenSecret(nodeNs); s == nil || string(s.Data[TokenKey]) != "hf_c" {
+		t.Fatalf("token copy %+v, want team-c's token", s)
+	}
+	if o := e.revision().Status.Origin; o == nil || o.CredentialsSecret != TokenSecretName(revName) {
+		t.Errorf("status.origin = %+v, want it to name the copy", o)
+	}
+}
+
+// Once no cache's token can be read, the copy goes and placement waits: nodes must not fetch a gated revision without
+// one.
+func TestDirectModeDropsTheCopyWhenNoTokenIsLeft(t *testing.T) {
+	src := tokenIn("team-a", "hf_a")
+	e := newEnvWith(t, Config{Namespace: ns, NodeNamespace: nodeNs}, newRevision("team-a"), cacheIn("team-a"), src)
+	e.reconcile()
+	if err := e.c.Delete(e.ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	err := e.reconcileErr()
+	t.Logf("reconcile with no readable token: %v", err)
+	if err == nil {
+		t.Error("no error reported when no cache's token can be read")
+	}
+	if e.tokenSecret(nodeNs) != nil {
+		t.Error("token copy kept after no cache's token can be read")
+	}
+	if o := e.revision().Status.Origin; o != nil {
+		t.Errorf("status.origin = %+v, want none, so placement waits", o)
+	}
+}
+
+// The mirror Job takes the token of the next authorized cache too, and does not start while none can be read.
+func TestMirrorJobFallsBackToAnotherToken(t *testing.T) {
+	e := newEnv(t, newRevision("team-a", "team-b"), cacheIn("team-a"), cacheIn("team-b"), tokenIn("team-b", "hf_b"))
+	if err := e.reconcileErr(); err != nil {
+		t.Fatalf("reconcile: %v; want the token of team-b", err)
+	}
+	if j := e.job(); j == nil || len(j.Spec.Template.Spec.Volumes) != 1 {
+		t.Fatalf("job %+v, want one that reads the token", j)
+	}
+	if s := e.tokenSecret(ns); s == nil || string(s.Data[TokenKey]) != "hf_b" {
+		t.Errorf("token copy %+v, want team-b's token", s)
+	}
+
+	e = newEnv(t, newRevision("team-a"), cacheIn("team-a"))
+	if err := e.reconcileErr(); err == nil {
+		t.Error("no error reported when no cache's token can be read")
+	}
+	if e.job() != nil {
+		t.Error("a mirror Job started without the token its cache names")
+	}
+}
+
+// A read that fails for another reason than a missing Secret may pass, so it changes nothing and is retried.
+func TestTokenReadErrorKeepsTheCopy(t *testing.T) {
+	cfg := Config{Namespace: ns, NodeNamespace: nodeNs}
+	e := newEnvWith(t, cfg, newRevision("team-a"), cacheIn("team-a"), tokenIn("team-a", "hf_a"))
+	e.reconcile()
+	e.r.APIReader = interceptor.NewClient(e.c.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if key.Namespace == "team-a" {
+				return apierrors.NewServiceUnavailable("etcd is down")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	if err := e.reconcileErr(); err == nil {
+		t.Error("no error when the token could not be read")
+	}
+	if s := e.tokenSecret(nodeNs); s == nil || string(s.Data[TokenKey]) != "hf_a" {
+		t.Errorf("token copy %+v, want it kept", s)
+	}
+	if o := e.revision().Status.Origin; o == nil || o.CredentialsSecret == "" {
+		t.Errorf("status.origin = %+v, want it kept", o)
+	}
+}
+
+func requestNames(reqs []reconcile.Request) []string {
+	var names []string
+	for _, r := range reqs {
+		names = append(names, r.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// A cache that names a token may lend it to any revision of its repo, so its events reach each of them. A cache
+// without a token lends none.
+func TestCacheEventsReachTheRevisionsOfItsRepo(t *testing.T) {
+	sibling := newRevision("team-a")
+	sibling.Name = "hf-sibling"
+	other := newRevision("team-a")
+	other.Name, other.Spec.Source.HuggingFace.Repo = "hf-other", "other/repo"
+	e := newEnvWith(t, Config{Namespace: ns, NodeNamespace: nodeNs}, newRevision("team-a"), sibling, other)
+
+	if got, want := requestNames(e.r.revisionsOf(e.ctx, tokenCache())), []string{revName, "hf-sibling"}; !slices.Equal(got, want) {
+		t.Errorf("a cache's event reaches %v, want %v", got, want)
+	}
+	public := tokenCache()
+	public.Spec.Source.HuggingFace.TokenSecretRef = nil
+	if got := e.r.revisionsOf(e.ctx, public); len(got) != 0 {
+		t.Errorf("a cache without a token reaches %v, want none", requestNames(got))
+	}
+}
+
+// Placement writes node counts to a cache often, and those do not change whose token is copied.
+func TestCacheUpdatesThatCanChangeTheToken(t *testing.T) {
+	old := tokenCache()
+	old.Generation = 1
+	for _, tc := range []struct {
+		name   string
+		change func(*v1alpha1.ModelCache)
+		want   bool
+	}{
+		{"node counts", func(c *v1alpha1.ModelCache) { c.Status.Nodes = v1alpha1.NodeCounts{Desired: 3, Ready: 1} }, false},
+		{"another token Secret", func(c *v1alpha1.ModelCache) {
+			c.Generation++
+			c.Spec.Source.HuggingFace.TokenSecretRef.Name = "hf-2"
+		}, true},
+		{"refused by the origin", func(c *v1alpha1.ModelCache) {
+			c.Status.Conditions = []metav1.Condition{{Type: modelcache.ConditionResolved, Status: metav1.ConditionFalse, Reason: modelcache.ReasonUnauthorized}}
+		}, true},
+		{"being deleted", func(c *v1alpha1.ModelCache) { c.DeletionTimestamp = &metav1.Time{Time: t0} }, true},
+		{"resolved to the revision", func(c *v1alpha1.ModelCache) { c.Status.ResolvedRevision = revName }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			updated := old.DeepCopy()
+			tc.change(updated)
+			if got := lenderChanged.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: updated}); got != tc.want {
+				t.Errorf("passes = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
