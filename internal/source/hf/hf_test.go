@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -247,5 +248,50 @@ func TestStoreEnsureOverHTTP(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(filepath.Join(p, "w.bin")); !bytes.Equal(got, hub.files["w.bin"]) {
 		t.Error("w.bin differs after Ensure over HTTP")
+	}
+}
+
+// The token goes only to the host it was meant for. Go's own redirect policy keeps it for subdomains, such as a CDN
+// under the hub's domain, which serves presigned URLs and needs no token.
+func TestTokenFollowsRedirectsOnlyOnTheSameHost(t *testing.T) {
+	body := []byte("weights")
+	var mu sync.Mutex
+	auth := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Host == "hub.test" && strings.HasSuffix(r.URL.Path, "/same.bin"):
+			http.Redirect(w, r, "/blobs/same", http.StatusFound)
+		case r.Host == "hub.test" && strings.HasSuffix(r.URL.Path, "/sub.bin"):
+			http.Redirect(w, r, "http://cdn.hub.test/blobs/sub", http.StatusFound)
+		case strings.HasPrefix(r.URL.Path, "/blobs/"):
+			mu.Lock()
+			auth[r.Host+r.URL.Path] = r.Header.Get("Authorization")
+			mu.Unlock()
+			_, _ = w.Write(body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	// Every host name reaches the test server.
+	transport := &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}}
+	c := &Client{HTTP: &http.Client{Transport: transport}, BaseURL: "http://hub.test", Token: goodToken}
+	src := c.Source("org/files", qwenCommit)
+	for _, p := range []string{"same.bin", "sub.bin"} {
+		rc, err := src.Open(t.Context(), file(t, p, body), 0, int64(len(body)))
+		if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		rc.Close()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got := auth["hub.test/blobs/same"]; got != "Bearer "+goodToken {
+		t.Errorf("same-host redirect got Authorization %q, want the bearer token", got)
+	}
+	if got, ok := auth["cdn.hub.test/blobs/sub"]; !ok || got != "" {
+		t.Errorf("redirect to a subdomain got Authorization %q (reached: %v), want none", got, ok)
 	}
 }
