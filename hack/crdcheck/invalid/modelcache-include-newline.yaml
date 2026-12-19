@@ -1,0 +1,13 @@
+# expect: spec.source.huggingFace.include[0] in body should match
+# The revision name hashes the sorted patterns joined by newlines, so this filter would name the same ModelRevision as
+# ["*.json", "*.safetensors", "tokenizer*"] and block every namespace that asks for that one.
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelCache
+metadata:
+  name: crdcheck-include-newline
+spec:
+  source:
+    huggingFace:
+      repo: Qwen/Qwen2.5-0.5B
+      include: ["*.json\n*.safetensors", "tokenizer*"]
+  placement: {nodeSelector: {}}
