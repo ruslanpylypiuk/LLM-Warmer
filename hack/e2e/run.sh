@@ -103,8 +103,12 @@ may() { # namespace, verb, resource: whether the agent's service account may, ye
 
 as_agent() { kubectl --kubeconfig="$tmp/agent" "$@"; }
 
-status_patch() { # NodeCache: patches its status with the agent's token, as the agent does, and stores nothing
-	as_agent patch nodecache "$1" --subresource=status --type=merge -p '{"status":{"freeBytes":1}}' --dry-run=server
+status_patch() { # NodeCache: writes its status with the agent's token, and stores nothing. kubectl patch would read
+	# nodecaches/status first, which the agent may not; the agent's own patch reads nothing. A status update is the
+	# same UPDATE to admission.
+	local obj
+	obj=$(as_agent get nodecache "$1" -o json) || return
+	as_agent replace --subresource=status --dry-run=server -f - <<<"$obj"
 }
 
 reader() { # node, extra pod spec, container securityContext, hostPath: a pod shaped like the agent's warm readers
