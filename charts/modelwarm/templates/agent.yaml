@@ -4,10 +4,10 @@ metadata:
   name: modelwarm-agent
   labels: {{- include "modelwarm.labels" . | nindent 4 }}
 ---
-# The agent reads its own NodeCache (its cache is limited to it by a field selector) and the ModelRevisions, and
-# writes only that NodeCache's status, and Events about it. Its Role below, in the node namespace, adds its reader pods
-# and, when it reads Hugging Face itself, the token copies. With a mirror it reads the mirror with the node's cloud
-# identity and gets no Secrets.
+# The agent reads its own NodeCache (its cache is limited to it by a field selector) and, by name, the ModelRevisions
+# that NodeCache names, and writes only that NodeCache's status, and Events about it. Its Role below, in the node
+# namespace, adds its reader pods and, when it reads Hugging Face itself, the token copies. With a mirror it reads the
+# mirror with the node's cloud identity and gets no Secrets.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -15,8 +15,11 @@ metadata:
   labels: {{- include "modelwarm.labels" . | nindent 4 }}
 rules:
   - apiGroups: [modelwarm.io]
-    resources: [nodecaches, modelrevisions]
+    resources: [nodecaches]
     verbs: [get, list, watch]
+  - apiGroups: [modelwarm.io]
+    resources: [modelrevisions]
+    verbs: [get]
   - apiGroups: [modelwarm.io]
     resources: [nodecaches/status]
     verbs: [update, patch]

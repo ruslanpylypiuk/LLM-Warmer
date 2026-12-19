@@ -271,6 +271,28 @@ func TestFinishedReaderIsReportedAndDeleted(t *testing.T) {
 	}
 }
 
+// A reader holds its revision from its creation, before its container mounts the hostPath, until it finishes.
+func TestReadersCountsUnfinishedReaders(t *testing.T) {
+	e := newEnv(t)
+	e.publish("hf-on", 1)
+	readers := func() map[manifest.RevisionName]int32 {
+		t.Helper()
+		n, err := e.w.Readers()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := readers()[rev(t, "hf-on")]; n != 1 {
+		t.Fatalf("Readers with a reader starting = %d, want 1", n)
+	}
+	p := e.readers()[0]
+	e.finish(&p, corev1.PodFailed, corev1.ContainerStateTerminated{ExitCode: 1})
+	if n := readers()[rev(t, "hf-on")]; n != 0 {
+		t.Errorf("Readers with the reader finished = %d, want 0", n)
+	}
+}
+
 // Readers belong to the node, not to an agent pod: one that a previous agent started is reported and deleted by the
 // next one, which lists its node's readers when it starts.
 func TestReaderOfAPreviousAgentIsReportedAndDeleted(t *testing.T) {

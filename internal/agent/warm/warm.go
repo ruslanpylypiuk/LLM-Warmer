@@ -218,6 +218,27 @@ func (w *Warmer) readerPod(name string, rev manifest.RevisionName, hostDir strin
 	}
 }
 
+// Readers counts the readers on this node that have not finished, by revision. A finished one is deleted, and the
+// agent notified, at once.
+func (w *Warmer) Readers() (map[manifest.RevisionName]int32, error) {
+	var pods corev1.PodList
+	if err := w.client.List(w.ctx, &pods, client.InNamespace(w.cfg.Namespace), client.MatchingLabels(readerLabels)); err != nil {
+		return nil, err
+	}
+	out := map[manifest.RevisionName]int32{}
+	for i := range pods.Items {
+		rev, err := manifest.ParseRevisionName(pods.Items[i].Labels[LabelRevision])
+		if err == nil && !finished(&pods.Items[i]) {
+			out[rev]++
+		}
+	}
+	return out, nil
+}
+
+func finished(p *corev1.Pod) bool {
+	return p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
+}
+
 func (w *Warmer) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).Named("warm").For(&corev1.Pod{}).Complete(w)
 }
@@ -228,8 +249,7 @@ func (w *Warmer) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, 
 	if err := w.client.Get(ctx, req.NamespacedName, &p); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	finished := p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
-	if p.Labels[LabelRevision] == "" || !finished || !p.DeletionTimestamp.IsZero() {
+	if p.Labels[LabelRevision] == "" || !finished(&p) || !p.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
 	// Deleted before it is reported, so a reader is reported once even when a reconcile repeats.

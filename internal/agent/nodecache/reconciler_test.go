@@ -22,6 +22,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
@@ -96,6 +97,8 @@ type env struct {
 	now  time.Time
 	// inUse answers the reconciler's mount counts; nil means nothing is mounted.
 	inUse func() map[manifest.RevisionName]int32
+	// revisionReads are the reconciler's reads of ModelRevisions: "get <name>", or "list".
+	revisionReads []string
 }
 
 // disk is the store disk as the agent finds it at startup.
@@ -140,7 +143,21 @@ func newEnvOn(t *testing.T, d disk, objs ...client.Object) *env {
 		}
 		return e.inUse(), nil
 	}
-	e.r = New(t.Context(), e.c, e.c, st, mirror, Config{NodeName: node, Workers: 2, ProbeDisk: d.probe, DiskProbed: d.probed,
+	api := interceptor.NewClient(e.c.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*v1alpha1.ModelRevision); ok {
+				e.revisionReads = append(e.revisionReads, "get "+key.Name)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*v1alpha1.ModelRevisionList); ok {
+				e.revisionReads = append(e.revisionReads, "list")
+			}
+			return c.List(ctx, list, opts...)
+		},
+	})
+	e.r = New(t.Context(), api, api, st, mirror, Config{NodeName: node, Workers: 2, ProbeDisk: d.probe, DiskProbed: d.probed,
 		InUse: inUse, Namespace: agentNS, HF: hf.Client{BaseURL: e.hub.URL}}, func() time.Time { return e.now })
 	t.Cleanup(func() {
 		e.r.fetcher.wait()
@@ -528,6 +545,26 @@ func TestFailedFetchRetriesAndPartialIsDroppedWithItsRevision(t *testing.T) {
 	}
 	if got := e.status("hf-qwen"); got.Phase != v1alpha1.PhaseReady {
 		t.Errorf("hf-qwen %+v, want still Ready", got)
+	}
+}
+
+// Every agent watching every ModelRevision would cost each node a copy of all of them, and the API server a watch per
+// node. A spec never changes and a mirror once set stays, so the agent reads by name only the revisions its NodeCache
+// names, and each only until it has what its entry needs.
+func TestReadsOnlyTheRevisionsItsNodeCacheNames(t *testing.T) {
+	rev, m := revisionOf(t, "hf-qwen", true, weights)
+	other, _ := revisionOf(t, "hf-other", true, weights)
+	e := newEnv(t, rev, other)
+	e.upload(m, weights)
+	e.setSpec("hf-qwen")
+	e.reconcile()
+	e.reconcile()
+	e.reconcile()
+	if got := e.status("hf-qwen"); got.Phase != v1alpha1.PhaseReady {
+		t.Fatalf("%+v, want Ready", got)
+	}
+	if want := []string{"get hf-qwen"}; !slices.Equal(e.revisionReads, want) {
+		t.Errorf("ModelRevision reads = %q, want %q", e.revisionReads, want)
 	}
 }
 

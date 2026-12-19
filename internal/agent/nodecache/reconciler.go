@@ -8,6 +8,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -54,8 +55,9 @@ var errInUse = errors.New("a pod mounts the revision")
 // Reconcile never runs concurrently with itself, so it owns the fields below the fetcher without a lock.
 type Reconciler struct {
 	client client.Client
-	// secrets reads credentials Secrets by name, so the agent never lists or watches them.
-	secrets client.Reader
+	// api reads from the API server by name what the agent must not cache: credentials Secrets, which it may not
+	// list, and the ModelRevisions its NodeCache names, of which a cache would hold every one in the cluster.
+	api     client.Reader
 	store   *store.Store
 	mirror  func(s3.Location) (source.Source, error)
 	cfg     Config
@@ -63,6 +65,8 @@ type Reconciler struct {
 	events  chan event.GenericEvent
 	fetcher *fetcher
 
+	// revisions are the ModelRevisions the spec names, as read last.
+	revisions    map[string]*v1alpha1.ModelRevision
 	io           *v1alpha1.NodeIO
 	mirrorProbed bool
 	lastWrite    time.Time
@@ -72,10 +76,10 @@ type Reconciler struct {
 	diskProbe chan int64
 }
 
-// New returns a Reconciler whose fetches run until ctx ends. mirror builds the source for a mirror location, and
-// secrets reads the credentials Secrets for the origin.
-func New(ctx context.Context, c client.Client, secrets client.Reader, st *store.Store, mirror func(s3.Location) (source.Source, error), cfg Config, now func() time.Time) *Reconciler {
-	r := &Reconciler{client: c, secrets: secrets, store: st, mirror: mirror, cfg: cfg, now: now, events: make(chan event.GenericEvent, 1)}
+// New returns a Reconciler whose fetches run until ctx ends. mirror builds the source for a mirror location, and api
+// reads ModelRevisions and the credentials Secrets for the origin.
+func New(ctx context.Context, c client.Client, api client.Reader, st *store.Store, mirror func(s3.Location) (source.Source, error), cfg Config, now func() time.Time) *Reconciler {
+	r := &Reconciler{client: c, api: api, store: st, mirror: mirror, cfg: cfg, now: now, events: make(chan event.GenericEvent, 1)}
 	r.fetcher = newFetcher(ctx, st, r.open, cfg.Workers, r.Wake, now, ctrl.Log.WithName("fetch"))
 	return r
 }
@@ -96,7 +100,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named("nodecache").
 		// The agent's own status writes change no generation, so they wake nothing.
 		For(&v1alpha1.NodeCache{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&v1alpha1.ModelRevision{}, self).
 		WatchesRawSource(ctrlsource.Channel(r.events, self)).
 		Complete(r)
 }
@@ -111,23 +114,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	r.checkDisk(ctx, nc.Status.IO)
-	var revs v1alpha1.ModelRevisionList
-	if err := r.client.List(ctx, &revs); err != nil {
+	revs, err := r.readRevisions(ctx, nc.Spec.Revisions)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 	// Fetches are read before the disk, so a fetch seen as ended has its result on disk.
 	o := observed{spec: nc.Spec.Revisions, prev: nc.Status, fetches: r.fetcher.snapshot(),
-		revisions: map[string]*v1alpha1.ModelRevision{}, resident: map[manifest.RevisionName]int64{}}
+		revisions: revs, resident: map[manifest.RevisionName]int64{}}
 	if r.cfg.InUse != nil {
-		var err error
 		if o.inUse, err = r.cfg.InUse(); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
-	for i := range revs.Items {
-		o.revisions[revs.Items[i].Name] = &revs.Items[i]
-	}
-	var err error
 	if o.disk, err = r.store.Scan(); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -206,7 +204,7 @@ func (r *Reconciler) open(ctx context.Context, j job) (source.Source, error) {
 	hc := r.cfg.HF
 	if name := j.origin.credentials; name != "" {
 		var s corev1.Secret
-		if err := r.secrets.Get(ctx, types.NamespacedName{Namespace: r.cfg.Namespace, Name: name}, &s); err != nil {
+		if err := r.api.Get(ctx, types.NamespacedName{Namespace: r.cfg.Namespace, Name: name}, &s); err != nil {
 			return nil, fmt.Errorf("read credentials: %w", err)
 		}
 		token, ok := s.Data[v1alpha1.CredentialsKey]
@@ -216,6 +214,29 @@ func (r *Reconciler) open(ctx context.Context, j job) (source.Source, error) {
 		hc.Token = strings.TrimSpace(string(token))
 	}
 	return hc.Source(j.origin.repo, j.origin.commit), nil
+}
+
+// readRevisions returns the ModelRevisions that spec names and that exist, by name. It reads one only until it has
+// what its entry needs: a ModelRevision's spec never changes, nor does its mirror once set, and decide reads nothing
+// else of it. Nothing wakes the agent when a ModelRevision changes, so one still waiting is read again on the next
+// pass, within idleInterval.
+func (r *Reconciler) readRevisions(ctx context.Context, spec []v1alpha1.NodeRevision) (map[string]*v1alpha1.ModelRevision, error) {
+	revs := make(map[string]*v1alpha1.ModelRevision, len(spec))
+	for _, want := range spec {
+		rev := r.revisions[want.Name]
+		if rev == nil || want.Source == v1alpha1.SourceMirror && rev.Status.Mirror == nil {
+			rev = &v1alpha1.ModelRevision{}
+			switch err := r.api.Get(ctx, client.ObjectKey{Name: want.Name}, rev); {
+			case apierrors.IsNotFound(err):
+				continue
+			case err != nil:
+				return nil, err
+			}
+		}
+		revs[want.Name] = rev
+	}
+	r.revisions = revs
+	return revs, nil
 }
 
 func (r *Reconciler) unused(name manifest.RevisionName) error {
