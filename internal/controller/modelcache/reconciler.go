@@ -112,7 +112,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.Client.List(ctx, &same, client.InNamespace(c.Namespace), client.MatchingFields{resolvedRevisionField: old}); err != nil {
 			return ctrl.Result{}, err
 		}
-		o.shared = slices.ContainsFunc(same.Items, func(other v1alpha1.ModelCache) bool { return other.Name != c.Name })
+		o.shared = slices.ContainsFunc(same.Items, func(other v1alpha1.ModelCache) bool { return other.Name != c.Name && holds(&other, old) })
 	}
 
 	p := decide(o)
@@ -123,14 +123,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		logger.Info("created revision", "revision", p.create.Name, "commit", o.res.commit)
 	}
-	if p.authorize != "" {
-		if err := r.setAuthorized(ctx, p.authorize, c.Namespace, true); err != nil {
-			return ctrl.Result{}, err
-		}
-		logger.Info("authorized namespace", "revision", p.authorize)
-	}
 	if p.deauthorize != "" {
-		if err := r.setAuthorized(ctx, p.deauthorize, c.Namespace, false); err != nil {
+		if err := setAuthorized(ctx, r.Client, r.APIReader, p.deauthorize, c.Namespace, false); err != nil {
 			return ctrl.Result{}, err
 		}
 		logger.Info("deauthorized namespace", "revision", p.deauthorize, "reason", p.err)
@@ -143,6 +137,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.Client.Status().Apply(ctx, ac, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+	if p.authorize != "" {
+		if err := setAuthorized(ctx, r.Client, r.APIReader, p.authorize, c.Namespace, true); err != nil {
+			return ctrl.Result{}, err
+		}
+		logger.Info("authorized namespace", "revision", p.authorize)
 	}
 	if p.err != nil {
 		return ctrl.Result{}, p.err
@@ -213,10 +213,10 @@ func (r *Reconciler) token(ctx context.Context, c *v1alpha1.ModelCache) (string,
 
 // setAuthorized adds ns to or removes it from a revision's authorizedNamespaces. It re-reads the revision on
 // every attempt and patches with an optimistic lock, so concurrent writers never drop each other's namespaces.
-func (r *Reconciler) setAuthorized(ctx context.Context, name, ns string, authorized bool) error {
+func setAuthorized(ctx context.Context, c client.Client, reader client.Reader, name, ns string, authorized bool) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var rev v1alpha1.ModelRevision
-		if err := r.APIReader.Get(ctx, types.NamespacedName{Name: name}, &rev); err != nil {
+		if err := reader.Get(ctx, types.NamespacedName{Name: name}, &rev); err != nil {
 			if !authorized && apierrors.IsNotFound(err) {
 				return nil
 			}
@@ -232,6 +232,6 @@ func (r *Reconciler) setAuthorized(ctx context.Context, name, ns string, authori
 		} else {
 			rev.Status.AuthorizedNamespaces = slices.DeleteFunc(rev.Status.AuthorizedNamespaces, func(s string) bool { return s == ns })
 		}
-		return r.Client.Status().Patch(ctx, &rev, patch)
+		return c.Status().Patch(ctx, &rev, patch)
 	})
 }

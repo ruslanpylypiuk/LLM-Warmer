@@ -163,15 +163,15 @@ func jobCondition(job *batchv1.Job, t batchv1.JobConditionType) *batchv1.JobCond
 }
 
 // credential picks the cache whose token the Job or the nodes read: one of the revision's repo, in a namespace
-// authorized on it, with a token. A cache that already resolved to the revision proved that its token works, so those
-// come first. The others matter when the revision was just authorized and its caches have not written their status
-// yet.
+// authorized on it, with a token the origin did not refuse last time. A cache that already resolved to the revision
+// proved that its token works, so those come first. The others matter when the revision was just authorized and its
+// caches have not written their status yet.
 func credential(rev *v1alpha1.ModelRevision, caches []v1alpha1.ModelCache) *v1alpha1.ModelCache {
 	var candidates []*v1alpha1.ModelCache
 	for i := range caches {
 		c := &caches[i]
 		hf := c.Spec.Source.HuggingFace
-		if hf != nil && hf.TokenSecretRef != nil && hf.Repo == rev.Spec.Source.HuggingFace.Repo &&
+		if hf != nil && hf.TokenSecretRef != nil && hf.Repo == rev.Spec.Source.HuggingFace.Repo && !modelcache.LostAccess(&c.Status) &&
 			c.DeletionTimestamp.IsZero() && slices.Contains(rev.Status.AuthorizedNamespaces, c.Namespace) {
 			candidates = append(candidates, c)
 		}

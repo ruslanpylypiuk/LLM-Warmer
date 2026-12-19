@@ -2,6 +2,7 @@ package modelcache
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -18,12 +19,16 @@ import (
 // UnreferencedSince marks a ModelRevision that no ModelCache uses, with the RFC 3339 time GC first saw it so.
 const UnreferencedSince = "modelwarm.io/unreferenced-since"
 
-// GC deletes a ModelRevision once no ModelCache has named it in status.resolvedRevision for TTL.
-// A cluster-scoped revision cannot carry an ownerReference to a namespaced cache, so GC counts references itself.
+// GC keeps each ModelRevision's authorizedNamespaces to the namespaces in which some ModelCache holds it, and deletes
+// the revision once no ModelCache has named it in status.resolvedRevision for TTL. A cluster-scoped revision cannot
+// carry an ownerReference to a namespaced cache, so GC counts references itself.
 type GC struct {
 	Client client.Client
-	TTL    time.Duration
-	Now    func() time.Time
+	// APIReader reads caches from the API server before and after GC takes a revision away from a namespace, since
+	// the cache GC lists them from may lag the revision it reads.
+	APIReader client.Reader
+	TTL       time.Duration
+	Now       func() time.Time
 }
 
 func (g *GC) SetupWithManager(mgr ctrl.Manager) error {
@@ -85,6 +90,15 @@ func (g *GC) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, erro
 	if err := g.Client.List(ctx, &users, client.MatchingFields{resolvedRevisionField: rev.Name}); err != nil {
 		return ctrl.Result{}, err
 	}
+	switch revoked, err := g.revoke(ctx, &rev, users.Items); {
+	case err != nil:
+		return ctrl.Result{}, err
+	case revoked:
+		// A delete below is conditioned on the version GC just wrote.
+		if err := g.APIReader.Get(ctx, req.NamespacedName, &rev); err != nil {
+			return ctrl.Result{}, client.IgnoreNotFound(err)
+		}
+	}
 	now := g.Now()
 	action, after := sweep(rev.Annotations, len(users.Items) > 0, now, g.TTL)
 	var err error
@@ -109,4 +123,57 @@ func (g *GC) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, erro
 		}
 	}
 	return ctrl.Result{RequeueAfter: after}, err
+}
+
+// revoke takes rev away from each namespace in which no cache holds it, so a namespace keeps a revision only while
+// one of its caches uses it: not once the cache is deleted or moves to another revision. It reports whether it wrote.
+//
+// A cache that is binding rev keeps its namespace. The resolver writes the cache's status before it authorizes the
+// namespace, so the cache holds rev before GC can see the namespace authorized for it, and GC asks the API server
+// rather than trust its own cache, which may lag. One interleaving is left: the namespace was still authorized from a
+// cache that just left, the binding cache found nothing to write, and GC, having asked before the binding, revokes
+// after it. So GC asks again after it writes, and puts back a namespace in which a cache now holds rev.
+func (g *GC) revoke(ctx context.Context, rev *v1alpha1.ModelRevision, users []v1alpha1.ModelCache) (bool, error) {
+	logger := ctrl.LoggerFrom(ctx)
+	var revoked []string
+	for _, ns := range rev.Status.AuthorizedNamespaces {
+		if slices.ContainsFunc(users, func(c v1alpha1.ModelCache) bool { return c.Namespace == ns && holds(&c, rev.Name) }) {
+			continue
+		}
+		held, err := g.heldIn(ctx, ns, rev.Name)
+		if err != nil {
+			return false, err
+		}
+		if held {
+			continue
+		}
+		if err := setAuthorized(ctx, g.Client, g.APIReader, rev.Name, ns, false); err != nil {
+			return false, err
+		}
+		logger.Info("deauthorized namespace: no cache there holds the revision", "revision", rev.Name, "namespace", ns)
+		revoked = append(revoked, ns)
+	}
+	for _, ns := range revoked {
+		held, err := g.heldIn(ctx, ns, rev.Name)
+		if err != nil {
+			return true, err
+		}
+		if !held {
+			continue
+		}
+		if err := setAuthorized(ctx, g.Client, g.APIReader, rev.Name, ns, true); err != nil {
+			return true, err
+		}
+		logger.Info("authorized namespace again: a cache there bound the revision meanwhile", "revision", rev.Name, "namespace", ns)
+	}
+	return len(revoked) > 0, nil
+}
+
+// heldIn asks the API server whether some cache in ns holds the revision called rev.
+func (g *GC) heldIn(ctx context.Context, ns, rev string) (bool, error) {
+	var caches v1alpha1.ModelCacheList
+	if err := g.APIReader.List(ctx, &caches, client.InNamespace(ns)); err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(caches.Items, func(c v1alpha1.ModelCache) bool { return holds(&c, rev) }), nil
 }

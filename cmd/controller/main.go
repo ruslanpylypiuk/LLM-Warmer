@@ -198,7 +198,7 @@ func run(o options) error {
 	if err := r.SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := (&modelcache.GC{Client: mgr.GetClient(), TTL: o.revisionTTL, Now: time.Now}).SetupWithManager(mgr); err != nil {
+	if err := (&modelcache.GC{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), TTL: o.revisionTTL, Now: time.Now}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	// The one mode switch: nodes fetch from the mirror when there is a bucket, and from the origin otherwise.

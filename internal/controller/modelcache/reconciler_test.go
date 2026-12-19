@@ -129,6 +129,15 @@ type env struct {
 	writes []string
 	// applied holds each server-side apply body, in order.
 	applied [][]byte
+	// afterWrite, when set, runs after each successful write.
+	afterWrite func()
+}
+
+func (e *env) wrote(err error) error {
+	if err == nil && e.afterWrite != nil {
+		e.afterWrite()
+	}
+	return err
 }
 
 func newEnv(t *testing.T) *env {
@@ -153,27 +162,27 @@ func newEnv(t *testing.T) *env {
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				record("create", obj)
-				return c.Create(ctx, obj, opts...)
+				return e.wrote(c.Create(ctx, obj, opts...))
 			},
 			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 				record("update", obj)
-				return c.Update(ctx, obj, opts...)
+				return e.wrote(c.Update(ctx, obj, opts...))
 			},
 			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
 				record("patch", obj)
-				return c.Patch(ctx, obj, p, opts...)
+				return e.wrote(c.Patch(ctx, obj, p, opts...))
 			},
 			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 				record("delete", obj)
-				return c.Delete(ctx, obj, opts...)
+				return e.wrote(c.Delete(ctx, obj, opts...))
 			},
 			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
 				record("update/"+sub, obj)
-				return c.SubResource(sub).Update(ctx, obj, opts...)
+				return e.wrote(c.SubResource(sub).Update(ctx, obj, opts...))
 			},
 			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
 				record("patch/"+sub, obj)
-				return c.SubResource(sub).Patch(ctx, obj, p, opts...)
+				return e.wrote(c.SubResource(sub).Patch(ctx, obj, p, opts...))
 			},
 			SubResourceApply: func(ctx context.Context, c client.Client, sub string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
 				b, err := json.Marshal(obj)
@@ -184,13 +193,13 @@ func newEnv(t *testing.T) *env {
 				e.writes = append(e.writes, "apply/"+sub+" "+string(b))
 				e.applied = append(e.applied, b)
 				e.mu.Unlock()
-				return c.SubResource(sub).Apply(ctx, obj, opts...)
+				return e.wrote(c.SubResource(sub).Apply(ctx, obj, opts...))
 			},
 		}).
 		Build()
 	clock := func() time.Time { return e.now }
 	e.r = &Reconciler{Client: e.c, APIReader: e.c, HF: hf.Client{HTTP: e.hub.Client(), BaseURL: e.hub.URL}, Now: clock}
-	e.gc = &GC{Client: e.c, TTL: time.Hour, Now: clock}
+	e.gc = &GC{Client: e.c, APIReader: e.c, TTL: time.Hour, Now: clock}
 	return e
 }
 
@@ -232,6 +241,15 @@ func (e *env) cache(ns, name string) *v1alpha1.ModelCache {
 		e.t.Fatal(err)
 	}
 	return &c
+}
+
+func (e *env) revision(name string) *v1alpha1.ModelRevision {
+	e.t.Helper()
+	var rev v1alpha1.ModelRevision
+	if err := e.c.Get(e.ctx, types.NamespacedName{Name: name}, &rev); err != nil {
+		e.t.Fatal(err)
+	}
+	return &rev
 }
 
 func (e *env) revisions() []v1alpha1.ModelRevision {
@@ -323,7 +341,10 @@ func TestGatedRepoAuthorizesOnlyNamespacesWithAccess(t *testing.T) {
 	}
 }
 
-func TestLaterUnauthorizedRevokesTheNamespace(t *testing.T) {
+// A 401 or 404 takes the revision away from the namespace at once, so the webhook and the CSI driver refuse new
+// mounts. It leaves the files on the nodes until access has been failing for a day, so one bad answer from the origin
+// does not delete a model from every node.
+func TestLaterUnauthorizedRevokesAtOnceAndUnbindsADayLater(t *testing.T) {
 	e := newEnv(t)
 	secret := tokenSecret("team-a", goodToken)
 	e.apply(secret, newCache("team-a", "llama", gatedRepo, "hf-token"))
@@ -337,18 +358,31 @@ func TestLaterUnauthorizedRevokesTheNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.now = e.now.Add(RecheckInterval)
+	failedAt := e.now
 	if res, err := e.reconcile("team-a", "llama"); err != nil || res.RequeueAfter != AccessRetryInterval {
 		t.Fatalf("recheck with a revoked token: result %+v, err %v; want a quiet requeue after %v", res, err, AccessRetryInterval)
 	}
 	after := e.cache("team-a", "llama")
-	if cond := resolved(t, after); cond.Reason != ReasonUnauthorized || !cond.LastTransitionTime.Time.Equal(e.now) {
-		t.Errorf("Resolved = %s/%s since %v, want False/Unauthorized since %v", cond.Status, cond.Reason, cond.LastTransitionTime, e.now)
+	if cond := resolved(t, after); cond.Reason != ReasonUnauthorized || !cond.LastTransitionTime.Time.Equal(failedAt) {
+		t.Errorf("Resolved = %s/%s since %v, want False/Unauthorized since %v", cond.Status, cond.Reason, cond.LastTransitionTime, failedAt)
 	}
-	if after.Status.ResolvedRevision != "" || after.Status.Commit != before.Commit {
-		t.Errorf("status = %+v, want no revision and the pinned commit %s kept", after.Status, before.Commit)
+	if got := e.revision(before.ResolvedRevision).Status.AuthorizedNamespaces; len(got) != 0 {
+		t.Errorf("authorizedNamespaces = %v, want team-a removed at once", got)
 	}
-	if got := e.revisions()[0].Status.AuthorizedNamespaces; len(got) != 0 {
-		t.Errorf("authorizedNamespaces = %v, want team-a removed", got)
+	if after.Status.ResolvedRevision != before.ResolvedRevision || after.Status.TotalBytes != before.TotalBytes {
+		t.Errorf("status = %+v, want the binding kept, so placement keeps the files on the nodes", after.Status)
+	}
+
+	e.now = failedAt.Add(RecheckInterval - AccessRetryInterval)
+	e.mustReconcile("team-a", "llama")
+	if got := e.cache("team-a", "llama").Status; got.ResolvedRevision != before.ResolvedRevision {
+		t.Errorf("binding dropped after %v of failures, want it kept for %v", e.now.Sub(failedAt), RecheckInterval)
+	}
+
+	e.now = failedAt.Add(RecheckInterval)
+	e.mustReconcile("team-a", "llama")
+	if got := e.cache("team-a", "llama").Status; got.ResolvedRevision != "" || got.TotalBytes != 0 || got.Commit != before.Commit {
+		t.Errorf("status after %v of failures = %+v, want no revision and the pinned commit %s kept", RecheckInterval, got, before.Commit)
 	}
 }
 
@@ -511,5 +545,194 @@ func TestGCDeletesUnreferencedRevisionsAfterTTL(t *testing.T) {
 	e.sweep(name)
 	if n := len(e.revisions()); n != 0 {
 		t.Errorf("%d revisions after the TTL, want 0", n)
+	}
+}
+
+// A namespace may use a revision only while one of its caches does. Here team-b keeps the shared gated revision, and
+// team-a's cache goes, so a pod in team-a must not be able to mount it any more.
+func TestRemovingACacheRevokesItsNamespace(t *testing.T) {
+	for name, remove := range map[string]func(t *testing.T, e *env, c *v1alpha1.ModelCache){
+		"deleted": func(t *testing.T, e *env, c *v1alpha1.ModelCache) {
+			if err := e.c.Delete(e.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"being deleted": func(t *testing.T, e *env, c *v1alpha1.ModelCache) {
+			c.Finalizers = []string{"example.com/hold"}
+			if err := e.c.Update(e.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.c.Delete(e.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.apply(tokenSecret("team-a", goodToken), tokenSecret("team-b", goodToken),
+				newCache("team-a", "llama", gatedRepo, "hf-token"), newCache("team-b", "llama", gatedRepo, "hf-token"))
+			e.mustReconcile("team-a", "llama")
+			e.mustReconcile("team-b", "llama")
+			rev := e.cache("team-a", "llama").Status.ResolvedRevision
+
+			remove(t, e, e.cache("team-a", "llama"))
+			e.sweep(rev)
+			if got := e.revision(rev).Status.AuthorizedNamespaces; !slices.Equal(got, []string{"team-b"}) {
+				t.Errorf("authorizedNamespaces = %v, want [team-b]", got)
+			}
+		})
+	}
+}
+
+// A cache that moves to another revision leaves its namespace authorized only on the new one, unless another cache
+// there still uses the old one.
+func TestMovingToAnotherRevisionRevokesTheOldOne(t *testing.T) {
+	e := newEnv(t)
+	e.apply(newCache("team-a", "qwen", qwen, ""), newCache("team-a", "qwen-copy", qwen, ""))
+	e.mustReconcile("team-a", "qwen")
+	e.mustReconcile("team-a", "qwen-copy")
+	old := e.cache("team-a", "qwen").Status.ResolvedRevision
+
+	move := func(name string) string {
+		c := e.cache("team-a", name)
+		c.Spec.Source.HuggingFace.Include = []string{"*.safetensors"}
+		c.Generation++
+		if err := e.c.Update(e.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		e.mustReconcile("team-a", name)
+		moved := e.cache("team-a", name).Status.ResolvedRevision
+		if moved == old {
+			t.Fatalf("%s still names %s after its include changed", name, old)
+		}
+		e.sweep(old)
+		e.sweep(moved)
+		return moved
+	}
+
+	moved := move("qwen")
+	if got := e.revision(old).Status.AuthorizedNamespaces; !slices.Equal(got, []string{"team-a"}) {
+		t.Errorf("old revision authorizedNamespaces = %v, want [team-a] while qwen-copy uses it", got)
+	}
+	move("qwen-copy")
+	if got := e.revision(old).Status.AuthorizedNamespaces; len(got) != 0 {
+		t.Errorf("old revision authorizedNamespaces = %v, want none once no cache uses it", got)
+	}
+	if got := e.revision(moved).Status.AuthorizedNamespaces; !slices.Equal(got, []string{"team-a"}) {
+		t.Errorf("new revision authorizedNamespaces = %v, want [team-a]", got)
+	}
+}
+
+// GC runs whenever a revision or a cache changes, so it can run between any two writes of a reconcile. A namespace
+// whose cache is binding a revision must come out of it authorized.
+func TestGCBetweenTheWritesOfABindKeepsTheNamespace(t *testing.T) {
+	e := newEnv(t)
+	e.apply(newCache("team-a", "qwen", qwen, ""))
+	sweeping := false
+	e.afterWrite = func() {
+		if sweeping {
+			return
+		}
+		sweeping = true
+		defer func() { sweeping = false }()
+		for _, rev := range e.revisions() {
+			e.sweep(rev.Name)
+		}
+	}
+	e.mustReconcile("team-a", "qwen")
+	e.afterWrite = nil
+	if got := e.revisions()[0].Status.AuthorizedNamespaces; !slices.Equal(got, []string{"team-a"}) {
+		t.Errorf("authorizedNamespaces = %v, want [team-a]", got)
+	}
+}
+
+// team-a is still authorized from a cache that just went when another cache there binds the same revision. The bind
+// finds nothing to write, and GC, which asked the API server just before the bind, revokes right after it.
+func TestGCRacingABindOnAStaleAuthorizationKeepsTheNamespace(t *testing.T) {
+	e := newEnv(t)
+	e.apply(newCache("team-a", "old", qwen, ""))
+	e.mustReconcile("team-a", "old")
+	rev := e.cache("team-a", "old").Status.ResolvedRevision
+	if err := e.c.Delete(e.ctx, e.cache("team-a", "old")); err != nil {
+		t.Fatal(err)
+	}
+	e.apply(newCache("team-a", "new", qwen, ""))
+
+	e.gc.APIReader = listHook{Reader: e.c, after: sync.OnceFunc(func() { e.mustReconcile("team-a", "new") })}
+	e.sweep(rev)
+	if got := e.cache("team-a", "new").Status.ResolvedRevision; got != rev {
+		t.Fatalf("new cache resolved to %q, want %s", got, rev)
+	}
+	if got := e.revision(rev).Status.AuthorizedNamespaces; !slices.Equal(got, []string{"team-a"}) {
+		t.Errorf("authorizedNamespaces = %v, want [team-a]", got)
+	}
+}
+
+// listHook runs after each time a List returns.
+type listHook struct {
+	client.Reader
+	after func()
+}
+
+func (h listHook) List(ctx context.Context, l client.ObjectList, opts ...client.ListOption) error {
+	err := h.Reader.List(ctx, l, opts...)
+	h.after()
+	return err
+}
+
+// Once the origin refuses a cache, the cache keeps its revision for a while but no longer keeps its namespace
+// authorized on it. Only another cache there that the origin still accepts does.
+func TestARefusedCacheDoesNotKeepItsNamespaceAuthorized(t *testing.T) {
+	for name, then := range map[string]func(t *testing.T, e *env){
+		"the other cache is refused too": func(t *testing.T, e *env) {
+			e.revoke("hf-token-2")
+			e.mustReconcile("team-a", "llama-2")
+		},
+		"the other cache is deleted": func(t *testing.T, e *env) {
+			if err := e.c.Delete(e.ctx, e.cache("team-a", "llama-2")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			second := tokenSecret("team-a", goodToken)
+			second.Name = "hf-token-2"
+			e.apply(tokenSecret("team-a", goodToken), second,
+				newCache("team-a", "llama", gatedRepo, "hf-token"), newCache("team-a", "llama-2", gatedRepo, "hf-token-2"))
+			e.mustReconcile("team-a", "llama")
+			e.mustReconcile("team-a", "llama-2")
+			rev := e.cache("team-a", "llama").Status.ResolvedRevision
+
+			e.now = e.now.Add(RecheckInterval)
+			e.revoke("hf-token")
+			e.mustReconcile("team-a", "llama")
+			e.sweep(rev)
+			if got := e.revision(rev).Status.AuthorizedNamespaces; !slices.Equal(got, []string{"team-a"}) {
+				t.Fatalf("authorizedNamespaces = %v, want [team-a] while llama-2 is accepted", got)
+			}
+
+			then(t, e)
+			e.sweep(rev)
+			if got := e.revision(rev).Status.AuthorizedNamespaces; len(got) != 0 {
+				t.Errorf("authorizedNamespaces = %v, want team-a removed", got)
+			}
+			if got := e.cache("team-a", "llama").Status.ResolvedRevision; got != rev {
+				t.Errorf("llama resolvedRevision = %q, want %s kept", got, rev)
+			}
+		})
+	}
+}
+
+// revoke makes the token in team-a's Secret name one the hub refuses.
+func (e *env) revoke(secret string) {
+	e.t.Helper()
+	var s corev1.Secret
+	if err := e.c.Get(e.ctx, types.NamespacedName{Namespace: "team-a", Name: secret}, &s); err != nil {
+		e.t.Fatal(err)
+	}
+	s.Data["token"] = []byte("hf_revoked")
+	if err := e.c.Update(e.ctx, &s); err != nil {
+		e.t.Fatal(err)
 	}
 }

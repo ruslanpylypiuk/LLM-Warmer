@@ -11,11 +11,11 @@ Namespaced. A tenant's request to keep one model warm on a set of nodes. The use
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `source` | object, required | | Where the model comes from. Exactly one member must be set. Today the only member is `huggingFace`. |
-| `source.huggingFace.repo` | string, required | | The repo id, `owner/name`. |
-| `source.huggingFace.revision` | string | `main` | A branch, tag, or commit. |
-| `source.huggingFace.include` | []string, at most 64 | all files | Glob patterns of repo paths to fetch. |
-| `source.huggingFace.tokenSecretRef` | `{name, key}` | | A Secret in the same namespace that holds a Hugging Face token. The controller resolves with it, and copies it for the mirror Job or, without the mirror, for the nodes (see [`status.origin`](#status-1)). |
-| `revisionPolicy` | `Pin` | `Pin` | `Pin` resolves the revision to a commit once. Changing `source.huggingFace.revision` on a live cache is unsupported in v1alpha1. Create a new cache instead. |
+| `source.huggingFace.repo` | string, required, immutable | | The repo id, `owner/name`. |
+| `source.huggingFace.revision` | string, immutable | `main` | A branch, tag, or commit. |
+| `source.huggingFace.include` | []string, at most 64, immutable | all files | Glob patterns of repo paths to fetch. A pattern may not contain a line break. |
+| `source.huggingFace.tokenSecretRef` | `{name, key}` | | A Secret in the same namespace that holds a Hugging Face token. It may change, to rotate the token. The controller resolves with it, and copies it for the mirror Job or, without the mirror, for the nodes (see [`status.origin`](#status-1)). |
+| `revisionPolicy` | `Pin` | `Pin` | `Pin` resolves the revision to a commit once and keeps it. The API server rejects a change to `repo`, `revision` or `include` on a live cache, since the pinned commit belongs to them. Create a new cache instead. |
 | `placement.nodeSelector` | map, required | | Node labels that pick the nodes to hold the model. An empty map picks every node. A node without room for the revision is skipped (see [Placement](#placement)). |
 | `strategy` | `Prefetch` | `Prefetch` | Files are fetched before any pod asks for them. |
 | `rollout.maxConcurrentNodes` | int32, at least 1 | 4 | How many of the cache's nodes may be making progress on its revision at once. The next nodes, in name order, are added as earlier ones stop: see [Waves](#placement) for when a node holds its slot. Without the mirror, each of these nodes downloads from Hugging Face, so this is also what keeps the cache under the Hub's rate limits. |
@@ -41,7 +41,7 @@ Conditions:
 
 | Type | Meaning |
 |---|---|
-| `Resolved` | `True` (`Resolved`) once the source resolved to a commit with this namespace's own token. `False` with `Unauthorized`, `NotFound`, `RateLimited` or `Error` otherwise. A namespace loses `resolvedRevision` only on `Unauthorized` and `NotFound`, so a rate limit never pulls a model off its nodes. |
+| `Resolved` | `True` (`Resolved`) once the source resolved to a commit with this namespace's own token. `False` with `Unauthorized`, `NotFound`, `RateLimited` or `Error` otherwise. On `Unauthorized` and `NotFound` the namespace leaves the revision's `authorizedNamespaces` at once, so new pods and mounts are refused, but the cache keeps `resolvedRevision`, and the nodes keep the files, until the condition has been `False` for 24 hours. The other failures keep `resolvedRevision` for good, so a rate limit never pulls a model off its nodes. |
 | `Ready` | `True` (`Ready`) when `nodes.ready == nodes.desired > 0`. `False` with `Warming` while some counted node is not Ready (a `Failed` one included), `NoNodes` when no node matches that can take the revision, and `Pending` until the cache has a resolved revision that nodes can fetch: one that is mirrored when the controller mirrors, otherwise one whose `status.origin` is set (see [Placement](#placement)). |
 
 `kubectl get mc` shows Revision, Desired, Ready, and Age.
@@ -70,7 +70,7 @@ The API server checks the shape of each field. It does not check that `manifestD
 
 | Field | Meaning |
 |---|---|
-| `authorizedNamespaces` | A set of namespaces that proved origin access with their own token. Only these may use the revision. |
+| `authorizedNamespaces` | A set of namespaces that proved origin access with their own token. Only these may use the revision. A namespace stays in it only while some `ModelCache` there, not being deleted, names the revision in `status.resolvedRevision`. Once none does, because the caches were deleted or moved to another revision, the revision's garbage collector removes it. |
 | `mirror.uri`, `mirror.verifiedAt` | The in-region copy that agents fetch from, `s3://<bucket>/<prefix>`, and when the mirror Job that verified it finished. |
 | `origin.credentialsSecret` | Set only when the controller does not mirror. `origin` appears once nodes may fetch the revision from its origin, and names the Secret in the node namespace that holds the token for a gated repo. It is empty for a public repo. |
 | `conditions` | Standard conditions, keyed by `type`. |

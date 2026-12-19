@@ -256,7 +256,7 @@ After PR0, PR1, PR2, and PR4 can run in parallel. PR8 changes the user-facing in
 ### PR2: API types
 - [ ] Depends on: PR0
 - [ ] Files: `api/v1alpha1/*`, `config/crd/`, `docs/api.md`
-- [ ] Change: `ModelCache`, `ModelRevision`, `NodeCache` as above. CEL rules: exactly one source, `ModelRevision.spec` immutable, `maxConcurrentNodes >= 1`. Status conditions follow the standard `metav1.Condition` shape.
+- [ ] Change: `ModelCache`, `ModelRevision`, `NodeCache` as above. CEL rules: exactly one source, `ModelRevision.spec` immutable, `ModelCache` source repo, revision and include immutable, `maxConcurrentNodes >= 1`. Status conditions follow the standard `metav1.Condition` shape.
 - [ ] Result: CRDs install, and invalid objects are rejected by the API server
 - [ ] Verify: unit (envtest create and update matrix for valid and invalid objects). Live: `kubectl apply` of the README example on kind. Perf: n/a
 

@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/modelcache"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/s3"
 )
 
@@ -206,6 +207,9 @@ func TestCredential(t *testing.T) {
 		return c
 	}
 	rev := newRevision("team-a", "team-b")
+	// The resolver keeps a refused cache's revision for a while, but its token no longer works.
+	refused := cache("team-b", "a", repoName, revName, true)
+	refused.Status.Conditions = []metav1.Condition{{Type: modelcache.ConditionResolved, Status: metav1.ConditionFalse, Reason: modelcache.ReasonUnauthorized}}
 	for _, tc := range []struct {
 		name   string
 		caches []v1alpha1.ModelCache
@@ -216,6 +220,7 @@ func TestCredential(t *testing.T) {
 		{"other repo is skipped", []v1alpha1.ModelCache{cache("team-a", "c", "other/repo", "", true)}, ""},
 		{"first by namespace and name", []v1alpha1.ModelCache{cache("team-b", "a", repoName, "", true), cache("team-a", "z", repoName, "", true)}, "team-a/z"},
 		{"a cache resolved to the revision wins", []v1alpha1.ModelCache{cache("team-a", "a", repoName, "", true), cache("team-b", "b", repoName, revName, true)}, "team-b/b"},
+		{"a cache the origin refused is skipped", []v1alpha1.ModelCache{refused, cache("team-b", "b", repoName, "", true)}, "team-b/b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got string

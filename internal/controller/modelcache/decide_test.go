@@ -68,6 +68,14 @@ func TestDecide(t *testing.T) {
 	bound := func(c *v1alpha1.ModelCache) {
 		c.Status = v1alpha1.ModelCacheStatus{ResolvedRevision: "hf-old", Commit: qwenCommit, TotalBytes: 5}
 	}
+	// refusedFor is bound, with access refused since d ago.
+	refusedFor := func(d time.Duration) func(*v1alpha1.ModelCache) {
+		return func(c *v1alpha1.ModelCache) {
+			bound(c)
+			c.Status.Conditions = []metav1.Condition{{Type: ConditionResolved, Status: metav1.ConditionFalse, Reason: ReasonUnauthorized,
+				LastTransitionTime: metav1.NewTime(t0.Add(-d))}}
+		}
+	}
 	unauthorized := fmt.Errorf("%w: HTTP 401", source.ErrUnauthorized)
 
 	type want struct {
@@ -97,12 +105,16 @@ func TestDecide(t *testing.T) {
 			want: want{resolved: "hf-old", totalBytes: 5, reason: ReasonError, backoff: true}},
 		{name: "unauthorized before any binding", res: resolution{err: unauthorized},
 			want: want{reason: ReasonUnauthorized, requeueAfter: AccessRetryInterval}},
-		{name: "unauthorized revokes the binding", prior: bound, res: resolution{err: unauthorized},
+		{name: "unauthorized revokes the namespace and keeps the binding", prior: bound, res: resolution{err: unauthorized},
+			want: want{deauthorize: "hf-old", resolved: "hf-old", totalBytes: 5, reason: ReasonUnauthorized, requeueAfter: AccessRetryInterval}},
+		{name: "unauthorized keeps a revision another cache here still holds", prior: bound, res: resolution{err: unauthorized}, shared: true,
+			want: want{resolved: "hf-old", totalBytes: 5, reason: ReasonUnauthorized, requeueAfter: AccessRetryInterval}},
+		{name: "not found revokes the namespace and keeps the binding", prior: bound, res: resolution{err: fmt.Errorf("%w: HTTP 404", source.ErrNotFound)},
+			want: want{deauthorize: "hf-old", resolved: "hf-old", totalBytes: 5, reason: ReasonNotFound, requeueAfter: AccessRetryInterval}},
+		{name: "unauthorized for less than the recheck interval keeps the binding", prior: refusedFor(RecheckInterval - time.Second), res: resolution{err: unauthorized},
+			want: want{deauthorize: "hf-old", resolved: "hf-old", totalBytes: 5, reason: ReasonUnauthorized, requeueAfter: AccessRetryInterval}},
+		{name: "unauthorized for the recheck interval drops the binding", prior: refusedFor(RecheckInterval), res: resolution{err: unauthorized},
 			want: want{deauthorize: "hf-old", reason: ReasonUnauthorized, requeueAfter: AccessRetryInterval}},
-		{name: "unauthorized keeps a revision another cache here still uses", prior: bound, res: resolution{err: unauthorized}, shared: true,
-			want: want{reason: ReasonUnauthorized, requeueAfter: AccessRetryInterval}},
-		{name: "not found revokes the binding", prior: bound, res: resolution{err: fmt.Errorf("%w: HTTP 404", source.ErrNotFound)},
-			want: want{deauthorize: "hf-old", reason: ReasonNotFound, requeueAfter: AccessRetryInterval}},
 		{name: "include matching nothing is not found", res: resolution{commit: qwenCommit},
 			want: want{reason: ReasonNotFound, requeueAfter: AccessRetryInterval}},
 		{name: "rate limit with Retry-After keeps the binding and waits", prior: bound,
