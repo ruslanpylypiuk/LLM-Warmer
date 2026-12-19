@@ -1,0 +1,62 @@
+name: release
+# The only path that publishes. A tag vX.Y.Z publishes the images and the chart as X.Y.Z, so the chart's default image
+# tag, its appVersion, names the images this run pushed, and mwctl as a GitHub release.
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+env:
+  REGISTRY: ghcr.io/ruslanpylypiuk/llm-warmer
+  CHARTS: oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Refuse a tag that is not the chart's version and appVersion
+        run: make release-check TAG="$GITHUB_REF_NAME"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: Build the binaries
+        run: |
+          make linux ARCHES="amd64 arm64" VERSION="${GITHUB_REF_NAME#v}"
+          make dist VERSION="${GITHUB_REF_NAME#v}"
+      - name: Log in to ghcr.io
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          printf '%s' "$TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      # The images of make images, for both architectures. The Dockerfile only copies a binary built above, so no
+      # emulation is needed. The source label links each package to this repository.
+      - name: Push the images
+        run: |
+          docker buildx create --use --name release
+          for name in controller agent; do
+            docker buildx build --platform linux/amd64,linux/arm64 --build-arg BIN="$name" \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --tag "$REGISTRY/$name:${GITHUB_REF_NAME#v}" --push .
+          done
+      - name: Push the chart
+        run: |
+          helm package charts/modelwarm --destination dist/chart
+          helm push "dist/chart/modelwarm-${GITHUB_REF_NAME#v}.tgz" "$CHARTS"
+      - name: Create the GitHub release with mwctl
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" dist/mwctl-* dist/sha256sums.txt
+          --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
