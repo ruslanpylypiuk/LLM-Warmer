@@ -186,7 +186,7 @@ The volume is a read-only view of the revision's directory, the files at their m
 | Code | Why |
 |---|---|
 | `InvalidArgument` | `readOnly` is not `true`, the volume is a block volume, or `revision` is not a valid revision name. |
-| `PermissionDenied` | The pod's namespace is not in `authorizedNamespaces` of that revision in this node's `NodeCache.spec`, or the revision is not in the spec. This is checked first, so it does not tell whether the revision is on the node. |
+| `PermissionDenied` | The pod's namespace is not in `authorizedNamespaces` of that revision in this node's `NodeCache.spec`, or the revision is not in the spec. This is checked first, so it does not tell whether the revision is on the node, and again after waiting for a fetch, so access taken away meanwhile still refuses the mount. |
 | `FailedPrecondition` | The revision is in the spec but not complete on this node yet, and its files are not being fetched at this moment. The kubelet retries. |
 | `DeadlineExceeded` | The revision is being fetched, and the kubelet stopped waiting (after 2 minutes). It calls again, with a pause that grows to about 2 minutes. A pod whose call is waiting when the fetch ends starts at once; one that is in a pause starts after it. |
 

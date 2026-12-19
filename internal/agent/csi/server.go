@@ -190,15 +190,7 @@ func (s *Server) publish(ctx context.Context, req *csi.NodePublishVolumeRequest,
 	if err != nil {
 		return status.FromContextError(err).Err()
 	}
-	dir, err := s.store.Path(rev)
-	switch {
-	case err == nil:
-		err = s.bind(ctx, dir, target)
-	case errors.Is(err, store.ErrNotReady):
-		err = status.Errorf(codes.FailedPrecondition, "revision %s is not complete on node %s", rev, s.cfg.NodeName)
-	default:
-		err = status.Error(codes.Internal, err.Error())
-	}
+	err = s.mountLocked(ctx, rev, pod.Namespace, target)
 	unlock()
 	if err != nil {
 		return err
@@ -206,6 +198,23 @@ func (s *Server) publish(ctx context.Context, req *csi.NodePublishVolumeRequest,
 	s.notify()
 	s.warmer.OnPublish(ctx, rev, pod)
 	return nil
+}
+
+// mountLocked binds the complete revision on target. The caller holds the revision's lock.
+func (s *Server) mountLocked(ctx context.Context, rev manifest.RevisionName, ns, target string) error {
+	// Access may have been taken away while the pod waited for the lock.
+	if err := s.authorize(ctx, rev, ns); err != nil {
+		return err
+	}
+	dir, err := s.store.Path(rev)
+	switch {
+	case err == nil:
+		return s.bind(ctx, dir, target)
+	case errors.Is(err, store.ErrNotReady):
+		return status.Errorf(codes.FailedPrecondition, "revision %s is not complete on node %s", rev, s.cfg.NodeName)
+	default:
+		return status.Error(codes.Internal, err.Error())
+	}
 }
 
 func (s *Server) authorize(ctx context.Context, rev manifest.RevisionName, ns string) error {
