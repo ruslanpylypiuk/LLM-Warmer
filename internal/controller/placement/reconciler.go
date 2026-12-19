@@ -44,16 +44,19 @@ type Reconciler struct {
 	Now    func() time.Time
 }
 
+// nodeChanged passes a Node update only when something Plan reads changed: its labels, taints, cordon, deletion, or
+// whether its kubelet is Ready. The kubelet's heartbeats are dropped.
+var nodeChanged = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+	o, n := e.ObjectOld.(*corev1.Node), e.ObjectNew.(*corev1.Node)
+	return !maps.Equal(o.Labels, n.Labels) || !equality.Semantic.DeepEqual(o.Spec.Taints, n.Spec.Taints) ||
+		!o.DeletionTimestamp.Equal(n.DeletionTimestamp) || o.Spec.Unschedulable != n.Spec.Unschedulable ||
+		kubeletReady(o) != kubeletReady(n)
+}}
+
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	all := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
 		return []reconcile.Request{everything}
 	})
-	// Kubelet status writes change neither labels nor taints, and Plan reads nothing else of a Node.
-	nodeChanged := predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
-		o, n := e.ObjectOld.(*corev1.Node), e.ObjectNew.(*corev1.Node)
-		return !maps.Equal(o.Labels, n.Labels) || !equality.Semantic.DeepEqual(o.Spec.Taints, n.Spec.Taints) ||
-			!o.DeletionTimestamp.Equal(n.DeletionTimestamp)
-	}}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("placement").
 		Watches(&v1alpha1.ModelCache{}, all).
@@ -114,7 +117,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 			errs = append(errs, err)
 		}
 	}
-	return ctrl.Result{}, errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: ch.Recheck}, nil
 }
 
 // untaint removes the warming taint. Taints are an atomic list, which server-side apply cannot edit one entry of,

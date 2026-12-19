@@ -12,6 +12,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -32,6 +33,10 @@ const (
 	WarmingTaint = "modelwarm.io/warming"
 	// MaxRevisionsPerNode is NodeCache.spec.revisions' MaxItems.
 	MaxRevisionsPerNode = 64
+	// AgentTimeout is how long a node's agent may take to report a revision placement wrote to its NodeCache, and
+	// to report anything at all once that NodeCache exists. Past it the node is taken to have no working agent: it
+	// keeps what it holds, but holds no slot in a wave and does not count in status.nodes.
+	AgentTimeout = 5 * time.Minute
 
 	ConditionReady = "Ready"
 
@@ -69,6 +74,9 @@ type Changes struct {
 	// Untaint names the nodes whose warming taint goes.
 	Untaint  []string
 	Statuses []CacheStatus
+	// Recheck, when not zero, is how soon Plan should run again even if nothing else changes: a node reaches
+	// AgentTimeout then.
+	Recheck time.Duration
 }
 
 type nodeState struct {
@@ -84,9 +92,59 @@ type nodeState struct {
 	roomKnown bool
 	// cold is set when some cache targeting the node is not Ready there yet.
 	cold bool
+	// up is set when the node's kubelet is Ready and the node is not cordoned.
+	up bool
+	// placedAt is when placement last wrote the node's NodeCache spec, or when it was created if that is later.
+	// Zero when there is no NodeCache or neither time is known.
+	placedAt time.Time
+	// unheardSince is when the node's NodeCache was created, while its agent has never written its status. Zero
+	// otherwise.
+	unheardSince time.Time
 }
 
 func (n *nodeState) phase(rev string) v1alpha1.RevisionPhase { return n.stat[rev].Phase }
+
+// clock answers whether AgentTimeout has passed since a time, and remembers the soonest one still to come.
+type clock struct{ now, next time.Time }
+
+func (c *clock) passed(since time.Time) bool {
+	if since.IsZero() {
+		return false
+	}
+	at := since.Add(AgentTimeout)
+	if c.now.Before(at) {
+		if c.next.IsZero() || at.Before(c.next) {
+			c.next = at
+		}
+		return false
+	}
+	return true
+}
+
+// placeable says the node may take a revision it does not hold: it is up, and its NodeCache has not gone
+// AgentTimeout without a status.
+func (n *nodeState) placeable(c *clock) bool { return n.up && !c.passed(n.unheardSince) }
+
+// counts says the node counts in rev's status.nodes: it can take rev, and its agent has reported rev, or rev is
+// placed there in this plan or less than AgentTimeout ago.
+func (n *nodeState) counts(rev string, c *clock) bool {
+	return n.placeable(c) && (n.phase(rev) != "" || !n.have[rev] || !c.passed(n.placedAt))
+}
+
+// progressing says the node holds a slot in rev's wave: it counts, and its agent is fetching rev or about to, or rev
+// failed there while no node has shown that rev's source works (proven).
+func (n *nodeState) progressing(rev string, proven bool, c *clock) bool {
+	if !n.want[rev] || !n.counts(rev, c) {
+		return false
+	}
+	switch n.phase(rev) {
+	case v1alpha1.PhaseReady:
+		return false
+	case v1alpha1.PhaseFailed:
+		return !proven
+	}
+	return true
+}
 
 // Plan returns the writes that place every resolved cache's revision on its nodes, which fetch it from src: the
 // regional mirror, or the revision's origin.
@@ -95,10 +153,15 @@ func (n *nodeState) phase(rev string) v1alpha1.RevisionPhase { return n.stat[rev
 // access is in place (status.origin, which names its token Secret). Until then the nodes that list it keep it, so
 // turning the mirror on or off deletes nothing nodes hold, and the cache is Pending. It targets each node its selector
 // matches that holds its revision already or has room for it. Unknown free space counts as room: the agent reports
-// Failed if the disk fills. At most rollout.maxConcurrentNodes of a cache's targets hold its revision without being
-// Ready there, and the next targets, in name order, join as earlier ones become Ready. A node's NodeCache lists every
-// revision some cache placed there, and a revision leaves it once no cache does. The NodeCache stays when its list
-// empties, so the agent deletes the files.
+// Failed if the disk fills. A revision goes only to nodes whose kubelet is Ready and that are not cordoned; a node that
+// stops being either keeps what it holds. At most rollout.maxConcurrentNodes of a cache's targets are making progress
+// on its revision at once, and the next targets, in name order, join as earlier ones stop: they become Ready, their
+// kubelet stops being Ready, they are cordoned, or their agent has not reported the revision within AgentTimeout. A
+// Failed node stops too once some node holds the revision Ready, so its failure is its own; before that it may be the
+// source's (a Hub rate limit, a bad token), and the wave keeps bounding the source's load. Only the targets that can
+// take the revision count in status.nodes: Ready, uncordoned nodes whose agent reports, Failed ones included. A node's NodeCache lists every revision some cache placed
+// there, and a revision leaves it once no cache does. The NodeCache stays when its list empties, so the agent deletes
+// the files.
 func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.ModelCache, revisions []v1alpha1.ModelRevision, nodeCaches []v1alpha1.NodeCache, now time.Time) Changes {
 	revs := map[string]*v1alpha1.ModelRevision{}
 	size := map[string]int64{}
@@ -113,10 +176,13 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 	byName := map[string]*nodeState{}
 	for i := range nodes {
 		n := &nodeState{obj: &nodes[i], have: map[string]bool{}, want: map[string]bool{}, warm: map[string]bool{}, stat: map[string]v1alpha1.NodeRevisionStatus{}}
+		n.up = kubeletReady(n.obj) && !n.obj.Spec.Unschedulable
 		ns = append(ns, n)
 		byName[n.obj.Name] = n
 	}
 	slices.SortFunc(ns, func(a, b *nodeState) int { return cmp.Compare(a.obj.Name, b.obj.Name) })
+	// proven holds the revisions some node holds Ready, so their source works.
+	proven := map[string]bool{}
 	for i := range nodeCaches {
 		nc := &nodeCaches[i]
 		n := byName[nc.Name]
@@ -124,11 +190,18 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 			continue
 		}
 		n.nc = nc
+		n.placedAt = placedAt(nc)
+		if equality.Semantic.DeepEqual(nc.Status, v1alpha1.NodeCacheStatus{}) {
+			n.unheardSince = nc.CreationTimestamp.Time
+		}
 		for _, r := range nc.Spec.Revisions {
 			n.have[r.Name] = true
 		}
 		for _, s := range nc.Status.Revisions {
 			n.stat[s.Name] = s
+			if s.Phase == v1alpha1.PhaseReady {
+				proven[s.Name] = true
+			}
 		}
 		if nc.Status.CapacityBytes > 0 {
 			n.roomKnown, n.room = true, nc.Status.FreeBytes
@@ -155,6 +228,7 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
 	})
 	var ch Changes
+	clk := clock{now: now}
 	var all []placed
 	for _, c := range order {
 		if !c.DeletionTimestamp.IsZero() {
@@ -191,6 +265,9 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 				if p.cache.Spec.Warm != v1alpha1.WarmNone {
 					n.warm[p.rev] = true
 				}
+				if !n.counts(p.rev, &clk) {
+					continue
+				}
 				counts.Desired++
 				switch n.phase(p.rev) {
 				case v1alpha1.PhaseReady:
@@ -208,7 +285,7 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 		}
 		inflight := 0
 		for _, n := range p.matches {
-			if n.want[p.rev] && n.phase(p.rev) != v1alpha1.PhaseReady {
+			if n.progressing(p.rev, proven[p.rev], &clk) {
 				inflight++
 			}
 		}
@@ -216,6 +293,11 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 		var counts v1alpha1.NodeCounts
 		for _, n := range p.matches {
 			if !n.want[p.rev] {
+				if !n.placeable(&clk) {
+					// It may get the revision once its kubelet is Ready again: until then it keeps its warming taint.
+					n.cold = true
+					continue
+				}
 				if len(n.want) >= MaxRevisionsPerNode || n.roomKnown && n.room < size[p.rev] {
 					continue
 				}
@@ -225,12 +307,18 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 					inflight++
 				}
 			}
+			// The bytes and the node's RAM are shared, so one cache asking is enough.
+			if n.want[p.rev] && p.cache.Spec.Warm != v1alpha1.WarmNone {
+				n.warm[p.rev] = true
+			}
+			if n.want[p.rev] && !n.counts(p.rev, &clk) {
+				if n.phase(p.rev) != v1alpha1.PhaseReady {
+					n.cold = true
+				}
+				continue
+			}
 			counts.Desired++
 			if n.want[p.rev] {
-				// The bytes and the node's RAM are shared, so one cache asking is enough.
-				if p.cache.Spec.Warm != v1alpha1.WarmNone {
-					n.warm[p.rev] = true
-				}
 				switch n.phase(p.rev) {
 				case v1alpha1.PhaseReady:
 					counts.Ready++
@@ -248,7 +336,7 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 		switch {
 		case counts.Desired == 0:
 			reason = ReasonNoNodes
-			msg = fmt.Sprintf("no node matches placement.nodeSelector with room for %d bytes", size[p.rev])
+			msg = fmt.Sprintf("no Ready, uncordoned node with a reporting agent matches placement.nodeSelector with room for %d bytes", size[p.rev])
 		case counts.Ready == counts.Desired:
 			st, reason = metav1.ConditionTrue, ReasonReady
 		}
@@ -272,7 +360,30 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 			ch.Untaint = append(ch.Untaint, n.obj.Name)
 		}
 	}
+	if !clk.next.IsZero() {
+		ch.Recheck = clk.next.Sub(now)
+	}
 	return ch
+}
+
+func kubeletReady(n *corev1.Node) bool {
+	for _, c := range n.Status.Conditions {
+		if c.Type == corev1.NodeReady {
+			return c.Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
+// placedAt is when placement last wrote nc's spec, by its managedFields entry, or nc's creation if that is later.
+func placedAt(nc *v1alpha1.NodeCache) time.Time {
+	at := nc.CreationTimestamp.Time
+	for _, f := range nc.ManagedFields {
+		if f.Manager == FieldManager && f.Subresource == "" && f.Time != nil && f.Time.After(at) {
+			at = f.Time.Time
+		}
+	}
+	return at
 }
 
 // unbound says why a cache has no revision to place, or "" when it has one. A cache keeps its resolved revision
