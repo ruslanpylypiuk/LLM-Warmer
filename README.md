@@ -113,6 +113,7 @@ go run ./hack/storefetch --repo Qwen/Qwen2.5-0.5B \
 ```bash
 kubectl apply -f charts/modelwarm/crds/
 kubectl create namespace modelwarm-system
+kubectl create namespace modelwarm-system-node # token copies for nodes, and agents' reader pods
 go run ./cmd/controller --namespace=modelwarm-system
 ```
 
@@ -137,7 +138,7 @@ kubectl get modelcache -A
 kubectl get modelrevision
 ```
 
-With the chart from `charts/modelwarm` installed (it needs Kubernetes 1.30 or later, and its namespace must allow privileged pods: the agent mounts models into pods, which needs Linux 5.12 or later on the nodes; without `--set mirror.bucket=...` it needs no bucket), a pod in `team-a` gets the model from one annotation. Point the engine at the path it is given:
+With the chart from `charts/modelwarm` installed (it needs Kubernetes 1.30 or later, and its namespace must allow privileged pods: the agent mounts models into pods, which needs Linux 5.12 or later on the nodes; it creates a second namespace, `<namespace>-node`, for the agents' reader pods and token copies; without `--set mirror.bucket=...` it needs no bucket), a pod in `team-a` gets the model from one annotation. Point the engine at the path it is given:
 
 ```yaml
 apiVersion: apps/v1

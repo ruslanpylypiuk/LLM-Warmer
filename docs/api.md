@@ -72,7 +72,7 @@ The API server checks the shape of each field. It does not check that `manifestD
 |---|---|
 | `authorizedNamespaces` | A set of namespaces that proved origin access with their own token. Only these may use the revision. |
 | `mirror.uri`, `mirror.verifiedAt` | The in-region copy that agents fetch from, `s3://<bucket>/<prefix>`, and when the mirror Job that verified it finished. |
-| `origin.credentialsSecret` | Set only when the controller does not mirror. `origin` appears once nodes may fetch the revision from its origin, and names the Secret in the controller's namespace that holds the token for a gated repo. It is empty for a public repo. |
+| `origin.credentialsSecret` | Set only when the controller does not mirror. `origin` appears once nodes may fetch the revision from its origin, and names the Secret in the node namespace that holds the token for a gated repo. It is empty for a public repo. |
 | `conditions` | Standard conditions, keyed by `type`. |
 
 Conditions:
@@ -83,7 +83,7 @@ Conditions:
 
 The controller sets `mirror` only when it runs with `--mirror-bucket`. It starts a mirror Job once some namespace is in `authorizedNamespaces`. The Job copies each file to `<prefix>/blobs/<alg>/<hex>` in the bucket, for example `modelwarm/blobs/sha256/88c1…`. Two revisions that share a file share its object. The Job hashes each file as it uploads it and only commits the object if the digest matches, so an object that exists holds verified bytes. For a gated repo, the Job reads a token copied from a `ModelCache` in an authorized namespace into a Secret in the controller's namespace, and that copy is deleted when the Job ends.
 
-Without `--mirror-bucket`, nodes fetch from the origin ([decision 0002](decisions/0002-origin-direct-by-default.md)), and the controller sets `origin` instead, once some namespace is in `authorizedNamespaces`. For a gated repo, it first copies the token of one `ModelCache` in an authorized namespace into the Secret `mw-cred-<revision>`, key `token`, in its own namespace, owned by the revision. It compares the copy with its source each time it reconciles the revision, and at least every 24 hours, and updates it when the token changed. The copy is deleted when no authorized cache names a token, when the revision is mirrored, and with the revision.
+Without `--mirror-bucket`, nodes fetch from the origin ([decision 0002](decisions/0002-origin-direct-by-default.md)), and the controller sets `origin` instead, once some namespace is in `authorizedNamespaces`. For a gated repo, it first copies the token of one `ModelCache` in an authorized namespace into the Secret `mw-cred-<revision>`, key `token`, in the node namespace (`--node-namespace`, the chart's `<release namespace>-node`), owned by the revision. Agents may read Secrets there, and nowhere else. A copy the controller finds in the namespace its mode does not use, left by a mode switch or by a version that kept the nodes' copies in its own namespace, is deleted. It compares the copy with its source each time it reconciles the revision, and at least every 24 hours, and updates it when the token changed. The copy is deleted when no authorized cache names a token, when the revision is mirrored, and with the revision.
 
 ## NodeCache
 
@@ -100,7 +100,7 @@ Placement creates a node's NodeCache when it first places a revision there, with
 | `revisions[].authorizedNamespaces` | set of strings | The namespaces whose pods may mount the revision. The CSI driver checks it at mount time. |
 | `revisions[].warm` | `None` or `OnMount`, default `OnMount` | `OnMount` when any `ModelCache` that placed the revision on this node has `warm: OnMount`. The agent reads it on every mount. |
 | `revisions[].source` | `Origin` or `Mirror`, default `Origin` | Where the agent fetches the revision. Placement writes `Mirror` when the controller runs with `--mirror-bucket`, and `Origin` otherwise. A `Mirror` entry is never read from the origin: until the revision is mirrored it waits as `Pending`. When an entry's source changes, a running fetch of it is cancelled, and the next fetch reads the rest from the new source. |
-| `revisions[].credentialsSecret` | Secret name | For an `Origin` entry of a gated repo, the Secret in the agent's namespace that holds the token, key `token`: the revision's `status.origin.credentialsSecret`. The agent reads it each time it starts a fetch. Empty for a public repo and for `Mirror` entries. |
+| `revisions[].credentialsSecret` | Secret name | For an `Origin` entry of a gated repo, the Secret in the node namespace (the agent's `--namespace`) that holds the token, key `token`: the revision's `status.origin.credentialsSecret`. The agent reads it each time it starts a fetch. Empty for a public repo and for `Mirror` entries. |
 
 ### status
 
@@ -198,9 +198,11 @@ When a mount succeeds and the revision's `NodeCache.spec` entry says `warm: OnMo
 
 The agent does not read the files itself. Linux charges page cache to the cgroup that first reads a file, and the agent has a memory limit. It creates a reader pod instead:
 
-- named `mw-warm-<revision>-<8 hex of the node name>`, in the agent's namespace, on the agent's node (`nodeName`), owned by the agent's pod;
+- named `mw-warm-<revision>-<8 hex of the node name>`, in the node namespace (the agent's `--namespace`, the chart's `<release namespace>-node`), on the agent's node (`nodeName`), with no owner;
 - running the agent image's `warm` subcommand over a read-only hostPath of the revision directory, one file at a time in name order, which is the order engines load shards in;
 - with no memory limit (it requests 100m CPU and 32Mi), tolerating every taint, `restartPolicy: Never`, and an `activeDeadlineSeconds` of one hour.
+
+The ValidatingAdmissionPolicy `modelwarm-readers` refuses any other pod the agent's service account creates there ([ARCHITECTURE](ARCHITECTURE.md#8-security)).
 
 When the reader has finished, the agent deletes it, refreshes `residentBytes`, and records an Event on the node's `NodeCache` (in the `default` namespace, as for any cluster-scoped object):
 
