@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"testing"
 	"time"
 
@@ -150,6 +151,51 @@ func TestRenewalKeepsTheCAUntilItIsTooOld(t *testing.T) {
 	if bytes.Equal(ca, e.caBundle(t)) {
 		t.Error("the CA would expire before the certificate it signed")
 	}
+}
+
+// A replica picks up a new Secret within a minute, so for a while after the CA changes some still serve a certificate
+// the old CA signed.
+func TestNewCAKeepsTheOldOneTrustedForAWhile(t *testing.T) {
+	e := newCertEnv(t)
+	a, late := e.replica(), e.replica()
+	e.sync(t, a)
+	// The last certificate the first CA signs, as the CA outlives it by less than another one's lifetime.
+	e.now = start.Add(caLifetime - certLifetime - time.Hour)
+	e.sync(t, a)
+	e.sync(t, late)
+	old := e.caBundle(t)
+
+	e.now = start.Add(caLifetime - renewBefore)
+	e.sync(t, a)
+	if bytes.Equal(old, e.caBundle(t)) {
+		t.Fatal("the CA did not change")
+	}
+	e.trusted(t, late)
+	e.sync(t, late)
+	writes := e.writes
+	e.sync(t, a)
+	if e.writes != writes {
+		t.Errorf("a sync with nothing new made %d writes", e.writes-writes)
+	}
+
+	e.now = e.now.Add(caOverlap)
+	e.sync(t, a)
+	if n := len(certsIn(t, e.caBundle(t))); n != 1 {
+		t.Errorf("the CA bundle holds %d certificates once the overlap ended, want the new CA alone", n)
+	}
+}
+
+func certsIn(t *testing.T, bundle []byte) []*x509.Certificate {
+	t.Helper()
+	var out []*x509.Certificate
+	for b, rest := pem.Decode(bundle); b != nil; b, rest = pem.Decode(rest) {
+		c, err := x509.ParseCertificate(b.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 func TestRepairs(t *testing.T) {
