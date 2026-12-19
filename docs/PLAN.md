@@ -57,6 +57,23 @@ Store change from the original PR4 text: chunks are written in place into one pr
 
 Directly after PR10: compile cache (`CompileCache`, measured 16 s), then the image-file warming experiment (measured 28 s).
 
+### Compile cache (after v0.1.0)
+
+Designed in [decisions/0003](decisions/0003-compile-cache.md), which replaces the Phase 4 sketch below. vLLM keeps its own cache key. ModelWarm gives each pod a private writable copy of a captured tree, picked by namespace, service account, model revision, the engine container's spec, and the node's GPU model and driver. The agent captures the tree at a pod's first Ready. A compile cache never crosses a namespace or a service account. It stays on its node unless the mirror is on.
+
+| PR | Status | What lands | Pass mark |
+|---|---|---|---|
+| CC0 probe | open | `hack/baseline` only: arm f with the cache root as designed, the tree's size and file count, what a start on a kept tree writes, a start on a read-only tree, the ahead-of-time path with `--model-impl vllm` | every unconfirmed item in 0003 is settled, or 0003 is amended |
+| CC1 API | open | `CompileCache`, `ModelCache.spec.compileCache: None\|Capture`, `NodeCache` `compileCaches`, `captures` and `status.gpu` | invalid objects rejected by the API server |
+| CC2 key and node class | open | `internal/compilekey` (pure); the agent reports the GPU model and driver | one template gives one key and each changed field another; the GPU node's `NodeCache` shows its model and driver |
+| CC3 private copy | open | read-write CSI volume: scope check, `scratch/<pod UID>`, copy on publish, cleanup | kind: a `restricted` pod writes to the volume, no other pod sees the write, the published tree's sha256 is unchanged |
+| CC4 webhook (review-gated) | open | the volume, its mount, `VLLM_CACHE_ROOT` and `TRITON_CACHE_DIR` for a known engine | golden pods |
+| CC5 capture | open | capture at first Ready into the store, the `CompileCache` object, same-node reuse, replacement | kind, with a stand-in engine: pod 2 starts with pod 1's files; another namespace or service account gets nothing. GPU: arm k0 within 1 s of arm j, **arm k ≤ 91 s and ≥ 13 s better than arm j** |
+| CC6 distribution | open | upload to `<prefix>/compile/`, placement with the revision's waves, fetch on other nodes | two GPU nodes with the mirror on: arm k2 meets arm k's mark; a corrupted object fails the fetch and the pod compiles |
+| CC7 lifecycle and docs | open | deletion rules, metrics, `api.md`, `ARCHITECTURE.md`, quickstart, arms in `baseline.md` | kind: turning the opt-in off removes the tree from the node |
+
+CC1 and CC2 can run in parallel after CC0. The expected win is 15 s of engine init, from arm f against arm b. vLLM's 13 s trace stays unless the model class uses vLLM's ahead-of-time path, which CC0 measures.
+
 
 
 | Existing | What it does | Where ModelWarm differs |
@@ -332,6 +349,7 @@ After PR0, PR1, PR2, and PR4 can run in parallel. PR8 changes the user-facing in
 - Pluggable transport, so Dragonfly can be the P2P layer instead of the built-in one.
 
 **Phase 4: compile and runtime caches**
+- Moved to right after the MVP and designed in [decisions/0003](decisions/0003-compile-cache.md). The two points below are the original sketch. Where they differ from 0003, 0003 wins: the key gains a namespace and a service account, and ModelWarm hashes the engine container's spec whole where the sketch names flags.
 - A `CompileCache` keyed by (revision, engine and version, GPU SKU, driver/CUDA, TP/PP, dtype, max-model-len). A wrong key means a silent slowdown or crash, so the key schema is the main design work.
 - Capture from the first successful pod start (the agent harvests the engine's cache dir from a CSI read-write overlay), publish as a blob set, and prefetch to matching nodes like weights.
 
