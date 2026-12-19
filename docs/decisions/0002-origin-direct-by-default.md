@@ -1,6 +1,6 @@
 # 0002: Nodes fetch from the origin by default; the regional mirror is opt-in
 
-Status: accepted, 15 Dec 2026. Partly supersedes [0001](0001-warm-the-start-path.md): weights no longer come only from the regional mirror. The rest of 0001 stands: the node store, warm-on-mount, the compile cache and image warming.
+Status: accepted, 15 Dec 2026. Amended 19 Dec 2026: the nodes' token copies live in the node namespace, not the controller's (see [ARCHITECTURE](../ARCHITECTURE.md#8-security)). Partly supersedes [0001](0001-warm-the-start-path.md): weights no longer come only from the regional mirror. The rest of 0001 stands: the node store, warm-on-mount, the compile cache and image warming.
 
 ## Context
 
@@ -43,9 +43,9 @@ In mirror mode, a cache places its revision once the revision is mirrored, as be
 
 ### Gated repos in direct mode
 
-- The controller copies the token of one `ModelCache` in an authorized namespace into the Secret `mw-cred-<revision>` in its own namespace. The Secret is owned by the `ModelRevision`.
+- The controller copies the token of one `ModelCache` in an authorized namespace into the Secret `mw-cred-<revision>` in the node namespace, which holds only what agents read and the readers they start. The Secret is owned by the `ModelRevision`.
 - Its name goes into `status.origin.credentialsSecret`, and placement copies it into `NodeCache.spec.revisions[].credentialsSecret`. A public repo has no Secret, and the field stays empty.
-- The agent reads that Secret by name, with `get` only, in its own namespace (the controller's). It has no `list` or `watch`. The chart grants that rule only when the mirror is off.
+- The agent reads that Secret by name, with `get` only, in the node namespace. It has no `list` or `watch`. The chart grants that rule only when the mirror is off.
 - **Rotation.** The controller compares the copy with its source when it reconciles the revision, and at least every 24 hours, as often as the resolver rechecks access. It updates the copy if the token changed. The agent reads the Secret each time it starts a fetch.
 - The Secret is deleted when no authorized cache names a token any more, when the revision is mirrored, or with the revision.
 - **In mirror mode nothing changes.** The copy exists only while the mirror Job runs, and only the Job reads it.
@@ -59,7 +59,7 @@ In mirror mode, a cache places its revision once the revision is mirrored, as be
 ## Consequences
 
 - **ModelWarm runs with no cloud resources.** `helm install` with no bucket fills nodes straight from Hugging Face.
-- **The token tradeoff.** In direct mode, every agent can read every copied token in the controller's namespace. The Secret names are made per revision at run time, and the chart cannot list them in a Role, so the rule covers the namespace. A node that holds no gated revision can still read every token. An agent is already privileged and root on its node, so a compromised agent owns the node either way. The tokens widen that reach to the Hugging Face accounts behind them. With the mirror on, only the mirror Job reads a token, and nodes have no access to Secrets at all.
+- **The token tradeoff.** In direct mode, every agent can read every copied token in the node namespace. The Secret names are made per revision at run time, and the chart cannot list them in a Role, so the rule covers the namespace. A node that holds no gated revision can still read every token. An agent is already privileged and root on its node, so a compromised agent owns the node either way. The tokens widen that reach to the Hugging Face accounts behind them. With the mirror on, only the mirror Job reads a token, and nodes have no access to Secrets at all.
 - **Origin traffic grows with node count.** A revision on N nodes is downloaded N times. Behind a NAT gateway, every node's download is billed per GB.
 - **`NodeCache.status.io.mirrorReadBps` is absent in direct mode.** No mirrored revision is placed, so there is nothing to probe.
 - **More status.** `ModelRevision.status.origin`, and `source` and `credentialsSecret` on each `NodeCache` entry.

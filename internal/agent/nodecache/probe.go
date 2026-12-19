@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -26,6 +28,13 @@ const (
 	diskProbeMinTime = 8 * time.Second
 	mirrorProbeBytes = 512 << 20
 )
+
+// DiskProbed reports whether ProbeDisk measured the filesystem holding dir before. It leaves its file there, so a store
+// on another device, or on a disk wiped since, has none.
+func DiskProbed(dir string) bool {
+	fi, err := os.Stat(filepath.Join(dir, diskProbeName))
+	return err == nil && fi.Size() == diskProbeBytes
+}
 
 // probeMirror reads up to mirrorProbeBytes of f from src as `streams` concurrent ranged reads, the way a fetch reads,
 // and returns bytes per second.

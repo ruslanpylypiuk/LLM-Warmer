@@ -253,6 +253,25 @@ func TestReportsAPodOnce(t *testing.T) {
 	}
 }
 
+// The Ready condition only has seconds: Ready at 100 s may be up to 100.999 s, and the engine can log its last phase in
+// between.
+func TestALogLineInReadysSecondCounts(t *testing.T) {
+	e := newEnv(t, modelCache(), vllmPod())
+	e.log = vllmLog + "2026-12-14T10:01:40.200Z INFO init engine (profile, create kv cache, warmup model) took 15.50 seconds\n"
+	e.mustReconcile()
+
+	// engine-init ends at Ready, not 0.2 s past it, so that the phases still add up to the total.
+	want := map[coldstart.Phase]float64{"scheduling": 2, "image-pull": 6, "init": 0, "pod-setup": 2,
+		"runtime-import": 20, "weight-load": 20, "engine-init": 15.3, "engine-other": 34.7, "ready-wait": 0}
+	b := e.breakdown()
+	if b.TotalSeconds != 100 || !maps.Equal(b.PhaseSeconds, want) {
+		t.Errorf("annotation = %+v, want 100 s in %v", b, want)
+	}
+	if count, sum := e.observed(); count["engine-init"] != 1 || sum["engine-init"] != 15.3 {
+		t.Errorf("engine-init: %d pods, %v s; want 1 pod, 15.3 s", count["engine-init"], sum["engine-init"])
+	}
+}
+
 // The informer can still hold the pod from before the annotation when the next event about it is handled.
 func TestStaleCopyIsNotReportedTwice(t *testing.T) {
 	e := newEnv(t, modelCache(), vllmPod())
@@ -326,6 +345,28 @@ func TestKubernetesPhasesWithoutTheEngineLog(t *testing.T) {
 				t.Error("the log was read again")
 			}
 		})
+	}
+}
+
+// A vllm image whose log has timestamps but none of vLLM's markers, as after a change of log format: only the time to its
+// first line is known, and the phases the markers tell are not 0 s.
+func TestALogWithoutMarkersTellsNoEnginePhase(t *testing.T) {
+	e := newEnv(t, modelCache(), vllmPod())
+	e.log = "2026-12-14T10:00:30Z {\"level\":\"info\",\"msg\":\"starting\"}\n2026-12-14T10:01:20Z {\"level\":\"info\",\"msg\":\"weights loaded\"}\n"
+	e.mustReconcile()
+
+	b := e.breakdown()
+	if notes := strings.Join(b.Notes, "; "); !strings.Contains(notes, "no markers") {
+		t.Errorf("notes %q, want no markers", notes)
+	}
+	count, sum := e.observed()
+	if count["runtime-import"] != 1 || sum["runtime-import"] != 20 {
+		t.Errorf("runtime-import: %d pods, %v s; want 1 pod, 20 s", count["runtime-import"], sum["runtime-import"])
+	}
+	for _, p := range []coldstart.Phase{coldstart.PhaseModelDownload, coldstart.PhaseWeightLoad, coldstart.PhaseCompile, coldstart.PhaseEngineInit} {
+		if _, ok := b.PhaseSeconds[p]; ok || count[string(p)] != 0 {
+			t.Errorf("%s: in the annotation %v, %d pods counted; want neither", p, ok, count[string(p)])
+		}
 	}
 }
 

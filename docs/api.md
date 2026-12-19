@@ -18,7 +18,7 @@ Namespaced. A tenant's request to keep one model warm on a set of nodes. The use
 | `revisionPolicy` | `Pin` | `Pin` | `Pin` resolves the revision to a commit once and keeps it. The API server rejects a change to `repo`, `revision` or `include` on a live cache, since the pinned commit belongs to them. Create a new cache instead. |
 | `placement.nodeSelector` | map, required | | Node labels that pick the nodes to hold the model. An empty map picks every node. A node without room for the revision is skipped (see [Placement](#placement)). |
 | `strategy` | `Prefetch` | `Prefetch` | Files are fetched before any pod asks for them. |
-| `rollout.maxConcurrentNodes` | int32, at least 1 | 4 | How many of the cache's nodes may hold its revision without being Ready there. The next nodes, in name order, are added as earlier ones become Ready. A `Failed` node keeps its slot. Without the mirror, each of these nodes downloads from Hugging Face, so this is also what keeps the cache under the Hub's rate limits. |
+| `rollout.maxConcurrentNodes` | int32, at least 1 | 4 | How many of the cache's nodes may be making progress on its revision at once. The next nodes, in name order, are added as earlier ones stop: see [Waves](#placement) for when a node holds its slot. Without the mirror, each of these nodes downloads from Hugging Face, so this is also what keeps the cache under the Hub's rate limits. |
 | `integrity.verify` | `Checksum` | `Checksum` | Every fetched file is checked against its manifest digest. |
 | `warm` | `None` or `OnMount` | `OnMount` | `OnMount` reads the files into node RAM when a pod mounts the model (see [Warm-on-mount](#warm-on-mount)). `None` leaves them on disk only. Caches that share a revision on a node share its RAM, so the node warms it if any of them asks. |
 
@@ -30,9 +30,9 @@ Namespaced. A tenant's request to keep one model warm on a set of nodes. The use
 | `resolvedRevision` | The name of the `ModelRevision` the cache uses. |
 | `commit` | The source commit the revision was resolved to. |
 | `totalBytes` | The size of all files in the revision. |
-| `nodes.desired` | The nodes the cache targets: its selector matches them, and they hold the revision already or have room for it. |
-| `nodes.ready`, `.fetching`, `.failed` | Of the targeted nodes whose `NodeCache.spec` lists the revision, how many report that phase. |
-| `readyAt` | When every targeted node first held the model. It stays when `Ready` later turns `False`, as when a node joins. |
+| `nodes.desired` | The nodes the cache targets that can take the revision: its selector matches them, they hold the revision already or have room for it, their kubelet is `Ready`, they are not cordoned, and their agent reports (see [Which nodes](#placement)). A node that stops being one of these leaves every count, and keeps the revision. |
+| `nodes.ready`, `.fetching`, `.failed` | Of the counted nodes whose `NodeCache.spec` lists the revision, how many report that phase. |
+| `readyAt` | When every counted node first held the model. It stays when `Ready` later turns `False`, as when a node joins. |
 | `conditions` | Standard conditions, keyed by `type`. |
 
 Two parts of the controller write this status, each by server-side apply of only its own fields, so neither overwrites the other. The resolver (field manager `modelwarm-modelcache`) owns `observedGeneration`, `resolvedRevision`, `commit`, `totalBytes`, and the `Resolved` condition. Placement (`modelwarm-placement`) owns `nodes`, `readyAt`, and the `Ready` condition.
@@ -42,7 +42,7 @@ Conditions:
 | Type | Meaning |
 |---|---|
 | `Resolved` | `True` (`Resolved`) once the source resolved to a commit with this namespace's own token. `False` with `Unauthorized`, `NotFound`, `RateLimited` or `Error` otherwise. On `Unauthorized` and `NotFound` the namespace leaves the revision's `authorizedNamespaces` at once, so new pods and mounts are refused, but the cache keeps `resolvedRevision`, and the nodes keep the files, until the condition has been `False` for 24 hours. The other failures keep `resolvedRevision` for good, so a rate limit never pulls a model off its nodes. |
-| `Ready` | `True` (`Ready`) when `nodes.ready == nodes.desired > 0`. `False` with `Warming` while some targeted node is not Ready, `NoNodes` when no node matches with room, and `Pending` until the cache has a resolved revision that nodes can fetch: one that is mirrored when the controller mirrors, otherwise one whose `status.origin` is set (see [Placement](#placement)). |
+| `Ready` | `True` (`Ready`) when `nodes.ready == nodes.desired > 0`. `False` with `Warming` while some counted node is not Ready (a `Failed` one included), `NoNodes` when no node matches that can take the revision, and `Pending` until the cache has a resolved revision that nodes can fetch: one that is mirrored when the controller mirrors, otherwise one whose `status.origin` is set (see [Placement](#placement)). |
 
 `kubectl get mc` shows Revision, Desired, Ready, and Age.
 
@@ -72,7 +72,7 @@ The API server checks the shape of each field. It does not check that `manifestD
 |---|---|
 | `authorizedNamespaces` | A set of namespaces that proved origin access with their own token. Only these may use the revision. A namespace stays in it only while some `ModelCache` there, not being deleted, names the revision in `status.resolvedRevision`. Once none does, because the caches were deleted or moved to another revision, the revision's garbage collector removes it. |
 | `mirror.uri`, `mirror.verifiedAt` | The in-region copy that agents fetch from, `s3://<bucket>/<prefix>`, and when the mirror Job that verified it finished. |
-| `origin.credentialsSecret` | Set only when the controller does not mirror. `origin` appears once nodes may fetch the revision from its origin, and names the Secret in the controller's namespace that holds the token for a gated repo. It is empty for a public repo. |
+| `origin.credentialsSecret` | Set only when the controller does not mirror. `origin` appears once nodes may fetch the revision from its origin, and names the Secret in the node namespace that holds the token for a gated repo. It is empty for a public repo. |
 | `conditions` | Standard conditions, keyed by `type`. |
 
 Conditions:
@@ -83,7 +83,7 @@ Conditions:
 
 The controller sets `mirror` only when it runs with `--mirror-bucket`. It starts a mirror Job once some namespace is in `authorizedNamespaces`. The Job copies each file to `<prefix>/blobs/<alg>/<hex>` in the bucket, for example `modelwarm/blobs/sha256/88c1…`. Two revisions that share a file share its object. The Job hashes each file as it uploads it and only commits the object if the digest matches, so an object that exists holds verified bytes. For a gated repo, the Job reads a token copied from a `ModelCache` in an authorized namespace into a Secret in the controller's namespace, and that copy is deleted when the Job ends.
 
-Without `--mirror-bucket`, nodes fetch from the origin ([decision 0002](decisions/0002-origin-direct-by-default.md)), and the controller sets `origin` instead, once some namespace is in `authorizedNamespaces`. For a gated repo, it first copies the token of one `ModelCache` in an authorized namespace into the Secret `mw-cred-<revision>`, key `token`, in its own namespace, owned by the revision. It compares the copy with its source each time it reconciles the revision, and at least every 24 hours, and updates it when the token changed. The copy is deleted when no authorized cache names a token, when the revision is mirrored, and with the revision.
+Without `--mirror-bucket`, nodes fetch from the origin ([decision 0002](decisions/0002-origin-direct-by-default.md)), and the controller sets `origin` instead, once some namespace is in `authorizedNamespaces`. For a gated repo, it first copies the token of one `ModelCache` in an authorized namespace into the Secret `mw-cred-<revision>`, key `token`, in the node namespace (`--node-namespace`, the chart's `<release namespace>-node`), owned by the revision. Agents may read Secrets there, and nowhere else. A copy the controller finds in the namespace its mode does not use, left by a mode switch or by a version that kept the nodes' copies in its own namespace, is deleted. It compares the copy with its source each time it reconciles the revision, and at least every 24 hours, and updates it when the token changed. The copy is deleted when no authorized cache names a token, when the revision is mirrored, and with the revision.
 
 ## NodeCache
 
@@ -100,7 +100,7 @@ Placement creates a node's NodeCache when it first places a revision there, with
 | `revisions[].authorizedNamespaces` | set of strings | The namespaces whose pods may mount the revision. The CSI driver checks it at mount time. |
 | `revisions[].warm` | `None` or `OnMount`, default `OnMount` | `OnMount` when any `ModelCache` that placed the revision on this node has `warm: OnMount`. The agent reads it on every mount. |
 | `revisions[].source` | `Origin` or `Mirror`, default `Origin` | Where the agent fetches the revision. Placement writes `Mirror` when the controller runs with `--mirror-bucket`, and `Origin` otherwise. A `Mirror` entry is never read from the origin: until the revision is mirrored it waits as `Pending`. When an entry's source changes, a running fetch of it is cancelled, and the next fetch reads the rest from the new source. |
-| `revisions[].credentialsSecret` | Secret name | For an `Origin` entry of a gated repo, the Secret in the agent's namespace that holds the token, key `token`: the revision's `status.origin.credentialsSecret`. The agent reads it each time it starts a fetch. Empty for a public repo and for `Mirror` entries. |
+| `revisions[].credentialsSecret` | Secret name | For an `Origin` entry of a gated repo, the Secret in the node namespace (the agent's `--namespace`) that holds the token, key `token`: the revision's `status.origin.credentialsSecret`. The agent reads it each time it starts a fetch. Empty for a public repo and for `Mirror` entries. |
 
 ### status
 
@@ -109,7 +109,7 @@ The agent writes status at most once every 5 seconds while any fetch runs. Other
 | Field | Meaning |
 |---|---|
 | `capacityBytes`, `freeBytes` | The size and free space of the store's filesystem. |
-| `io.diskReadBps` | Sustained read throughput of the store's disk, in bytes per second. At startup, the agent reads a 1 GiB probe file in the store root (`.probe`, written once and kept) with `O_DIRECT`, as 4 sequential streams of 1 MiB reads. It re-reads the file for 8 seconds and reports the last pass, because some disks read faster for a short while after being idle. Absent on systems without `O_DIRECT`. |
+| `io.diskReadBps` | Sustained read throughput of the store's disk, in bytes per second. After it starts, the agent reads a 1 GiB probe file in the store root (`.probe`, written once and kept) with `O_DIRECT`, as 4 sequential streams of 1 MiB reads, and starts no fetch meanwhile. It re-reads the file for 8 seconds and reports the last pass, because some disks read faster for a short while after being idle. A restart keeps the number already here and skips the probe, unless the store root has no `.probe`, as on a new disk. Absent on systems without `O_DIRECT`. |
 | `io.mirrorReadBps` | Read throughput from the mirror, in bytes per second. The agent reads up to 512 MiB of the largest file of any mirrored revision in its spec, as `--workers` concurrent ranged reads. It does this once per start, before its first fetch. Absent when no `Mirror` entry's revision is mirrored, as in direct mode. |
 | `io.measuredAt` | When the last of the two was measured. |
 | `revisions[]` | One entry per `spec.revisions[]`, in spec order. A revision that leaves the spec loses its entry, and its files are deleted, unless a pod still mounts it. Then it keeps an entry after the spec's, with `inUse` and the message `not in spec; kept until no pod mounts it`, and its files are deleted after the last pod unmounts it. No new pod can mount it. |
@@ -165,11 +165,11 @@ When a pod with a model is first Ready, the controller writes the annotation `mo
 | `notes` | What limits the breakdown, for example that the log could not be read. |
 | `skipped` | Alone, instead of the fields above: why the pod was not measured. |
 
-- **Engine phases** need a known engine, today vLLM, recognized by `vllm` in the image name. Without them, or with the chart's `coldstart.readLogs: false`, the engine's whole start is in `ready-wait`. The controller reads the first 10 MiB of the log, for at most 15 seconds, and does not try again.
+- **Engine phases** need a known engine, today vLLM, recognized by `vllm` in the image name. Without them, or with the chart's `coldstart.readLogs: false`, the engine's whole start is in `ready-wait`. The controller reads the first 10 MiB of the log, for at most 15 seconds, and does not try again. A log with none of the engine's markers, as after a change of its log format, gives only `runtime-import` and a note, and the metrics count no other engine phase for that pod.
 - **Skipped pods.** A pod with a container that restarted, and one first seen more than an hour after its engine started, as when the controller was away. Kubernetes keeps only the last start of a container and the last change to Ready, so their numbers would be wrong.
-- **Precision.** Kubernetes timestamps have 1 second resolution. Image pull and engine phases are finer.
+- **Precision.** Kubernetes timestamps have 1 second resolution. Image pull and engine phases are finer. An engine log line from the second the pod became Ready counts, and its phase ends at Ready.
 
-`mwctl coldstart pod/<name>` prints the same breakdown for any pod, with where each number comes from.
+`mwctl coldstart pod/<name>` prints the same breakdown for any pod, with where each number comes from. For a pod whose container restarted, it breaks down the container's last run and notes the restart.
 
 ## Mounting a revision by hand
 
@@ -186,7 +186,7 @@ The volume is a read-only view of the revision's directory, the files at their m
 | Code | Why |
 |---|---|
 | `InvalidArgument` | `readOnly` is not `true`, the volume is a block volume, or `revision` is not a valid revision name. |
-| `PermissionDenied` | The pod's namespace is not in `authorizedNamespaces` of that revision in this node's `NodeCache.spec`, or the revision is not in the spec. This is checked first, so it does not tell whether the revision is on the node. |
+| `PermissionDenied` | The pod's namespace is not in `authorizedNamespaces` of that revision in this node's `NodeCache.spec`, or the revision is not in the spec. This is checked first, so it does not tell whether the revision is on the node, and again after waiting for a fetch, so access taken away meanwhile still refuses the mount. |
 | `FailedPrecondition` | The revision is in the spec but not complete on this node yet, and its files are not being fetched at this moment. The kubelet retries. |
 | `DeadlineExceeded` | The revision is being fetched, and the kubelet stopped waiting (after 2 minutes). It calls again, with a pause that grows to about 2 minutes. A pod whose call is waiting when the fetch ends starts at once; one that is in a pause starts after it. |
 
@@ -198,9 +198,11 @@ When a mount succeeds and the revision's `NodeCache.spec` entry says `warm: OnMo
 
 The agent does not read the files itself. Linux charges page cache to the cgroup that first reads a file, and the agent has a memory limit. It creates a reader pod instead:
 
-- named `mw-warm-<revision>-<8 hex of the node name>`, in the agent's namespace, on the agent's node (`nodeName`), owned by the agent's pod;
+- named `mw-warm-<revision>-<8 hex of the node name>`, in the node namespace (the agent's `--namespace`, the chart's `<release namespace>-node`), on the agent's node (`nodeName`), with no owner;
 - running the agent image's `warm` subcommand over a read-only hostPath of the revision directory, one file at a time in name order, which is the order engines load shards in;
 - with no memory limit (it requests 100m CPU and 32Mi), tolerating every taint, `restartPolicy: Never`, and an `activeDeadlineSeconds` of one hour.
+
+The ValidatingAdmissionPolicy `modelwarm-readers` refuses any other pod the agent's service account creates there ([ARCHITECTURE](ARCHITECTURE.md#8-security)).
 
 When the reader has finished, the agent deletes it, refreshes `residentBytes`, and records an Event on the node's `NodeCache` (in the `default` namespace, as for any cluster-scoped object):
 
@@ -217,7 +219,8 @@ The controller decides which nodes hold which revision, from the objects above.
 
 - **Which caches.** A cache is placed once its `resolvedRevision` exists and nodes can fetch it: when the controller mirrors, once it is mirrored (`ModelRevision.status.mirror`); otherwise once `ModelRevision.status.origin` is set. Until then, the nodes whose spec lists the revision keep it, and the cache is `Pending` with those nodes in its counts. So turning the mirror on or off deletes nothing nodes hold.
 - **Which nodes.** It targets every node its `placement.nodeSelector` matches that holds the revision already or has room for it. Room is `NodeCache.status.freeBytes` minus what the revisions in the spec still have to fetch. A node whose agent has not reported its disk counts as having room; the agent reports `Failed` if the disk fills. A node holds at most 64 revisions, the limit of `NodeCache.spec.revisions`.
-- **Waves.** See `rollout.maxConcurrentNodes`. Caches that share a revision share its slots: a node fetching it counts against each of them.
+- **Nodes that cannot take a revision.** A revision is added only to a node whose kubelet is `Ready` and that is not cordoned (`spec.unschedulable`), and not to one whose `NodeCache` has gone 5 minutes since it was created without its agent writing any status. A node that stops being one of these keeps every revision it holds or is fetching, so running pods keep their files, but it leaves `status.nodes` and holds no slot in a wave until it is back. So does a node whose agent has not reported a revision 5 minutes after placement last wrote its `NodeCache.spec` (the time of the `modelwarm-placement` entry in its `managedFields`): the agent reports every revision in the spec within seconds, so its silence means it is not running. A cache is `Ready` once every node that can take its revision holds it.
+- **Waves.** See `rollout.maxConcurrentNodes`. A node holds a slot while it counts in `status.nodes` and its agent is fetching the revision or about to. A `Failed` node holds its slot while no node holds the revision `Ready`, since the failure may then be the source's (a Hub rate limit, a bad token) and the slots keep its load bounded; once some node holds it `Ready`, the failure is the node's own and its slot goes to the next node. A `Failed` node that retries takes its slot back, so a wave may briefly run past the limit. Caches that share a revision share its slots: a node fetching it counts against each of them.
 - **Removal.** A revision leaves a node's spec once no cache targeting that node uses it: the cache was deleted, lost its revision, or stopped matching the node.
 
 ### Node labels
@@ -226,4 +229,4 @@ The controller decides which nodes hold which revision, from the objects above.
 
 ### The warming taint
 
-A node may join with the startup taint `modelwarm.io/warming:NoSchedule` (Karpenter `startupTaints`, or a kubelet flag). The controller removes it once every cache targeting the node is Ready there, or at once when no cache targets it. The controller never adds it. The agent tolerates it.
+A node may join with the startup taint `modelwarm.io/warming:NoSchedule` (Karpenter `startupTaints`, or a kubelet flag). The controller removes it once every cache targeting the node is Ready there, or at once when no cache targets it. A node whose kubelet is not `Ready`, that is cordoned, or whose agent does not report keeps the taint while a cache that matches it has not placed its revision there. The controller never adds it. The agent tolerates it.

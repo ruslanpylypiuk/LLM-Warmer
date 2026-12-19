@@ -13,17 +13,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 	"time"
 
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -46,11 +43,11 @@ import (
 var version = "dev"
 
 type options struct {
-	healthAddr, metricsAddr                             string
-	storeDir, nodeName, csiSocket, kubeletDir           string
-	workers                                             int
-	warmImage, storeHostDir, namespace, podName, podUID string
-	hfEndpoint                                          string
+	healthAddr, metricsAddr                   string
+	storeDir, nodeName, csiSocket, kubeletDir string
+	workers                                   int
+	warmImage, storeHostDir, namespace        string
+	hfEndpoint                                string
 }
 
 func main() {
@@ -74,9 +71,7 @@ func main() {
 	flag.StringVar(&o.kubeletDir, "kubelet-dir", "/var/lib/kubelet", "the kubelet's root dir, mounted at the same path in the agent")
 	flag.StringVar(&o.warmImage, "warm-image", "", "agent image that reader pods run to warm a mounted revision; empty turns warming off")
 	flag.StringVar(&o.storeHostDir, "store-host-dir", "", "--store-dir as a path on the node, which reader pods mount; required with --warm-image")
-	flag.StringVar(&o.namespace, "namespace", os.Getenv("POD_NAMESPACE"), "the agent's namespace, which holds its reader pods and the credentials Secrets its NodeCache names")
-	flag.StringVar(&o.podName, "pod-name", os.Getenv("POD_NAME"), "the agent's pod, which owns its reader pods")
-	flag.StringVar(&o.podUID, "pod-uid", os.Getenv("POD_UID"), "the agent pod's UID")
+	flag.StringVar(&o.namespace, "namespace", "", "namespace that holds the reader pods and the credentials Secrets its NodeCache names. The agent may create pods there, so it must not be the controller's")
 	flag.Parse()
 	if err := run(o); err != nil {
 		slog.Error("agent exited", "err", err)
@@ -99,14 +94,8 @@ func run(o options) error {
 		return err
 	}
 	defer st.Close()
-	// Measured before any fetch writes to the disk.
-	start := time.Now()
-	diskBps, err := nodecache.ProbeDisk(o.storeDir)
-	if err != nil {
-		slog.Warn("disk probe skipped", "err", err)
-	} else {
-		slog.Info("measured disk read throughput", "bytesPerSecond", diskBps, "seconds", time.Since(start).Seconds())
-	}
+	// Read before a probe writes its file there.
+	diskProbed := nodecache.DiskProbed(o.storeDir)
 
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
@@ -120,9 +109,6 @@ func run(o options) error {
 		return err
 	}
 	warmCfg := warm.Config{NodeName: o.nodeName, Namespace: o.namespace, Image: o.warmImage, StoreDir: o.storeDir, HostStoreDir: o.storeHostDir}
-	if o.podName != "" && o.podUID != "" {
-		warmCfg.Owner = &metav1.OwnerReference{APIVersion: "v1", Kind: "Pod", Name: o.podName, UID: types.UID(o.podUID)}
-	}
 	byObject := map[client.Object]cache.ByObject{
 		&v1alpha1.NodeCache{}: {Field: fields.OneTermEqualSelector("metadata.name", o.nodeName)},
 	}
@@ -146,7 +132,7 @@ func run(o options) error {
 	}
 	ctx := ctrl.SetupSignalHandler()
 	// Loaded at the first mirror read, so a node that only reads Hugging Face needs no cloud configuration.
-	s3client := sync.OnceValues(func() (*awss3.Client, error) { return s3.LoadClient(ctx) })
+	s3client := s3.LazyClient(func() (*awss3.Client, error) { return s3.LoadClient(ctx) })
 	mirror := func(loc s3.Location) (source.Source, error) {
 		c, err := s3client()
 		if err != nil {
@@ -171,7 +157,8 @@ func run(o options) error {
 	plugin := csi.New(st, mgr.GetClient(), csi.Kernel{}, warmer, func() { r.Wake() },
 		csi.Config{NodeName: o.nodeName, StoreDir: o.storeDir, KubeletDir: o.kubeletDir, Version: version}, ctrl.Log.WithName("csi"))
 	r = nodecache.New(ctx, mgr.GetClient(), mgr.GetAPIReader(), st, mirror, nodecache.Config{
-		NodeName: o.nodeName, Workers: o.workers, DiskReadBps: diskBps, InUse: plugin.InUse, Namespace: o.namespace, HF: origin,
+		NodeName: o.nodeName, Workers: o.workers, InUse: plugin.InUse, Namespace: o.namespace, HF: origin,
+		ProbeDisk: func() (int64, error) { return nodecache.ProbeDisk(o.storeDir) }, DiskProbed: diskProbed,
 	}, time.Now)
 	metrics.Registry.MustRegister(r)
 	if err := r.SetupWithManager(mgr); err != nil {

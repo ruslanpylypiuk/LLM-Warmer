@@ -164,8 +164,9 @@ spec:
                 format: int64
                 type: integer
               io:
-                description: NodeIO is read throughput the agent measured once at
-                  startup, in bytes per second.
+                description: |-
+                  NodeIO is read throughput the agent measured, in bytes per second: the disk once per store disk, the mirror once
+                  after each agent start.
                 properties:
                   diskReadBps:
                     format: int64

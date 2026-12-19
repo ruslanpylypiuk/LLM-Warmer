@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Follows one tiny model from a ModelCache to pods that mount it, on the cluster of the current kubectl context, which
 # has the chart installed. Creates the namespaces mw-e2e and mw-e2e-other and deletes them at the end.
-# Scales the controller to 0 for a moment to check what an outage does, so do not run it on a cluster others rely on.
+# Scales the controller to 0 for a moment to check what an outage does, and drops the page cache of a node running
+# the agent to check a warm, so do not run it on a cluster others rely on.
 set -euo pipefail
 
 system=${SYSTEM_NAMESPACE:-modelwarm-system}
+node_ns=${NODE_NAMESPACE:-$system-node}
 selector_key=${SELECTOR_KEY:-nvidia.com/gpu.present}
 image=${POD_IMAGE:-busybox:1.37}
 repo=hf-internal-testing/tiny-random-gpt2
 ns=mw-e2e
 replicas=$(kubectl -n "$system" get deploy modelwarm-controller -o jsonpath='{.spec.replicas}')
+tmp=$(mktemp -d)
 
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -21,7 +24,11 @@ cleanup() {
 		kubectl get nodecache -o yaml || true
 		kubectl -n "$ns" get events --sort-by=.lastTimestamp | tail -20 || true
 		kubectl -n "$system" logs -l app.kubernetes.io/name=modelwarm-controller --tail=50 || true
+		kubectl -n "$system" logs -l app.kubernetes.io/name=modelwarm-agent -c agent --tail=50 || true
+		kubectl -n "$node_ns" get pod -o wide || true
 	fi
+	rm -rf "$tmp"
+	kubectl -n "$system" delete pod mw-e2e-drop-caches --ignore-not-found --wait=false >/dev/null || true
 	kubectl -n "$system" scale deploy modelwarm-controller --replicas="$replicas" >/dev/null || true
 	kubectl delete ns "$ns" "$ns-other" --ignore-not-found --wait=false >/dev/null || true
 	exit "$code"
@@ -79,12 +86,47 @@ metric() { # workload, series, test operator, value: compares the series' sum ov
 	test "$got" "$3" "$4"
 }
 
-denied() { # what, namespace, expected text; the pod comes on stdin
+denied() { # what, namespace, expected text, and the kubectl to send it with, kubectl by default; the pod comes on stdin
 	local out
-	if out=$(kubectl -n "$2" create --dry-run=server -f - 2>&1); then fail "$1 was admitted"; fi
+	if out=$("${4:-kubectl}" -n "$2" create --dry-run=server -f - 2>&1); then fail "$1 was admitted"; fi
 	[[ $out == *"$3"* ]] || fail "$1 was refused for another reason: $out"
-	echo "refused, $1: ${out##*denied the request: }"
+	out=${out##*denied the request: }
+	echo "refused, $1: ${out##*denied request: }"
 }
+
+may() { # namespace, verb, resource: whether the agent's service account may, yes or no
+	kubectl auth can-i --as="system:serviceaccount:$system:modelwarm-agent" -n "$1" "$2" "$3" || true
+}
+
+as_agent() { kubectl --kubeconfig="$tmp/agent" "$@"; }
+
+reader() { # node, extra pod spec, container securityContext, hostPath: a pod shaped like the agent's warm readers
+	local sc=${3:-'{allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}'}
+	cat <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: mw-e2e-reader}
+spec:
+  nodeName: $1
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext: {runAsNonRoot: true, runAsUser: 65532, seccompProfile: {type: RuntimeDefault}}
+  ${2:-}
+  containers:
+    - name: warm
+      image: $agent_image
+      args: [warm, --dir=/model]
+      volumeMounts: [{name: model, mountPath: /model, readOnly: true}]
+      securityContext: $sc
+  volumes: [{name: model, hostPath: {path: ${4:-$store/revisions/$rev}, type: Directory}}]
+YAML
+}
+
+started() { # namespace, pod name: how many times the kubelet started a container of a pod of that name there
+	kubectl -n "$1" get events --field-selector "reason=Started,involvedObject.name=$2" -o name | wc -l
+}
+
+no_readers() { [ -z "$(kubectl -n "$node_ns" get pod -o name)" ]; }
 
 step "a ModelCache becomes Ready"
 for n in "$ns" "$ns-other"; do
@@ -149,6 +191,42 @@ volume="volumes: [{name: m, csi: {driver: modelwarm.io, readOnly: true, volumeAt
 pod p '' "$volume" | denied "another namespace's revision, by hand" "$ns-other" "may not use model revision"
 pod p '' "$volume" | kubectl -n "$ns" create --dry-run=server -f - # its own namespace may
 
+step "the agent may create pods and read Secrets only in the node namespace, which holds nothing else"
+for v in create delete; do
+	[[ $(may "$system" "$v" pods) == no* ]] || fail "the agent may $v pods in $system"
+	[[ $(may "$node_ns" "$v" pods) == yes ]] || fail "the agent may not $v its readers in $node_ns"
+done
+[[ $(may "$system" get secrets) == no* ]] || fail "the agent may read Secrets in $system"
+[[ $(may "$node_ns" get secrets) == yes ]] || fail "the agent may not read the token copies in $node_ns"
+[[ $(may "$node_ns" list secrets) == no* ]] || fail "the agent may list Secrets in $node_ns"
+[ "$(kubectl -n "$node_ns" get serviceaccount -o name)" = serviceaccount/default ] || fail "$node_ns holds another service account"
+# The model is public, so there is no token to copy.
+[ -z "$(kubectl -n "$node_ns" get secret -o name)" ] || fail "$node_ns holds a Secret"
+echo "the agent may create pods and get Secrets in $node_ns, and neither in $system"
+
+step "a pod the agent's token creates there must be a reader on the agent's own node"
+gpu=$(kubectl get node -l "$selector_key=true" -o jsonpath='{.items[0].metadata.name}')
+other=$(kubectl get node -l "!$selector_key" -o jsonpath='{.items[0].metadata.name}')
+agent_pod=$(kubectl -n "$system" get pod -l app.kubernetes.io/name=modelwarm-agent --field-selector "spec.nodeName=$gpu" -o jsonpath='{.items[0].metadata.name}')
+read -r agent_image store < <(kubectl -n "$system" get ds modelwarm-agent -o json | python3 -c '
+import json, sys
+c = json.load(sys.stdin)["spec"]["template"]["spec"]["containers"][0]
+print(c["image"], next(a.split("=", 1)[1] for a in c["args"] if a.startswith("--store-host-dir=")))')
+# A token bound to the agent's pod, as the kubelet gives the agent, so the API server knows which node it comes from.
+kubectl config view --minify --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d >"$tmp/ca.crt"
+as_agent config set-cluster e2e --server="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')" \
+	--certificate-authority="$tmp/ca.crt" --embed-certs >/dev/null
+as_agent config set-credentials agent >/dev/null \
+	--token="$(kubectl -n "$system" create token modelwarm-agent --bound-object-kind=Pod --bound-object-name="$agent_pod" --duration=10m)"
+as_agent config set-context agent --cluster=e2e --user=agent >/dev/null
+as_agent config use-context agent >/dev/null
+reader "$gpu" | as_agent -n "$node_ns" create --dry-run=server -f - # a reader on its own node may run
+reader "$gpu" | denied "a pod in $system" "$system" 'cannot create resource "pods"' as_agent
+reader "$other" | denied "a reader on $other" "$node_ns" "only on its own node" as_agent
+reader "$gpu" "hostPID: true" | denied "a reader in the node's PID namespace" "$node_ns" "node's namespaces" as_agent
+reader "$gpu" "" "{privileged: true}" | denied "a privileged reader" "$node_ns" "may not gain privileges" as_agent
+reader "$gpu" "" "" / | denied "a reader of the node's root" "$node_ns" "only hostPaths of revisions" as_agent
+
 step "every pod tells how long it took to start, and the metrics agree"
 eventually reported 3
 of_tiny="cache=\"tiny\",namespace=\"$ns\""
@@ -160,6 +238,44 @@ eventually metric modelwarm-controller 'modelwarm_webhook_requests_total{result=
 eventually metric modelwarm-agent "modelwarm_mounts{rev=\"$rev\"}" -eq 3
 eventually metric modelwarm-agent modelwarm_fetch_bytes_total -ge "$bytes"
 eventually metric modelwarm-agent modelwarm_store_free_bytes -gt 0
+
+step "a mount of a revision out of the page cache starts a reader in the node namespace, which the agent reports and deletes"
+reader_pod=mw-warm-$rev-$(printf %s "$gpu" | sha256sum | cut -c1-8)
+before=$(started "$node_ns" "$reader_pod")
+kubectl -n "$system" apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: mw-e2e-drop-caches}
+spec:
+  nodeName: $gpu
+  restartPolicy: Never
+  tolerations: [{operator: Exists}]
+  containers:
+    - name: c
+      image: $image
+      command: [sh, -c, 'sync && echo 1 >/proc/sys/vm/drop_caches']
+      securityContext: {privileged: true}
+YAML
+if ! kubectl -n "$system" wait pod/mw-e2e-drop-caches --for=jsonpath='{.status.phase}'=Succeeded --timeout=90s; then
+	kubectl -n "$system" logs mw-e2e-drop-caches || true
+	fail "could not drop the page cache of $gpu"
+fi
+kubectl -n "$system" delete pod mw-e2e-drop-caches >/dev/null
+pod warm 'annotations: {modelwarm.io/cache: tiny}' 'terminationGracePeriodSeconds: 1' | kubectl -n "$ns" apply -f -
+kubectl -n "$ns" wait pod/warm --for=condition=Ready --timeout=120s
+for _ in $(seq 90); do [ "$(started "$node_ns" "$reader_pod")" -gt "$before" ] && break; sleep 1; done
+[ "$(started "$node_ns" "$reader_pod")" -gt "$before" ] || fail "no reader $reader_pod started in $node_ns"
+[ "$(started "$system" "$reader_pod")" -eq 0 ] || fail "a reader ran in $system"
+eventually no_readers
+for _ in $(seq 30); do
+	warmed=$(kubectl -n default get events --field-selector "reason=Warmed,involvedObject.name=$gpu" -o jsonpath='{.items[*].message}')
+	[[ $warmed == *"of revision $rev into the page cache"* ]] && break
+	sleep 1
+done
+[[ $warmed == *"of revision $rev into the page cache"* ]] || fail "the NodeCache has no Warmed event for $rev: $warmed"
+echo "$reader_pod ran in $node_ns, and the agent reported and deleted it"
+# Its cold start is reported now, so the next steps count only the pods they start.
+kubectl -n "$ns" delete pod warm >/dev/null
 
 step "with no controller running, only pods that use a model are refused"
 kubectl -n "$system" scale deploy modelwarm-controller --replicas=0

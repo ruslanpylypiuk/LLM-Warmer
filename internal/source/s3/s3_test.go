@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	s3api "github.com/aws/aws-sdk-go-v2/service/s3"
+
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/s3"
@@ -203,5 +205,29 @@ func TestHasRejectsWrongSize(t *testing.T) {
 	srv.PutObject("models/blobs/sha256/"+f.Digest.Hex(), []byte("ab"))
 	if has, err := b.Has(context.Background(), f); err != nil || has {
 		t.Errorf("Has = %v, %v for an object of the wrong size, want false", has, err)
+	}
+}
+
+// One failed load, such as the instance metadata service not answering yet, must not fail every later mirror read.
+func TestLazyClientRetriesAFailedLoad(t *testing.T) {
+	loads := 0
+	want := &s3api.Client{}
+	get := s3.LazyClient(func() (*s3api.Client, error) {
+		loads++
+		if loads == 1 {
+			return nil, errors.New("no region")
+		}
+		return want, nil
+	})
+	if _, err := get(); err == nil {
+		t.Fatal("first call succeeded, want the load's error")
+	}
+	for range 2 {
+		if c, err := get(); err != nil || c != want {
+			t.Fatalf("get() = %p, %v after a failed load, want %p", c, err, want)
+		}
+	}
+	if loads != 2 {
+		t.Errorf("loaded %d times, want 2: once that failed, once kept", loads)
 	}
 }

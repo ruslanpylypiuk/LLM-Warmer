@@ -27,6 +27,11 @@ mirror:
   tolerations: []
   serviceAccountAnnotations: {}
 
+# Where the agent runs its warm-on-mount reader pods and, when nodes read Hugging Face, where the controller copies the
+# tokens they send. The agent may create pods and read Secrets there, so the chart creates the namespace for that alone,
+# and uninstalling the chart deletes it with everything in it. Empty means <release namespace>-node.
+nodeNamespace: ""
+
 # The node agent fetches the revisions in its node's NodeCache into the node store: from Hugging Face, with the
 # token Secret the controller copied for a gated revision, or, with a mirror bucket, from the mirror with the
 # node's own cloud identity (instance role, or IRSA on EKS), which needs s3:GetObject on <bucket>/<prefix>/*.

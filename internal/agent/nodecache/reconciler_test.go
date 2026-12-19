@@ -3,6 +3,7 @@ package nodecache
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -97,7 +98,26 @@ type env struct {
 	inUse func() map[manifest.RevisionName]int32
 }
 
+// disk is the store disk as the agent finds it at startup.
+type disk struct {
+	// io is the NodeCache's status.io.
+	io *v1alpha1.NodeIO
+	// probed says the store's filesystem was measured before.
+	probed bool
+	probe  func() (int64, error)
+}
+
+// newEnv starts on a disk measured before at 345 MB/s, which must not be measured again.
 func newEnv(t *testing.T, objs ...client.Object) *env {
+	t.Helper()
+	at := metav1.NewTime(t0.Add(-time.Hour))
+	return newEnvOn(t, disk{io: &v1alpha1.NodeIO{DiskReadBps: 345e6, MeasuredAt: &at}, probed: true, probe: func() (int64, error) {
+		t.Error("measured a disk whose number the status has")
+		return 0, errors.New("unexpected probe")
+	}}, objs...)
+}
+
+func newEnvOn(t *testing.T, d disk, objs ...client.Object) *env {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
@@ -107,7 +127,7 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 		t.Fatal(err)
 	}
 	e := &env{t: t, srv: s3test.NewServer(t, "mirror"), hub: newHub(t), root: t.TempDir(), now: t0}
-	objs = append(objs, &v1alpha1.NodeCache{ObjectMeta: metav1.ObjectMeta{Name: node}})
+	objs = append(objs, &v1alpha1.NodeCache{ObjectMeta: metav1.ObjectMeta{Name: node}, Status: v1alpha1.NodeCacheStatus{IO: d.io}})
 	e.c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(&v1alpha1.NodeCache{}).Build()
 	st, err := store.Open(e.root)
 	if err != nil {
@@ -120,8 +140,8 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 		}
 		return e.inUse(), nil
 	}
-	e.r = New(t.Context(), e.c, e.c, st, mirror, Config{NodeName: node, Workers: 2, DiskReadBps: 345e6, InUse: inUse,
-		Namespace: agentNS, HF: hf.Client{BaseURL: e.hub.URL}}, func() time.Time { return e.now })
+	e.r = New(t.Context(), e.c, e.c, st, mirror, Config{NodeName: node, Workers: 2, ProbeDisk: d.probe, DiskProbed: d.probed,
+		InUse: inUse, Namespace: agentNS, HF: hf.Client{BaseURL: e.hub.URL}}, func() time.Time { return e.now })
 	t.Cleanup(func() {
 		e.r.fetcher.wait()
 		st.Close()
@@ -291,7 +311,7 @@ func TestSpecMakesFilesAppearAndRemovalDeletesThem(t *testing.T) {
 		t.Errorf("capacity %d, free %d; want both set", st.CapacityBytes, st.FreeBytes)
 	}
 	if st.IO == nil || st.IO.DiskReadBps != 345e6 || st.IO.MirrorReadBps <= 0 || st.IO.MeasuredAt == nil {
-		t.Errorf("io %+v, want the startup disk number and a measured mirror number", st.IO)
+		t.Errorf("io %+v, want the disk number from before and a measured mirror number", st.IO)
 	}
 
 	e.setSpec()
@@ -301,6 +321,75 @@ func TestSpecMakesFilesAppearAndRemovalDeletesThem(t *testing.T) {
 	}
 	if n := len(e.nodeCache().Status.Revisions); n != 0 {
 		t.Errorf("status lists %d revisions, want 0", n)
+	}
+}
+
+// A restart on a disk measured before keeps its number without reading the disk for seconds again.
+func TestDiskMeasuredBeforeIsNotMeasuredAgain(t *testing.T) {
+	e := newEnv(t)
+	e.reconcile()
+	if io := e.nodeCache().Status.IO; io == nil || io.DiskReadBps != 345e6 {
+		t.Errorf("io %+v, want the disk number from before", io)
+	}
+}
+
+// waitDiskProbe waits for the background disk probe to end, which wakes the reconciler.
+func (e *env) waitDiskProbe() {
+	e.t.Helper()
+	select {
+	case <-e.r.events:
+	case <-time.After(10 * time.Second):
+		e.t.Fatal("the disk probe did not end")
+	}
+}
+
+// The probe reads the disk for seconds. It runs after startup, and fetches wait for it, so it measures an idle disk.
+func TestDiskIsMeasuredInTheBackgroundBeforeAnyFetch(t *testing.T) {
+	rev, m := revisionOf(t, "hf-qwen", true, weights)
+	gate := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-gate:
+		default:
+			close(gate)
+		}
+	})
+	e := newEnvOn(t, disk{probe: func() (int64, error) {
+		<-gate
+		return 5e8, nil
+	}}, rev)
+	e.upload(m, weights)
+	e.setSpec("hf-qwen")
+
+	e.reconcile()
+	if got := e.status("hf-qwen"); got.Phase != v1alpha1.PhasePending || got.Message != msgDiskProbe {
+		t.Fatalf("while the disk is measured: %+v, want Pending %q", got, msgDiskProbe)
+	}
+	if _, err := os.Stat(filepath.Join(e.root, "revisions", "hf-qwen")); !os.IsNotExist(err) {
+		t.Errorf("revision dir while the disk is measured: err = %v, want not exist", err)
+	}
+	close(gate)
+	e.waitDiskProbe()
+	e.reconcile()
+	e.reconcile()
+	if got := e.status("hf-qwen"); got.Phase != v1alpha1.PhaseReady {
+		t.Fatalf("after the probe: %+v, want Ready", got)
+	}
+	if io := e.nodeCache().Status.IO; io == nil || io.DiskReadBps != 5e8 || io.MeasuredAt == nil {
+		t.Errorf("io %+v, want the measured disk number", io)
+	}
+}
+
+// A store on another device than the one measured, such as a replaced instance-store disk, is measured again.
+func TestDiskOnAnotherDeviceIsMeasuredAgain(t *testing.T) {
+	at := metav1.NewTime(t0.Add(-time.Hour))
+	e := newEnvOn(t, disk{io: &v1alpha1.NodeIO{DiskReadBps: 345e6, MeasuredAt: &at}, probed: false,
+		probe: func() (int64, error) { return 5e8, nil }})
+	e.reconcile()
+	e.waitDiskProbe()
+	e.reconcile()
+	if io := e.nodeCache().Status.IO; io == nil || io.DiskReadBps != 5e8 {
+		t.Errorf("io %+v, want the new disk's number", io)
 	}
 }
 

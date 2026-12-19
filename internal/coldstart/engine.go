@@ -45,7 +45,10 @@ func (e MarkerEngine) Name() string { return e.EngineName }
 
 type interval struct{ from, to time.Time }
 
+// Spans reads the lines from started until the end of Ready's second, and ends every span by ready, so that none
+// overlaps ready-wait.
 func (e MarkerEngine) Spans(logs []LogLine, started, ready time.Time) []Span {
+	until := readyBy(ready)
 	var covered []interval
 	var spans []Span
 	if e.ImportUntilLog {
@@ -53,19 +56,20 @@ func (e MarkerEngine) Spans(logs []LogLine, started, ready time.Time) []Span {
 			if l.Time.Before(started) {
 				continue
 			}
-			if l.Time.After(ready) {
+			if !l.Time.Before(until) {
 				break
 			}
-			if d := l.Time.Sub(started); d > 0 {
-				covered = append(covered, interval{started, l.Time})
-				spans = append(spans, Span{Phase: PhaseRuntimeImport, Duration: d, At: l.Time, Marker: "first log line"})
+			at := minTime(l.Time, ready)
+			if d := at.Sub(started); d > 0 {
+				covered = append(covered, interval{started, at})
+				spans = append(spans, Span{Phase: PhaseRuntimeImport, Duration: d, At: at, Marker: "first log line"})
 			}
 			break
 		}
 	}
 	for _, m := range e.Markers {
 		for _, l := range logs {
-			if l.Time.Before(started) || l.Time.After(ready) {
+			if l.Time.Before(started) || !l.Time.Before(until) {
 				continue
 			}
 			sub := m.Re.FindStringSubmatch(l.Text)
@@ -76,11 +80,12 @@ func (e MarkerEngine) Spans(logs []LogLine, started, ready time.Time) []Span {
 			if !ok {
 				continue
 			}
-			iv := interval{from: maxTime(l.Time.Add(-d), started), to: l.Time}
+			at := minTime(l.Time, ready)
+			iv := interval{from: maxTime(l.Time.Add(-d), started), to: at}
 			free := uncovered(iv, covered)
 			covered = append(covered, iv)
 			if free > 0 {
-				spans = append(spans, Span{Phase: m.Phase, Duration: free, At: l.Time, Marker: m.Name})
+				spans = append(spans, Span{Phase: m.Phase, Duration: free, At: at, Marker: m.Name})
 			}
 		}
 	}
@@ -130,6 +135,13 @@ func mergeSamePhase(spans []Span) []Span {
 
 func maxTime(a, b time.Time) time.Time {
 	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
 		return a
 	}
 	return b

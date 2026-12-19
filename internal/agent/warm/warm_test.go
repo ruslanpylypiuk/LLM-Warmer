@@ -25,7 +25,7 @@ import (
 
 const (
 	node      = "gpu-node-1"
-	namespace = "modelwarm-system"
+	namespace = "modelwarm-system-node"
 	storeDir  = "/var/lib/modelwarm"
 	hostDir   = "/mnt/nvme/modelwarm"
 )
@@ -83,9 +83,8 @@ func newEnv(t *testing.T) *env {
 		rev(t, "hf-on"): {0, 10e9}, rev(t, "hf-off"): {0, 10e9},
 	}}}
 	e.c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(nc).WithStatusSubresource(&corev1.Pod{}).Build()
-	owner := &metav1.OwnerReference{APIVersion: "v1", Kind: "Pod", Name: "modelwarm-agent-x7k2p", UID: "agent-uid"}
 	e.w = New(t.Context(), e.c, e.st, e.rec, func() { e.notified++ },
-		Config{NodeName: node, Namespace: namespace, Image: "registry.example/agent:v1", StoreDir: storeDir, HostStoreDir: hostDir, Owner: owner},
+		Config{NodeName: node, Namespace: namespace, Image: "registry.example/agent:v1", StoreDir: storeDir, HostStoreDir: hostDir},
 		logr.Discard())
 	return e
 }
@@ -173,8 +172,9 @@ func TestReaderPodSpec(t *testing.T) {
 	if len(s.Tolerations) != 1 || s.Tolerations[0] != (corev1.Toleration{Operator: corev1.TolerationOpExists}) {
 		t.Errorf("tolerations = %+v, want one that tolerates every taint", s.Tolerations)
 	}
-	if len(p.OwnerReferences) != 1 || p.OwnerReferences[0].UID != "agent-uid" {
-		t.Errorf("ownerReferences = %+v, want the agent pod", p.OwnerReferences)
+	// The agent runs in another namespace, and the garbage collector deletes a pod whose owner is not in its own.
+	if len(p.OwnerReferences) != 0 {
+		t.Errorf("ownerReferences = %+v, want none", p.OwnerReferences)
 	}
 	if p.Labels[LabelRevision] != "hf-on" {
 		t.Errorf("labels = %v, want %s=hf-on", p.Labels, LabelRevision)
@@ -268,6 +268,24 @@ func TestFinishedReaderIsReportedAndDeleted(t *testing.T) {
 				t.Errorf("reader pods after a warm = %v, want none", names(pods))
 			}
 		})
+	}
+}
+
+// Readers belong to the node, not to an agent pod: one that a previous agent started is reported and deleted by the
+// next one, which lists its node's readers when it starts.
+func TestReaderOfAPreviousAgentIsReportedAndDeleted(t *testing.T) {
+	e := newEnv(t)
+	e.publish("hf-on", 1)
+	p := e.readers()[0]
+	e.finish(&p, corev1.PodSucceeded, corev1.ContainerStateTerminated{Message: `{"bytes":10000000000,"seconds":29.5}`})
+
+	e.w = New(t.Context(), e.c, e.st, e.rec, func() { e.notified++ }, e.w.cfg, logr.Discard())
+	e.reconcile(&p)
+	if pods := e.readers(); len(pods) != 0 {
+		t.Errorf("reader pods = %v, want the previous agent's deleted", names(pods))
+	}
+	if len(e.rec.Events) != 1 || e.notified != 1 {
+		t.Errorf("%d events, notified %d times; want the reader reported once", len(e.rec.Events), e.notified)
 	}
 }
 
