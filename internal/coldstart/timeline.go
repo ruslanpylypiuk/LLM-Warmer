@@ -150,9 +150,15 @@ func Build(in Input) (Timeline, error) {
 		tl.Notes = append(tl.Notes, "no PodScheduled condition; scheduling counted as 0")
 	}
 
-	started, ok := containerStarted(pod, container)
-	if !ok {
+	idx := slices.IndexFunc(pod.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool { return s.Name == container })
+	if idx < 0 || pod.Status.ContainerStatuses[idx].State.Running == nil {
 		return tl, fmt.Errorf("container %q has no running state with a start time", container)
+	}
+	status := pod.Status.ContainerStatuses[idx]
+	started := status.State.Running.StartedAt.Time
+	if status.RestartCount > 0 {
+		tl.Notes = append(tl.Notes, fmt.Sprintf("container %s restarted %d times: this is its last run, and pod-setup includes the ones before",
+			container, status.RestartCount))
 	}
 
 	pull, pullSrc := imagePull(in.Events, container)
@@ -198,22 +204,6 @@ func conditionTime(pod corev1.Pod, t corev1.PodConditionType) (time.Time, bool) 
 	for _, c := range pod.Status.Conditions {
 		if c.Type == t && c.Status == corev1.ConditionTrue {
 			return c.LastTransitionTime.Time, true
-		}
-	}
-	return time.Time{}, false
-}
-
-func containerStarted(pod corev1.Pod, name string) (time.Time, bool) {
-	for _, cs := range pod.Status.ContainerStatuses {
-		if cs.Name != name {
-			continue
-		}
-		if cs.State.Running != nil {
-			return cs.State.Running.StartedAt.Time, true
-		}
-		// Restarted containers: the first start is what a cold start measures.
-		if cs.LastTerminationState.Terminated != nil {
-			return cs.LastTerminationState.Terminated.StartedAt.Time, true
 		}
 	}
 	return time.Time{}, false
