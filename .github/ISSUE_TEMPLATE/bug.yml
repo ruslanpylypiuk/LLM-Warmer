@@ -1,0 +1,31 @@
+name: Bug report
+description: Something ModelWarm does wrong that you can reproduce
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: The ModelCache, the pod annotations, and the steps. Remove tokens and private names.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Status and logs
+      description: "Output of `kubectl get mc,mrev,nodecache -o yaml` and the relevant controller or agent logs."
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: ModelWarm release or commit, Kubernetes version, and inference engine.
+    validations:
+      required: true
