@@ -341,7 +341,10 @@ func TestGatedRepoAuthorizesOnlyNamespacesWithAccess(t *testing.T) {
 	}
 }
 
-func TestLaterUnauthorizedRevokesTheNamespace(t *testing.T) {
+// A 401 or 404 takes the revision away from the namespace at once, so the webhook and the CSI driver refuse new
+// mounts. It leaves the files on the nodes until access has been failing for a day, so one bad answer from the origin
+// does not delete a model from every node.
+func TestLaterUnauthorizedRevokesAtOnceAndUnbindsADayLater(t *testing.T) {
 	e := newEnv(t)
 	secret := tokenSecret("team-a", goodToken)
 	e.apply(secret, newCache("team-a", "llama", gatedRepo, "hf-token"))
@@ -355,18 +358,31 @@ func TestLaterUnauthorizedRevokesTheNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.now = e.now.Add(RecheckInterval)
+	failedAt := e.now
 	if res, err := e.reconcile("team-a", "llama"); err != nil || res.RequeueAfter != AccessRetryInterval {
 		t.Fatalf("recheck with a revoked token: result %+v, err %v; want a quiet requeue after %v", res, err, AccessRetryInterval)
 	}
 	after := e.cache("team-a", "llama")
-	if cond := resolved(t, after); cond.Reason != ReasonUnauthorized || !cond.LastTransitionTime.Time.Equal(e.now) {
-		t.Errorf("Resolved = %s/%s since %v, want False/Unauthorized since %v", cond.Status, cond.Reason, cond.LastTransitionTime, e.now)
+	if cond := resolved(t, after); cond.Reason != ReasonUnauthorized || !cond.LastTransitionTime.Time.Equal(failedAt) {
+		t.Errorf("Resolved = %s/%s since %v, want False/Unauthorized since %v", cond.Status, cond.Reason, cond.LastTransitionTime, failedAt)
 	}
-	if after.Status.ResolvedRevision != "" || after.Status.Commit != before.Commit {
-		t.Errorf("status = %+v, want no revision and the pinned commit %s kept", after.Status, before.Commit)
+	if got := e.revision(before.ResolvedRevision).Status.AuthorizedNamespaces; len(got) != 0 {
+		t.Errorf("authorizedNamespaces = %v, want team-a removed at once", got)
 	}
-	if got := e.revisions()[0].Status.AuthorizedNamespaces; len(got) != 0 {
-		t.Errorf("authorizedNamespaces = %v, want team-a removed", got)
+	if after.Status.ResolvedRevision != before.ResolvedRevision || after.Status.TotalBytes != before.TotalBytes {
+		t.Errorf("status = %+v, want the binding kept, so placement keeps the files on the nodes", after.Status)
+	}
+
+	e.now = failedAt.Add(RecheckInterval - AccessRetryInterval)
+	e.mustReconcile("team-a", "llama")
+	if got := e.cache("team-a", "llama").Status; got.ResolvedRevision != before.ResolvedRevision {
+		t.Errorf("binding dropped after %v of failures, want it kept for %v", e.now.Sub(failedAt), RecheckInterval)
+	}
+
+	e.now = failedAt.Add(RecheckInterval)
+	e.mustReconcile("team-a", "llama")
+	if got := e.cache("team-a", "llama").Status; got.ResolvedRevision != "" || got.TotalBytes != 0 || got.Commit != before.Commit {
+		t.Errorf("status after %v of failures = %+v, want no revision and the pinned commit %s kept", RecheckInterval, got, before.Commit)
 	}
 }
 
