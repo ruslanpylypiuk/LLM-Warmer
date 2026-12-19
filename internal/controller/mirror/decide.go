@@ -37,20 +37,28 @@ type observed struct {
 	rev *v1alpha1.ModelRevision
 	// job is the revision's mirror Job, nil when there is none.
 	job *batchv1.Job
-	// cred is the cache whose token the Job reads, nil when the Job runs without one.
-	cred *v1alpha1.ModelCache
-	now  time.Time
+	// cred is the cache whose token the Job or the nodes read, and token is that token. cred is nil when no
+	// authorized cache has a token to lend.
+	cred  *v1alpha1.ModelCache
+	token []byte
+	// noToken says why each authorized cache that names a token cannot lend it, when none can. It is nil when one
+	// can, or when none names a token.
+	noToken error
+	now     time.Time
 }
 
 // plan is the writes for one reconcile, applied in field order.
 type plan struct {
 	// copyToken makes the revision's token Secret hold cred's token: it creates the Secret, or rewrites it when the
 	// token changed.
-	copyToken    bool
-	createJob    *batchv1.Job
-	deleteJob    bool
-	deleteToken  bool
-	status       v1alpha1.ModelRevisionStatus
+	copyToken   bool
+	createJob   *batchv1.Job
+	deleteJob   bool
+	deleteToken bool
+	status      v1alpha1.ModelRevisionStatus
+	// err, when set, is returned once the plan is applied, so the reconciler backs off through the workqueue's rate
+	// limiter. Otherwise it requeues after requeueAfter.
+	err          error
 	requeueAfter time.Duration
 }
 
@@ -91,6 +99,11 @@ func decide(cfg Config, o observed) plan {
 			p.requeueAfter = wait
 			break
 		}
+		if o.noToken != nil {
+			// A Job without the token a cache names would fail on a gated repo.
+			p.err = o.noToken
+			break
+		}
 		p.copyToken = o.cred != nil
 		p.createJob = jobFor(cfg, rev, o.cred != nil)
 		set(metav1.ConditionUnknown, ReasonMirroring, running)
@@ -120,7 +133,7 @@ func decide(cfg Config, o observed) plan {
 }
 
 // decideOrigin prepares a revision for nodes that read its origin. Once some namespace is authorized, status.origin
-// names the token Secret the nodes send, or none when no authorized namespace has a token. Placement waits for it,
+// names the token Secret the nodes send, or none when no authorized cache names a token. Placement waits for it,
 // so a node is never told to fetch a gated revision before its token is in place.
 func decideOrigin(o observed) plan {
 	rev := o.rev
@@ -137,6 +150,11 @@ func decideOrigin(o observed) plan {
 		// No namespace has proved access yet, so nobody may use the bytes. The authorization write wakes this up.
 		st.Origin = nil
 		p.deleteToken = holdsToken(rev)
+	case o.noToken != nil:
+		// Caches name a token, but none can be read: the repo may be gated, so placement waits for one.
+		st.Origin = nil
+		p.deleteToken = holdsToken(rev)
+		p.err = o.noToken
 	default:
 		st.Origin = &v1alpha1.Origin{}
 		p.deleteToken = holdsToken(rev)
@@ -162,11 +180,11 @@ func jobCondition(job *batchv1.Job, t batchv1.JobConditionType) *batchv1.JobCond
 	return nil
 }
 
-// credential picks the cache whose token the Job or the nodes read: one of the revision's repo, in a namespace
-// authorized on it, with a token the origin did not refuse last time. A cache that already resolved to the revision
-// proved that its token works, so those come first. The others matter when the revision was just authorized and its
-// caches have not written their status yet.
-func credential(rev *v1alpha1.ModelRevision, caches []v1alpha1.ModelCache) *v1alpha1.ModelCache {
+// credentials returns, best first, the caches whose token the Job or the nodes may read: those of the revision's repo,
+// in a namespace authorized on it, with a token the origin did not refuse last time. The reconciler takes the first
+// whose Secret holds its token. A cache that already resolved to the revision proved that its token works, so those
+// come first. The others matter when the revision was just authorized and its caches have not written their status yet.
+func credentials(rev *v1alpha1.ModelRevision, caches []v1alpha1.ModelCache) []*v1alpha1.ModelCache {
 	var candidates []*v1alpha1.ModelCache
 	for i := range caches {
 		c := &caches[i]
@@ -176,16 +194,14 @@ func credential(rev *v1alpha1.ModelRevision, caches []v1alpha1.ModelCache) *v1al
 			candidates = append(candidates, c)
 		}
 	}
-	if len(candidates) == 0 {
-		return nil
-	}
-	return slices.MinFunc(candidates, func(a, b *v1alpha1.ModelCache) int {
+	slices.SortFunc(candidates, func(a, b *v1alpha1.ModelCache) int {
 		return cmp.Or(
 			-cmp.Compare(boolInt(a.Status.ResolvedRevision == rev.Name), boolInt(b.Status.ResolvedRevision == rev.Name)),
 			cmp.Compare(a.Namespace, b.Namespace),
 			cmp.Compare(a.Name, b.Name),
 		)
 	})
+	return candidates
 }
 
 func boolInt(b bool) int {

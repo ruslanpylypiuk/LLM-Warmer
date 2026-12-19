@@ -3,6 +3,7 @@ package mirror
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -54,16 +55,34 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
-	var caches v1alpha1.ModelCacheList
-	if err := r.Client.List(ctx, &caches); err != nil {
-		return ctrl.Result{}, err
+	// With the mirror on, only a new Job reads a token.
+	if !r.Config.Mirroring() || (o.job == nil && rev.Status.Mirror == nil) {
+		var caches v1alpha1.ModelCacheList
+		if err := r.Client.List(ctx, &caches); err != nil {
+			return ctrl.Result{}, err
+		}
+		// The first cache whose Secret holds its token lends it. Any other read error may pass, so it is retried.
+		var unusable []error
+		for _, c := range credentials(&rev, caches.Items) {
+			token, err := r.token(ctx, c)
+			if err == nil {
+				o.cred, o.token = c, token
+				break
+			}
+			if !apierrors.IsNotFound(err) && !errors.Is(err, errNoKey) {
+				return ctrl.Result{}, err
+			}
+			unusable = append(unusable, err)
+		}
+		if o.cred == nil {
+			o.noToken = errors.Join(unusable...)
+		}
 	}
-	o.cred = credential(&rev, caches.Items)
 
 	p := decide(r.Config, o)
 	logger := log.FromContext(ctx)
 	if p.copyToken {
-		if err := r.copyToken(ctx, &rev, o.cred); err != nil {
+		if err := r.copyToken(ctx, &rev, o.cred, o.token); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -98,6 +117,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
+	if p.err != nil {
+		return ctrl.Result{}, p.err
+	}
 	return ctrl.Result{RequeueAfter: p.requeueAfter}, nil
 }
 
@@ -107,18 +129,28 @@ func (r *Reconciler) deleteToken(ctx context.Context, namespace, rev string) err
 	return client.IgnoreNotFound(r.Client.Delete(ctx, s))
 }
 
-// copyToken makes the revision's token Secret hold the cache's token: it creates the Secret, or rewrites it when the
-// cache's token changed. The revision owns the copy, so deleting the revision deletes it.
-func (r *Reconciler) copyToken(ctx context.Context, rev *v1alpha1.ModelRevision, from *v1alpha1.ModelCache) error {
-	ref := from.Spec.Source.HuggingFace.TokenSecretRef
-	var src corev1.Secret
-	if err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: from.Namespace, Name: ref.Name}, &src); err != nil {
-		return fmt.Errorf("read token of %s/%s: %w", from.Namespace, from.Name, err)
+// errNoKey is a cache's Secret without the key the cache names.
+var errNoKey = errors.New("no such key")
+
+// token reads the token a cache names. A missing Secret, a NotFound error, or a missing key, errNoKey, means the
+// cache has no token to lend.
+func (r *Reconciler) token(ctx context.Context, c *v1alpha1.ModelCache) ([]byte, error) {
+	ref := c.Spec.Source.HuggingFace.TokenSecretRef
+	var s corev1.Secret
+	if err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: c.Namespace, Name: ref.Name}, &s); err != nil {
+		return nil, fmt.Errorf("read token of %s/%s: %w", c.Namespace, c.Name, err)
 	}
-	token, ok := src.Data[ref.Key]
+	token, ok := s.Data[ref.Key]
 	if !ok {
-		return fmt.Errorf("secret %s/%s has no key %q", from.Namespace, ref.Name, ref.Key)
+		return nil, fmt.Errorf("read token of %s/%s: secret %s: %w %q", c.Namespace, c.Name, ref.Name, errNoKey, ref.Key)
 	}
+	return token, nil
+}
+
+// copyToken makes the revision's token Secret hold the token of the cache from: it creates the Secret, or rewrites it
+// when the token changed. The revision owns the copy, so deleting the revision deletes it.
+func (r *Reconciler) copyToken(ctx context.Context, rev *v1alpha1.ModelRevision, from *v1alpha1.ModelCache, token []byte) error {
+	ref := from.Spec.Source.HuggingFace.TokenSecretRef
 	want := tokenSecret(r.Config, rev, token)
 	var have corev1.Secret
 	switch err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(want), &have); {

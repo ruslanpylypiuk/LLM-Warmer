@@ -68,7 +68,7 @@ Each row has exactly one writer. This is the core invariant. Anything that needs
 | Where a revision's verified copy is | `ModelRevision.status.mirror` | Controller | Agents |
 | Nodes may fetch a revision from its origin, and the Secret holding its token | `ModelRevision.status.origin` (direct mode only) | Controller | Placement |
 | Origin token for one mirror Job | Secret `mw-cred-<revision>` in `modelwarm-system`, deleted when the Job ends | Controller | That Job |
-| Origin token for nodes (direct mode) | Secret `mw-cred-<revision>` in the node namespace `modelwarm-system-node`, owned by the `ModelRevision`, updated when its source changes, deleted when no authorized cache names a token | Controller | Agents, by name |
+| Origin token for nodes (direct mode) | Secret `mw-cred-<revision>` in the node namespace `modelwarm-system-node`, owned by the `ModelRevision`, updated when its source changes, taken from the next authorized cache when its source is missing, deleted when no authorized cache has a token in its Secret | Controller | Agents, by name |
 | A warm in progress | Reader pod `mw-warm-<revision>-<node hash>` in `modelwarm-system-node`, on the agent's node, deleted when it finishes | Agent | Agent |
 | Revision a pod uses | The pod's `modelwarm.io` volume, and the label `modelwarm.io/revision` for selecting such pods | Webhook, at admission | CSI driver (the volume), cold-start reporter (the label) |
 | The webhook's certificate and its CA | Secret `modelwarm-webhook` in `modelwarm-system`; the CA also as `caBundle` in the MutatingWebhookConfiguration | Controller: any replica, with conflicts detected | Every controller replica, kube-apiserver |

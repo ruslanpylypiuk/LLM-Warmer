@@ -1,6 +1,7 @@
 package mirror
 
 import (
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -74,10 +75,10 @@ func TestDecide(t *testing.T) {
 	mirrored.Status.Mirror = &v1alpha1.Mirror{URI: "s3://mirror/modelwarm"}
 
 	type want struct {
-		create, withToken, deleteJob, deleteToken bool
-		requeueAfter                              time.Duration
-		mirrored                                  metav1.ConditionStatus // "" for no condition
-		mirrorURI                                 string
+		create, withToken, deleteJob, deleteToken, err bool
+		requeueAfter                                   time.Duration
+		mirrored                                       metav1.ConditionStatus // "" for no condition
+		mirrorURI                                      string
 	}
 	for _, tc := range []struct {
 		name string
@@ -89,6 +90,7 @@ func TestDecide(t *testing.T) {
 		{"public repo: create the job", observed{rev: newRevision("team-a")}, want{create: true, mirrored: metav1.ConditionUnknown}},
 		{"gated repo: copy the token", observed{rev: newRevision("team-a"), cred: tokenCache()},
 			want{create: true, withToken: true, mirrored: metav1.ConditionUnknown}},
+		{"no named token can be read: no job", observed{rev: newRevision("team-a"), noToken: errors.New("gone")}, want{err: true}},
 		{"job running: wait", observed{rev: withCondition(newRevision("team-a"), metav1.ConditionUnknown, t0), job: jobIn("", t0)},
 			want{mirrored: metav1.ConditionUnknown}},
 		{"job succeeded: record the mirror", observed{rev: newRevision("team-a"), job: jobIn(batchv1.JobComplete, t0.Add(-time.Minute))},
@@ -127,8 +129,8 @@ func TestDecide(t *testing.T) {
 			if p.deleteJob != tc.want.deleteJob || p.deleteToken != tc.want.deleteToken {
 				t.Errorf("deleteJob %v, deleteToken %v; want %v, %v", p.deleteJob, p.deleteToken, tc.want.deleteJob, tc.want.deleteToken)
 			}
-			if p.requeueAfter != tc.want.requeueAfter {
-				t.Errorf("requeueAfter = %v, want %v", p.requeueAfter, tc.want.requeueAfter)
+			if p.requeueAfter != tc.want.requeueAfter || (p.err != nil) != tc.want.err {
+				t.Errorf("requeueAfter %v, err %v; want %v, an error %v", p.requeueAfter, p.err, tc.want.requeueAfter, tc.want.err)
 			}
 			cond := meta.FindStatusCondition(p.status.Conditions, ConditionMirrored)
 			switch {
@@ -218,17 +220,17 @@ func TestCredential(t *testing.T) {
 		{"public: no token anywhere", []v1alpha1.ModelCache{cache("team-a", "c", repoName, revName, false)}, ""},
 		{"unauthorized namespace is skipped", []v1alpha1.ModelCache{cache("team-x", "c", repoName, revName, true)}, ""},
 		{"other repo is skipped", []v1alpha1.ModelCache{cache("team-a", "c", "other/repo", "", true)}, ""},
-		{"first by namespace and name", []v1alpha1.ModelCache{cache("team-b", "a", repoName, "", true), cache("team-a", "z", repoName, "", true)}, "team-a/z"},
-		{"a cache resolved to the revision wins", []v1alpha1.ModelCache{cache("team-a", "a", repoName, "", true), cache("team-b", "b", repoName, revName, true)}, "team-b/b"},
+		{"by namespace and name", []v1alpha1.ModelCache{cache("team-b", "a", repoName, "", true), cache("team-a", "z", repoName, "", true)}, "team-a/z team-b/a"},
+		{"a cache resolved to the revision comes first", []v1alpha1.ModelCache{cache("team-a", "a", repoName, "", true), cache("team-b", "b", repoName, revName, true)}, "team-b/b team-a/a"},
 		{"a cache the origin refused is skipped", []v1alpha1.ModelCache{refused, cache("team-b", "b", repoName, "", true)}, "team-b/b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var got string
-			if c := credential(rev, tc.caches); c != nil {
-				got = c.Namespace + "/" + c.Name
+			var got []string
+			for _, c := range credentials(rev, tc.caches) {
+				got = append(got, c.Namespace+"/"+c.Name)
 			}
-			if got != tc.want {
-				t.Errorf("credential = %q, want %q", got, tc.want)
+			if strings.Join(got, " ") != tc.want {
+				t.Errorf("credentials = %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -243,9 +245,9 @@ func TestDecideOrigin(t *testing.T) {
 		return rev
 	}
 	type want struct {
-		copyToken, deleteToken bool
-		origin                 *v1alpha1.Origin
-		requeueAfter           time.Duration
+		copyToken, deleteToken, err bool
+		origin                      *v1alpha1.Origin
+		requeueAfter                time.Duration
 	}
 	for _, tc := range []struct {
 		name string
@@ -260,6 +262,8 @@ func TestDecideOrigin(t *testing.T) {
 			want{deleteToken: true, origin: &v1alpha1.Origin{}}},
 		{"every namespace lost access: drop the copy and the origin", observed{rev: holding(newRevision())},
 			want{deleteToken: true}},
+		{"no named token can be read: drop the copy and the origin", observed{rev: holding(newRevision("team-a")), noToken: errors.New("gone")},
+			want{deleteToken: true, err: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.o.now = t0
@@ -267,7 +271,7 @@ func TestDecideOrigin(t *testing.T) {
 			if p.createJob != nil || p.deleteJob {
 				t.Errorf("createJob %v, deleteJob %v; want no Job without a bucket", p.createJob != nil, p.deleteJob)
 			}
-			got := want{copyToken: p.copyToken, deleteToken: p.deleteToken, origin: p.status.Origin, requeueAfter: p.requeueAfter}
+			got := want{copyToken: p.copyToken, deleteToken: p.deleteToken, err: p.err != nil, origin: p.status.Origin, requeueAfter: p.requeueAfter}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("plan %+v, want %+v", got, tc.want)
 			}
