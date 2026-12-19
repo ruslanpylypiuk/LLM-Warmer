@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -49,7 +50,8 @@ const (
 
 type options struct {
 	healthAddr, metricsAddr    string
-	namespace, hfEndpoint      string
+	namespace, nodeNamespace   string
+	hfEndpoint                 string
 	revisionTTL                time.Duration
 	mirrorBucket, mirrorPrefix string
 	mirrorImage, mirrorSA      string
@@ -72,7 +74,8 @@ func main() {
 	var o options
 	flag.StringVar(&o.healthAddr, "health-addr", ":8081", "address for /healthz and /readyz")
 	flag.StringVar(&o.metricsAddr, "metrics-addr", ":8080", "address for /metrics, over plain HTTP; 0 turns it off")
-	flag.StringVar(&o.namespace, "namespace", "", "the controller's namespace, which holds its leader-election Lease, the token Secrets that nodes or mirror Jobs read, and mirror Jobs; empty means the pod's own namespace")
+	flag.StringVar(&o.namespace, "namespace", "", "the controller's namespace, which holds its leader-election Lease, mirror Jobs and the token Secrets they read; empty means the pod's own namespace")
+	flag.StringVar(&o.nodeNamespace, "node-namespace", "", "the namespace where agents run reader pods and read the token Secrets of nodes that fetch from the origin. Agents may create pods there, so it must hold nothing else; empty means <namespace>-node")
 	flag.StringVar(&o.hfEndpoint, "hf-endpoint", hf.DefaultBaseURL, "Hugging Face endpoint")
 	flag.DurationVar(&o.revisionTTL, "revision-ttl", time.Hour, "how long a ModelRevision that no ModelCache uses is kept before it is deleted")
 	flag.StringVar(&o.mirrorBucket, "mirror-bucket", "", "S3 bucket, in the nodes' region, that holds the regional mirror, which nodes then fetch from; empty turns mirroring off, and nodes fetch from Hugging Face")
@@ -101,10 +104,14 @@ func scheme() *runtime.Scheme {
 	return s
 }
 
-// mirrorConfig parses the mirror flags. Mirroring is off, and the Config holds only the namespace, without a bucket.
+// mirrorConfig parses the mirror flags. Mirroring is off, and the Config holds only the namespaces, without a bucket.
 func mirrorConfig(o options, namespace string) (mirror.Config, error) {
+	nodeNamespace := cmp.Or(o.nodeNamespace, namespace+"-node")
+	if nodeNamespace == namespace {
+		return mirror.Config{}, errors.New("--node-namespace must differ from --namespace: agents may create pods there, as any of its service accounts")
+	}
 	if o.mirrorBucket == "" {
-		return mirror.Config{Namespace: namespace}, nil
+		return mirror.Config{Namespace: namespace, NodeNamespace: nodeNamespace}, nil
 	}
 	if o.mirrorImage == "" {
 		return mirror.Config{}, errors.New("--mirror-image is required with --mirror-bucket")
@@ -113,7 +120,7 @@ func mirrorConfig(o options, namespace string) (mirror.Config, error) {
 	if err != nil {
 		return mirror.Config{}, err
 	}
-	cfg := mirror.Config{Location: loc, Namespace: namespace, Image: o.mirrorImage, ServiceAccount: o.mirrorSA, HFEndpoint: o.hfEndpoint}
+	cfg := mirror.Config{Location: loc, Namespace: namespace, NodeNamespace: nodeNamespace, Image: o.mirrorImage, ServiceAccount: o.mirrorSA, HFEndpoint: o.hfEndpoint}
 	if o.mirrorNodeSelector != "" {
 		if err := json.Unmarshal([]byte(o.mirrorNodeSelector), &cfg.NodeSelector); err != nil {
 			return mirror.Config{}, fmt.Errorf("--mirror-node-selector: %w", err)
@@ -219,7 +226,7 @@ func run(o options) error {
 			return fmt.Errorf("pod webhook: %w", err)
 		}
 	}
-	slog.Info("modelwarm controller starting", "version", version, "namespace", namespace, "hfEndpoint", o.hfEndpoint,
+	slog.Info("modelwarm controller starting", "version", version, "namespace", namespace, "nodeNamespace", mirrorCfg.NodeNamespace, "hfEndpoint", o.hfEndpoint,
 		"revisionTTL", o.revisionTTL, "mirror", mirrorURI, "nodesFetchFrom", src, "webhook", o.webhookName != "", "coldstartReadLogs", o.coldstartReadLogs)
 	return mgr.Start(ctx)
 }

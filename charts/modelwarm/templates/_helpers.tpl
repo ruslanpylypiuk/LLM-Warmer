@@ -18,3 +18,12 @@ readinessProbe:
 {{- define "modelwarm.csiDriver" -}}
 modelwarm.io
 {{- end -}}
+
+{{/* The namespace of the agent's reader pods and of the token copies nodes read. */}}
+{{- define "modelwarm.nodeNamespace" -}}
+{{- $ns := .Values.nodeNamespace | default (printf "%s-node" .Release.Namespace) -}}
+{{- if eq $ns .Release.Namespace -}}
+{{- fail "nodeNamespace must differ from the release namespace: the agent may create pods there, and a pod may run as any service account of its namespace" -}}
+{{- end -}}
+{{- $ns -}}
+{{- end -}}

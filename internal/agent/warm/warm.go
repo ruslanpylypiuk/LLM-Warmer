@@ -2,6 +2,10 @@
 // cgroup that first reads a file, so the agent, which has a memory limit, does not read the files itself. It starts a
 // short-lived reader pod with no memory limit on its own node, and deletes the pod once it has finished. The pages
 // stay cached after the pod exits, charged to the parent cgroup.
+//
+// Readers run in a namespace of their own, where the agent may create pods. They belong to the node, not to an agent
+// pod: the agent watches every reader on its node, so it deletes the finished ones when it starts and as each
+// finishes, including those a previous agent started. A reader whose agent is gone ends at its deadline.
 package warm
 
 import (
@@ -49,15 +53,12 @@ var readerLabels = map[string]string{"app.kubernetes.io/name": "modelwarm-warm",
 // Config is how reader pods run.
 type Config struct {
 	NodeName string
-	// Namespace holds the reader pods: the agent's own.
+	// Namespace holds the reader pods. The agent may create pods there, so it holds nothing else.
 	Namespace string
 	// Image is the agent image. A reader runs its "warm" subcommand.
 	Image string
 	// StoreDir is the store root as the agent sees it, and HostStoreDir the same directory on the node.
 	StoreDir, HostStoreDir string
-	// Owner is the agent's own pod, which owns every reader it starts, so removing the agent removes them. Nil
-	// leaves them unowned.
-	Owner *metav1.OwnerReference
 }
 
 // PodCache limits the agent's pod cache to the readers on its node, in its namespace.
@@ -178,12 +179,8 @@ func (w *Warmer) readerPod(name string, rev manifest.RevisionName, hostDir strin
 	for k, v := range readerLabels {
 		l[k] = v
 	}
-	var owners []metav1.OwnerReference
-	if w.cfg.Owner != nil {
-		owners = []metav1.OwnerReference{*w.cfg.Owner}
-	}
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: w.cfg.Namespace, Labels: l, OwnerReferences: owners},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: w.cfg.Namespace, Labels: l},
 		Spec: corev1.PodSpec{
 			NodeName:                      w.cfg.NodeName,
 			RestartPolicy:                 corev1.RestartPolicyNever,

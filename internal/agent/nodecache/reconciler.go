@@ -39,7 +39,7 @@ type Config struct {
 	DiskReadBps int64
 	// InUse counts the pods that mount each revision. Nil means none do. A revision a pod mounts is never removed.
 	InUse func() (map[manifest.RevisionName]int32, error)
-	// Namespace holds the credentials Secrets that NodeCache.spec names: the agent's own, which is the controller's.
+	// Namespace holds the credentials Secrets that NodeCache.spec names: the node namespace, where the controller copies them.
 	Namespace string
 	// HF reads revisions from Hugging Face. Its Token is set for each fetch, from the revision's credentials Secret.
 	HF hf.Client

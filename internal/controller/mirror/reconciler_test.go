@@ -20,6 +20,9 @@ import (
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 )
 
+// nodeNs holds what agents read: the token copies in direct mode.
+const nodeNs = "modelwarm-system-node"
+
 type env struct {
 	t   *testing.T
 	ctx context.Context
@@ -30,7 +33,9 @@ type env struct {
 
 func newEnv(t *testing.T, objs ...client.Object) *env {
 	t.Helper()
-	return newEnvWith(t, testConfig, objs...)
+	cfg := testConfig
+	cfg.NodeNamespace = nodeNs
+	return newEnvWith(t, cfg, objs...)
 }
 
 func newEnvWith(t *testing.T, cfg Config, objs ...client.Object) *env {
@@ -99,10 +104,11 @@ func (e *env) finish(state batchv1.JobConditionType) {
 	}
 }
 
-func (e *env) tokenSecret() *corev1.Secret {
+// tokenSecret returns the revision's token copy in namespace, or nil.
+func (e *env) tokenSecret(namespace string) *corev1.Secret {
 	e.t.Helper()
 	var s corev1.Secret
-	err := e.c.Get(e.ctx, types.NamespacedName{Namespace: ns, Name: TokenSecretName(revName)}, &s)
+	err := e.c.Get(e.ctx, types.NamespacedName{Namespace: namespace, Name: TokenSecretName(revName)}, &s)
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
@@ -112,11 +118,21 @@ func (e *env) tokenSecret() *corev1.Secret {
 	return &s
 }
 
+// staleCopy is a token copy that a direct-mode controller, or one older than the node namespace, left in namespace.
+func staleCopy(namespace string) *corev1.Secret {
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: TokenSecretName(revName)}, Data: map[string][]byte{TokenKey: []byte("hf_old")}}
+}
+
+// The Job reads the token in the controller's namespace. A copy kept for nodes before the mirror was turned on goes
+// at once: with the mirror on, agents may not read Secrets.
 func TestGatedRevisionIsMirroredWithACopiedToken(t *testing.T) {
 	src := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "hf"}, Data: map[string][]byte{"token": []byte("hf_good")}}
-	e := newEnv(t, newRevision("team-a"), tokenCache(), src)
+	e := newEnv(t, newRevision("team-a"), tokenCache(), src, staleCopy(nodeNs))
 
 	e.reconcile()
+	if e.tokenSecret(nodeNs) != nil {
+		t.Error("the copy kept for nodes is still in the node namespace")
+	}
 	j := e.job()
 	if j == nil {
 		t.Fatal("no mirror job")
@@ -124,9 +140,9 @@ func TestGatedRevisionIsMirroredWithACopiedToken(t *testing.T) {
 	if len(j.Spec.Template.Spec.Volumes) != 1 || j.Spec.Template.Spec.Volumes[0].Secret.SecretName != TokenSecretName(revName) {
 		t.Errorf("job volumes %+v, want the token Secret", j.Spec.Template.Spec.Volumes)
 	}
-	s := e.tokenSecret()
+	s := e.tokenSecret(ns)
 	if s == nil || string(s.Data[TokenKey]) != "hf_good" {
-		t.Fatalf("token secret %+v, want a copy of team-a/hf", s)
+		t.Fatalf("token secret %+v, want a copy of team-a/hf in %s", s, ns)
 	}
 	if o := s.OwnerReferences; len(o) != 1 || o[0].Name != revName {
 		t.Errorf("token secret owners %+v, want the revision", o)
@@ -145,7 +161,7 @@ func TestGatedRevisionIsMirroredWithACopiedToken(t *testing.T) {
 	if c := e.mirrored(); c == nil || c.Status != metav1.ConditionTrue {
 		t.Errorf("Mirrored = %+v, want True", c)
 	}
-	if e.tokenSecret() != nil {
+	if e.tokenSecret(ns) != nil {
 		t.Error("token secret kept after the job finished")
 	}
 	if got := rev.Status.AuthorizedNamespaces; len(got) != 1 || got[0] != "team-a" {
@@ -165,7 +181,7 @@ func TestFailedJobIsRetriedAfterTheInterval(t *testing.T) {
 	if j := e.job(); j == nil || len(j.Spec.Template.Spec.Volumes) != 0 {
 		t.Fatalf("job %+v, want one without a token", j)
 	}
-	if e.tokenSecret() != nil {
+	if e.tokenSecret(ns) != nil || e.tokenSecret(nodeNs) != nil {
 		t.Error("a public revision got a token secret")
 	}
 
@@ -202,19 +218,23 @@ func TestRevisionWithoutAuthorizedNamespaceWaits(t *testing.T) {
 	}
 }
 
-// Without a bucket, nodes read the origin: the token is copied for them and kept, follows a rotation of its source,
-// and goes when no authorized cache names one.
+// Without a bucket, nodes read the origin: the token is copied for them into the node namespace and kept, follows a
+// rotation of its source, and goes when no authorized cache names one. A copy that an older controller kept in its own
+// namespace, where agents could create pods as any service account, goes at once.
 func TestDirectModeKeepsTheTokenForNodes(t *testing.T) {
 	src := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "hf"}, Data: map[string][]byte{"token": []byte("hf_good")}}
 	cache := tokenCache()
-	e := newEnvWith(t, Config{Namespace: ns}, newRevision("team-a"), cache, src)
+	e := newEnvWith(t, Config{Namespace: ns, NodeNamespace: nodeNs}, newRevision("team-a"), cache, src, staleCopy(ns))
 
 	if res := e.reconcile(); res.RequeueAfter != 24*time.Hour {
 		t.Errorf("requeueAfter = %v, want the daily token recheck", res.RequeueAfter)
 	}
-	s := e.tokenSecret()
+	s := e.tokenSecret(nodeNs)
 	if s == nil || string(s.Data[TokenKey]) != "hf_good" {
-		t.Fatalf("token secret %+v, want a copy of team-a/hf", s)
+		t.Fatalf("token secret %+v, want a copy of team-a/hf in %s", s, nodeNs)
+	}
+	if e.tokenSecret(ns) != nil {
+		t.Errorf("a token copy is still in %s", ns)
 	}
 	if o := s.OwnerReferences; len(o) != 1 || o[0].Name != revName {
 		t.Errorf("token secret owners %+v, want the revision", o)
@@ -231,7 +251,7 @@ func TestDirectModeKeepsTheTokenForNodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.reconcile()
-	if got := string(e.tokenSecret().Data[TokenKey]); got != "hf_rotated" {
+	if got := string(e.tokenSecret(nodeNs).Data[TokenKey]); got != "hf_rotated" {
 		t.Errorf("copy holds %q after the source rotated, want hf_rotated", got)
 	}
 
@@ -239,7 +259,7 @@ func TestDirectModeKeepsTheTokenForNodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.reconcile()
-	if e.tokenSecret() != nil {
+	if e.tokenSecret(nodeNs) != nil {
 		t.Error("token copy kept after its cache went")
 	}
 	if o := e.revision().Status.Origin; o == nil || o.CredentialsSecret != "" {
