@@ -69,10 +69,11 @@ type HuggingFaceSource struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="revision is immutable"
 	Revision string `json:"revision,omitempty"`
 
-	// Include lists glob patterns of repo paths to fetch. Empty means every file.
+	// Include lists glob patterns of repo paths to fetch. Empty means every file. A pattern holds no line break.
 	// +optional
 	// +kubebuilder:validation:MaxItems=64
 	// +kubebuilder:validation:items:MaxLength=255
+	// +kubebuilder:validation:items:Pattern=`^[^\r\n]*$`
 	Include []string `json:"include,omitempty"`
 
 	// TokenSecretRef points at a Secret in this namespace holding a Hugging Face token.

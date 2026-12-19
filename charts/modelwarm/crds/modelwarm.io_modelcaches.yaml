@@ -105,9 +105,10 @@ spec:
                     properties:
                       include:
                         description: Include lists glob patterns of repo paths to
-                          fetch. Empty means every file.
+                          fetch. Empty means every file. A pattern holds no line break.
                         items:
                           maxLength: 255
+                          pattern: ^[^\r\n]*$
                           type: string
                         maxItems: 64
                         type: array

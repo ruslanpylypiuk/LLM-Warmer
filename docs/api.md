@@ -13,7 +13,7 @@ Namespaced. A tenant's request to keep one model warm on a set of nodes. The use
 | `source` | object, required | | Where the model comes from. Exactly one member must be set. Today the only member is `huggingFace`. |
 | `source.huggingFace.repo` | string, required, immutable | | The repo id, `owner/name`. |
 | `source.huggingFace.revision` | string, immutable | `main` | A branch, tag, or commit. |
-| `source.huggingFace.include` | []string, at most 64, immutable | all files | Glob patterns of repo paths to fetch. |
+| `source.huggingFace.include` | []string, at most 64, immutable | all files | Glob patterns of repo paths to fetch. A pattern may not contain a line break. |
 | `source.huggingFace.tokenSecretRef` | `{name, key}` | | A Secret in the same namespace that holds a Hugging Face token. It may change, to rotate the token. The controller resolves with it, and copies it for the mirror Job or, without the mirror, for the nodes (see [`status.origin`](#status-1)). |
 | `revisionPolicy` | `Pin` | `Pin` | `Pin` resolves the revision to a commit once and keeps it. The API server rejects a change to `repo`, `revision` or `include` on a live cache, since the pinned commit belongs to them. Create a new cache instead. |
 | `placement.nodeSelector` | map, required | | Node labels that pick the nodes to hold the model. An empty map picks every node. A node without room for the revision is skipped (see [Placement](#placement)). |
