@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Follows one tiny model from a ModelCache to pods that mount it, on the cluster of the current kubectl context, which
-# has the chart installed. Creates the namespaces mw-e2e and mw-e2e-other and deletes them at the end.
+# has the chart installed. Creates the namespaces mw-e2e and mw-e2e-other and the NodeCache mw-e2e-not-a-node, and
+# deletes them at the end.
 # Scales the controller to 0 for a moment to check what an outage does, and drops the page cache of a node running
 # the agent to check a warm, so do not run it on a cluster others rely on.
 set -euo pipefail
@@ -11,6 +12,7 @@ selector_key=${SELECTOR_KEY:-nvidia.com/gpu.present}
 image=${POD_IMAGE:-busybox:1.37}
 repo=hf-internal-testing/tiny-random-gpt2
 ns=mw-e2e
+fake_node=mw-e2e-not-a-node
 replicas=$(kubectl -n "$system" get deploy modelwarm-controller -o jsonpath='{.spec.replicas}')
 tmp=$(mktemp -d)
 
@@ -31,6 +33,7 @@ cleanup() {
 	kubectl -n "$system" delete pod mw-e2e-drop-caches --ignore-not-found --wait=false >/dev/null || true
 	kubectl -n "$system" scale deploy modelwarm-controller --replicas="$replicas" >/dev/null || true
 	kubectl delete ns "$ns" "$ns-other" --ignore-not-found --wait=false >/dev/null || true
+	kubectl delete nodecache "$fake_node" --ignore-not-found --wait=false >/dev/null || true
 	exit "$code"
 }
 trap cleanup EXIT
@@ -99,6 +102,10 @@ may() { # namespace, verb, resource: whether the agent's service account may, ye
 }
 
 as_agent() { kubectl --kubeconfig="$tmp/agent" "$@"; }
+
+status_patch() { # NodeCache: patches its status with the agent's token, as the agent does, and stores nothing
+	as_agent patch nodecache "$1" --subresource=status --type=merge -p '{"status":{"freeBytes":1}}' --dry-run=server
+}
 
 reader() { # node, extra pod spec, container securityContext, hostPath: a pod shaped like the agent's warm readers
 	local sc=${3:-'{allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}'}
@@ -226,6 +233,22 @@ reader "$other" | denied "a reader on $other" "$node_ns" "only on its own node" 
 reader "$gpu" "hostPID: true" | denied "a reader in the node's PID namespace" "$node_ns" "node's namespaces" as_agent
 reader "$gpu" "" "{privileged: true}" | denied "a privileged reader" "$node_ns" "may not gain privileges" as_agent
 reader "$gpu" "" "" / | denied "a reader of the node's root" "$node_ns" "only hostPaths of revisions" as_agent
+
+step "the agent's token may write only its own node's NodeCache, and only its status"
+# The agent runs on one node here, so another node's NodeCache is one made for a node that does not exist.
+kubectl create -f - >/dev/null <<YAML
+apiVersion: modelwarm.io/v1alpha1
+kind: NodeCache
+metadata: {name: $fake_node}
+YAML
+status_patch "$gpu" >/dev/null # its own node's may
+if out=$(status_patch "$fake_node" 2>&1); then fail "the agent's token wrote the status of $fake_node"; fi
+[[ $out == *"only its own node's NodeCache status"* ]] || fail "the status patch of $fake_node was refused for another reason: $out"
+echo "refused, the status of another node's NodeCache: ${out##*denied request: }"
+for v in create update patch delete; do
+	[[ $(may default "$v" nodecaches.modelwarm.io) == no* ]] || fail "the agent may $v NodeCaches"
+done
+echo "the agent may write NodeCache status, and nothing else of a NodeCache"
 
 step "every pod tells how long it took to start, and the metrics agree"
 eventually reported 3
