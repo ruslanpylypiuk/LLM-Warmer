@@ -162,6 +162,7 @@ The agent DaemonSet tolerates `modelwarm.io/warming`, so it runs on a node that 
 | Disk full | `Ensure` fails before writing | Placement skips nodes without free bytes. LRU GC in Phase 2 |
 | Corrupt blob on disk | Verify fails on `Scan()` or a periodic re-verify | Blob deleted, revision drops to Fetching, then refetched |
 | Token revoked | Next 24h auth check fails | Namespace removed from `authorizedNamespaces`. New mounts are refused and existing ones kept |
+| Last cache in a namespace deleted, or moved to another revision | The namespace no longer uses the revision | GC removes the namespace from `authorizedNamespaces` at once. New mounts there are refused, though another namespace keeps the revision |
 
 ## 7. Observability
 

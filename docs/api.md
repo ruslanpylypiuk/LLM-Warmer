@@ -70,7 +70,7 @@ The API server checks the shape of each field. It does not check that `manifestD
 
 | Field | Meaning |
 |---|---|
-| `authorizedNamespaces` | A set of namespaces that proved origin access with their own token. Only these may use the revision. |
+| `authorizedNamespaces` | A set of namespaces that proved origin access with their own token. Only these may use the revision. A namespace stays in it only while some `ModelCache` there, not being deleted, names the revision in `status.resolvedRevision`. Once none does, because the caches were deleted or moved to another revision, the revision's garbage collector removes it. |
 | `mirror.uri`, `mirror.verifiedAt` | The in-region copy that agents fetch from, `s3://<bucket>/<prefix>`, and when the mirror Job that verified it finished. |
 | `origin.credentialsSecret` | Set only when the controller does not mirror. `origin` appears once nodes may fetch the revision from its origin, and names the Secret in the controller's namespace that holds the token for a gated repo. It is empty for a public repo. |
 | `conditions` | Standard conditions, keyed by `type`. |

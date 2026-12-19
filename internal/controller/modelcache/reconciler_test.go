@@ -129,6 +129,15 @@ type env struct {
 	writes []string
 	// applied holds each server-side apply body, in order.
 	applied [][]byte
+	// afterWrite, when set, runs after each successful write.
+	afterWrite func()
+}
+
+func (e *env) wrote(err error) error {
+	if err == nil && e.afterWrite != nil {
+		e.afterWrite()
+	}
+	return err
 }
 
 func newEnv(t *testing.T) *env {
@@ -153,27 +162,27 @@ func newEnv(t *testing.T) *env {
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				record("create", obj)
-				return c.Create(ctx, obj, opts...)
+				return e.wrote(c.Create(ctx, obj, opts...))
 			},
 			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 				record("update", obj)
-				return c.Update(ctx, obj, opts...)
+				return e.wrote(c.Update(ctx, obj, opts...))
 			},
 			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
 				record("patch", obj)
-				return c.Patch(ctx, obj, p, opts...)
+				return e.wrote(c.Patch(ctx, obj, p, opts...))
 			},
 			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 				record("delete", obj)
-				return c.Delete(ctx, obj, opts...)
+				return e.wrote(c.Delete(ctx, obj, opts...))
 			},
 			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
 				record("update/"+sub, obj)
-				return c.SubResource(sub).Update(ctx, obj, opts...)
+				return e.wrote(c.SubResource(sub).Update(ctx, obj, opts...))
 			},
 			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
 				record("patch/"+sub, obj)
-				return c.SubResource(sub).Patch(ctx, obj, p, opts...)
+				return e.wrote(c.SubResource(sub).Patch(ctx, obj, p, opts...))
 			},
 			SubResourceApply: func(ctx context.Context, c client.Client, sub string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
 				b, err := json.Marshal(obj)
@@ -184,13 +193,13 @@ func newEnv(t *testing.T) *env {
 				e.writes = append(e.writes, "apply/"+sub+" "+string(b))
 				e.applied = append(e.applied, b)
 				e.mu.Unlock()
-				return c.SubResource(sub).Apply(ctx, obj, opts...)
+				return e.wrote(c.SubResource(sub).Apply(ctx, obj, opts...))
 			},
 		}).
 		Build()
 	clock := func() time.Time { return e.now }
 	e.r = &Reconciler{Client: e.c, APIReader: e.c, HF: hf.Client{HTTP: e.hub.Client(), BaseURL: e.hub.URL}, Now: clock}
-	e.gc = &GC{Client: e.c, TTL: time.Hour, Now: clock}
+	e.gc = &GC{Client: e.c, APIReader: e.c, TTL: time.Hour, Now: clock}
 	return e
 }
 
@@ -596,4 +605,61 @@ func TestMovingToAnotherRevisionRevokesTheOldOne(t *testing.T) {
 	if got := e.revision(moved).Status.AuthorizedNamespaces; !slices.Equal(got, []string{"team-a"}) {
 		t.Errorf("new revision authorizedNamespaces = %v, want [team-a]", got)
 	}
+}
+
+// GC runs whenever a revision or a cache changes, so it can run between any two writes of a reconcile. A namespace
+// whose cache is binding a revision must come out of it authorized.
+func TestGCBetweenTheWritesOfABindKeepsTheNamespace(t *testing.T) {
+	e := newEnv(t)
+	e.apply(newCache("team-a", "qwen", qwen, ""))
+	sweeping := false
+	e.afterWrite = func() {
+		if sweeping {
+			return
+		}
+		sweeping = true
+		defer func() { sweeping = false }()
+		for _, rev := range e.revisions() {
+			e.sweep(rev.Name)
+		}
+	}
+	e.mustReconcile("team-a", "qwen")
+	e.afterWrite = nil
+	if got := e.revisions()[0].Status.AuthorizedNamespaces; !slices.Equal(got, []string{"team-a"}) {
+		t.Errorf("authorizedNamespaces = %v, want [team-a]", got)
+	}
+}
+
+// team-a is still authorized from a cache that just went when another cache there binds the same revision. The bind
+// finds nothing to write, and GC, which asked the API server just before the bind, revokes right after it.
+func TestGCRacingABindOnAStaleAuthorizationKeepsTheNamespace(t *testing.T) {
+	e := newEnv(t)
+	e.apply(newCache("team-a", "old", qwen, ""))
+	e.mustReconcile("team-a", "old")
+	rev := e.cache("team-a", "old").Status.ResolvedRevision
+	if err := e.c.Delete(e.ctx, e.cache("team-a", "old")); err != nil {
+		t.Fatal(err)
+	}
+	e.apply(newCache("team-a", "new", qwen, ""))
+
+	e.gc.APIReader = listHook{Reader: e.c, after: sync.OnceFunc(func() { e.mustReconcile("team-a", "new") })}
+	e.sweep(rev)
+	if got := e.cache("team-a", "new").Status.ResolvedRevision; got != rev {
+		t.Fatalf("new cache resolved to %q, want %s", got, rev)
+	}
+	if got := e.revision(rev).Status.AuthorizedNamespaces; !slices.Equal(got, []string{"team-a"}) {
+		t.Errorf("authorizedNamespaces = %v, want [team-a]", got)
+	}
+}
+
+// listHook runs after each time a List returns.
+type listHook struct {
+	client.Reader
+	after func()
+}
+
+func (h listHook) List(ctx context.Context, l client.ObjectList, opts ...client.ListOption) error {
+	err := h.Reader.List(ctx, l, opts...)
+	h.after()
+	return err
 }

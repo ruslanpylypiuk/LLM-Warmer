@@ -46,17 +46,19 @@ type observed struct {
 	res   resolution
 	// existing is the revision res resolves to, nil when it does not exist yet or res failed.
 	existing *v1alpha1.ModelRevision
-	// shared is true when another cache in this namespace also names cache.Status.ResolvedRevision.
+	// shared is true when another cache in this namespace holds cache.Status.ResolvedRevision.
 	shared bool
 	now    time.Time
 }
 
-// plan is the writes for one reconcile, applied in field order: create, authorize or deauthorize, status.
+// plan is the writes for one reconcile, applied in field order: create, deauthorize, status, authorize. Status comes
+// before authorize so that a namespace is authorized only once a cache in it names the revision, which is what
+// GC keeps it authorized for.
 type plan struct {
 	create      *v1alpha1.ModelRevision
-	authorize   string // revision to add the cache's namespace to
 	deauthorize string // revision to remove the cache's namespace from
 	status      v1alpha1.ModelCacheStatus
+	authorize   string // revision to add the cache's namespace to
 	// err, when set, makes the reconciler back off through the workqueue's rate limiter. Otherwise it requeues
 	// after requeueAfter.
 	err          error
@@ -70,6 +72,12 @@ func ref(c *v1alpha1.ModelCache) string {
 		return c.Status.Commit
 	}
 	return c.Spec.Source.HuggingFace.Revision
+}
+
+// holds reports whether c keeps its namespace authorized on the revision called rev: c is not being deleted and its
+// status names rev. GC takes a revision away from every namespace in which no cache holds it.
+func holds(c *v1alpha1.ModelCache, rev string) bool {
+	return c.DeletionTimestamp.IsZero() && c.Status.ResolvedRevision == rev
 }
 
 func revisionNameOf(c *v1alpha1.ModelCache, commit string) string {
