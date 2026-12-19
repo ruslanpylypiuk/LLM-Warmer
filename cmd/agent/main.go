@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 	"time"
 
@@ -146,7 +145,7 @@ func run(o options) error {
 	}
 	ctx := ctrl.SetupSignalHandler()
 	// Loaded at the first mirror read, so a node that only reads Hugging Face needs no cloud configuration.
-	s3client := sync.OnceValues(func() (*awss3.Client, error) { return s3.LoadClient(ctx) })
+	s3client := s3.LazyClient(func() (*awss3.Client, error) { return s3.LoadClient(ctx) })
 	mirror := func(loc s3.Location) (source.Source, error) {
 		c, err := s3client()
 		if err != nil {
