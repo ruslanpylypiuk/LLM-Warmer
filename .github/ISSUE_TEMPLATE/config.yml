@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and ideas
+    url: https://github.com/ruslanpylypiuk/LLM-Warmer/discussions
+    about: Ask how to use ModelWarm, or discuss an idea before opening an issue.
+  - name: Report a security vulnerability
+    url: https://github.com/ruslanpylypiuk/LLM-Warmer/security/advisories/new
+    about: Report security problems privately, not as an issue.

@@ -1,0 +1,21 @@
+name: Feature request
+description: A change that would help you run inference on Kubernetes
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do, and where ModelWarm falls short today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: The behaviour you want. Check the roadmap in docs/PLAN.md first.
+  - type: input
+    id: setup
+    attributes:
+      label: Your setup
+      description: Engine (vLLM, SGLang, TGI...), cluster size, GPU type, model size.
