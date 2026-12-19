@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
@@ -87,6 +88,7 @@ type env struct {
 	warmer   *recordingWarmer
 	notified int
 	srv      *Server
+	nodes    client.Client
 	kubelet  string
 	rev      manifest.RevisionName
 }
@@ -131,8 +133,8 @@ func newEnv(t *testing.T) *env {
 		{Name: "hf-a", AuthorizedNamespaces: []string{"team-a"}},
 		{Name: "hf-b", AuthorizedNamespaces: []string{"team-a"}},
 	}}}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(nc).Build()
-	e.srv = New(st, c, e.kernel, e.warmer, func() { e.notified++ },
+	e.nodes = fake.NewClientBuilder().WithScheme(scheme).WithObjects(nc).Build()
+	e.srv = New(st, e.nodes, e.kernel, e.warmer, func() { e.notified++ },
 		Config{NodeName: node, StoreDir: root, KubeletDir: e.kubelet, Version: "test"}, logr.Discard())
 	return e
 }
@@ -299,6 +301,53 @@ func TestAbandonedPublishMountsNothing(t *testing.T) {
 		}
 	}
 	e.wantNothingPublished()
+}
+
+// A pod that waits for a fetch was authorized before it waited. Access taken away meanwhile must still keep it out.
+func TestPublishRecheckedAfterWaitingForAFetch(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(revs []v1alpha1.NodeRevision) []v1alpha1.NodeRevision
+	}{
+		{"namespace revoked", func(revs []v1alpha1.NodeRevision) []v1alpha1.NodeRevision {
+			revs[0].AuthorizedNamespaces = []string{"team-b"}
+			return revs
+		}},
+		{"revision left the spec", func(revs []v1alpha1.NodeRevision) []v1alpha1.NodeRevision { return revs[1:] }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			unlock := e.st.Lock(e.rev)
+			done := make(chan error, 1)
+			go func() {
+				_, err := e.srv.NodePublishVolume(t.Context(), e.publishReq("hf-a", "team-a", "p1"))
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				t.Fatalf("did not wait for the fetch: %v", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			var nc v1alpha1.NodeCache
+			if err := e.nodes.Get(t.Context(), client.ObjectKey{Name: node}, &nc); err != nil {
+				t.Fatal(err)
+			}
+			nc.Spec.Revisions = tc.change(nc.Spec.Revisions)
+			if err := e.nodes.Update(t.Context(), &nc); err != nil {
+				t.Fatal(err)
+			}
+			unlock()
+			select {
+			case err := <-done:
+				if status.Code(err) != codes.PermissionDenied {
+					t.Errorf("err = %v, want PermissionDenied", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("publish still waits after the fetch ended")
+			}
+			e.wantNothingPublished()
+		})
+	}
 }
 
 func (e *env) wantNothingPublished() {
