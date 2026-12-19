@@ -42,7 +42,10 @@ import (
 
 var version = "dev"
 
-const inClusterNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+const (
+	inClusterNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+	cacheSyncWait          = 200 * time.Millisecond
+)
 
 type options struct {
 	healthAddr, metricsAddr    string
@@ -172,7 +175,7 @@ func run(o options) error {
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		return err
 	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+	if err := mgr.AddReadyzCheck("caches", cachesSynced(mgr.GetCache())); err != nil {
 		return err
 	}
 	ctx := ctrl.SetupSignalHandler()
@@ -221,8 +224,22 @@ func run(o options) error {
 	return mgr.Start(ctx)
 }
 
+// cachesSynced fails until the manager's informers have synced. The manager starts its HTTP servers, the webhook's
+// included, before its caches, and a webhook read before the sync waits for it past the admission request's timeout.
+// The check answers within cacheSyncWait, well inside the kubelet's probe timeout.
+func cachesSynced(c interface{ WaitForCacheSync(context.Context) bool }) healthz.Checker {
+	return func(req *http.Request) error {
+		ctx, cancel := context.WithTimeout(req.Context(), cacheSyncWait)
+		defer cancel()
+		if !c.WaitForCacheSync(ctx) {
+			return errors.New("informer caches have not synced")
+		}
+		return nil
+	}
+}
+
 // setupWebhook serves the pod webhook on every replica. The certificate is ready before the server starts, and the
-// replica reports ready once the server answers.
+// replica reports ready once the server answers and, through the caches check, the informers it reads have synced.
 func setupWebhook(ctx context.Context, mgr ctrl.Manager, certs *webhook.Certs) error {
 	certs.Reader, certs.Writer = mgr.GetAPIReader(), mgr.GetClient()
 	if err := certs.Sync(ctx); err != nil {
