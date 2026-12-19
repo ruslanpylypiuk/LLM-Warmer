@@ -231,8 +231,8 @@ func TestDirectModeKeepsTheTokenForNodes(t *testing.T) {
 	cache := tokenCache()
 	e := newEnvWith(t, Config{Namespace: ns, NodeNamespace: nodeNs}, newRevision("team-a"), cache, src, staleCopy(ns))
 
-	if res := e.reconcile(); res.RequeueAfter != 24*time.Hour {
-		t.Errorf("requeueAfter = %v, want the daily token recheck", res.RequeueAfter)
+	if res := e.reconcile(); res.RequeueAfter != TokenResyncInterval {
+		t.Errorf("requeueAfter = %v, want %v", res.RequeueAfter, TokenResyncInterval)
 	}
 	s := e.tokenSecret(nodeNs)
 	if s == nil || string(s.Data[TokenKey]) != "hf_good" {

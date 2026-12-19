@@ -257,7 +257,7 @@ func TestDecideOrigin(t *testing.T) {
 		{"no namespace authorized yet", observed{rev: newRevision()}, want{}},
 		{"public repo", observed{rev: newRevision("team-a")}, want{origin: &v1alpha1.Origin{}}},
 		{"gated repo: copy the token and recheck it daily", observed{rev: newRevision("team-a"), cred: tokenCache()},
-			want{copyToken: true, origin: &v1alpha1.Origin{CredentialsSecret: TokenSecretName(revName)}, requeueAfter: 24 * time.Hour}},
+			want{copyToken: true, origin: &v1alpha1.Origin{CredentialsSecret: TokenSecretName(revName)}, requeueAfter: TokenResyncInterval}},
 		{"token cache gone: drop the copy", observed{rev: holding(newRevision("team-a"))},
 			want{deleteToken: true, origin: &v1alpha1.Origin{}}},
 		{"every namespace lost access: drop the copy and the origin", observed{rev: holding(newRevision())},

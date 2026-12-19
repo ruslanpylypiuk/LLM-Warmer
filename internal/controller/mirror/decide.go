@@ -32,6 +32,10 @@ const (
 // logs, are kept that long.
 const RetryInterval = 10 * time.Minute
 
+// TokenResyncInterval is how often the nodes' token copy is checked against its source Secret. Nothing watches
+// Secrets, since that needs list on every Secret in the cluster, so a rotated token reaches the nodes within this.
+const TokenResyncInterval = 10 * time.Minute
+
 // observed is everything decide reads.
 type observed struct {
 	rev *v1alpha1.ModelRevision
@@ -143,9 +147,7 @@ func decideOrigin(o observed) plan {
 	case o.cred != nil:
 		p.copyToken = true
 		st.Origin = &v1alpha1.Origin{CredentialsSecret: TokenSecretName(rev.Name)}
-		// The copy is checked against its source as often as the resolver rechecks the token, so a rotated token
-		// reaches the nodes within a day.
-		p.requeueAfter = modelcache.RecheckInterval
+		p.requeueAfter = TokenResyncInterval
 	case len(rev.Status.AuthorizedNamespaces) == 0:
 		// No namespace has proved access yet, so nobody may use the bytes. The authorization write wakes this up.
 		st.Origin = nil
