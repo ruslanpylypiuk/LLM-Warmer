@@ -51,17 +51,22 @@ type ModelSource struct {
 	HuggingFace *HuggingFaceSource `json:"huggingFace,omitempty"`
 }
 
+// HuggingFaceSource is a repo, a revision in it, and the files to take from it. Those three cannot change once the
+// cache exists, because the cache keeps the commit it first resolved to. The token can, so that it can be rotated.
+// +kubebuilder:validation:XValidation:rule="has(self.include) == has(oldSelf.include) && (!has(self.include) || self.include == oldSelf.include)",message="include is immutable"
 type HuggingFaceSource struct {
 	// Repo is the Hugging Face repo id, owner/name.
 	// +required
 	// +kubebuilder:validation:MaxLength=200
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="repo is immutable"
 	Repo string `json:"repo"`
 
 	// Revision is a branch, tag, or commit, resolved to a commit once under the Pin policy.
 	// +kubebuilder:default=main
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=255
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="revision is immutable"
 	Revision string `json:"revision,omitempty"`
 
 	// Include lists glob patterns of repo paths to fetch. Empty means every file.

@@ -11,11 +11,11 @@ Namespaced. A tenant's request to keep one model warm on a set of nodes. The use
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `source` | object, required | | Where the model comes from. Exactly one member must be set. Today the only member is `huggingFace`. |
-| `source.huggingFace.repo` | string, required | | The repo id, `owner/name`. |
-| `source.huggingFace.revision` | string | `main` | A branch, tag, or commit. |
-| `source.huggingFace.include` | []string, at most 64 | all files | Glob patterns of repo paths to fetch. |
-| `source.huggingFace.tokenSecretRef` | `{name, key}` | | A Secret in the same namespace that holds a Hugging Face token. The controller resolves with it, and copies it for the mirror Job or, without the mirror, for the nodes (see [`status.origin`](#status-1)). |
-| `revisionPolicy` | `Pin` | `Pin` | `Pin` resolves the revision to a commit once. Changing `source.huggingFace.revision` on a live cache is unsupported in v1alpha1. Create a new cache instead. |
+| `source.huggingFace.repo` | string, required, immutable | | The repo id, `owner/name`. |
+| `source.huggingFace.revision` | string, immutable | `main` | A branch, tag, or commit. |
+| `source.huggingFace.include` | []string, at most 64, immutable | all files | Glob patterns of repo paths to fetch. |
+| `source.huggingFace.tokenSecretRef` | `{name, key}` | | A Secret in the same namespace that holds a Hugging Face token. It may change, to rotate the token. The controller resolves with it, and copies it for the mirror Job or, without the mirror, for the nodes (see [`status.origin`](#status-1)). |
+| `revisionPolicy` | `Pin` | `Pin` | `Pin` resolves the revision to a commit once and keeps it. The API server rejects a change to `repo`, `revision` or `include` on a live cache, since the pinned commit belongs to them. Create a new cache instead. |
 | `placement.nodeSelector` | map, required | | Node labels that pick the nodes to hold the model. An empty map picks every node. A node without room for the revision is skipped (see [Placement](#placement)). |
 | `strategy` | `Prefetch` | `Prefetch` | Files are fetched before any pod asks for them. |
 | `rollout.maxConcurrentNodes` | int32, at least 1 | 4 | How many of the cache's nodes may hold its revision without being Ready there. The next nodes, in name order, are added as earlier ones become Ready. A `Failed` node keeps its slot. Without the mirror, each of these nodes downloads from Hugging Face, so this is also what keeps the cache under the Hub's rate limits. |

@@ -99,6 +99,9 @@ spec:
                   one member is set.
                 properties:
                   huggingFace:
+                    description: |-
+                      HuggingFaceSource is a repo, a revision in it, and the files to take from it. Those three cannot change once the
+                      cache exists, because the cache keeps the commit it first resolved to. The token can, so that it can be rotated.
                     properties:
                       include:
                         description: Include lists glob patterns of repo paths to
@@ -113,6 +116,9 @@ spec:
                         maxLength: 200
                         pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$
                         type: string
+                        x-kubernetes-validations:
+                        - message: repo is immutable
+                          rule: self == oldSelf
                       revision:
                         default: main
                         description: Revision is a branch, tag, or commit, resolved
@@ -120,6 +126,9 @@ spec:
                         maxLength: 255
                         minLength: 1
                         type: string
+                        x-kubernetes-validations:
+                        - message: revision is immutable
+                          rule: self == oldSelf
                       tokenSecretRef:
                         description: TokenSecretRef points at a Secret in this namespace
                           holding a Hugging Face token.
@@ -139,6 +148,10 @@ spec:
                     required:
                     - repo
                     type: object
+                    x-kubernetes-validations:
+                    - message: include is immutable
+                      rule: has(self.include) == has(oldSelf.include) && (!has(self.include)
+                        || self.include == oldSelf.include)
                 type: object
                 x-kubernetes-validations:
                 - message: exactly one source must be set

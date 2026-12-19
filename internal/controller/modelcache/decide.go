@@ -66,7 +66,8 @@ type plan struct {
 }
 
 // ref is the revision to ask the origin for. Under Pin, the only policy, a cache keeps the commit it first
-// resolved to, so a branch that moves later does not change it.
+// resolved to, so a branch that moves later does not change it. The CRD makes repo, revision and include immutable,
+// so the commit always belongs to the spec.
 func ref(c *v1alpha1.ModelCache) string {
 	if c.Status.Commit != "" {
 		return c.Status.Commit
