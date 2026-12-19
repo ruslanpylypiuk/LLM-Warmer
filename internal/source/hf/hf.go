@@ -208,8 +208,8 @@ func (c *Client) fileURL(repo, commit, p string) string {
 	return c.baseURL() + "/" + repo + "/resolve/" + commit + "/" + strings.Join(parts, "/")
 }
 
-// do sends one request. Redirects are followed by the http.Client, which drops the Authorization header when a
-// redirect leaves the origin host (Hugging Face redirects file reads to a signed CDN URL).
+// do sends one request. Redirects are followed, and the token is sent only to the host the request was made to:
+// Hugging Face redirects file reads to signed CDN URLs, which need none.
 func (c *Client) do(ctx context.Context, method, u string, h http.Header) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, u, nil)
 	if err != nil {
@@ -219,14 +219,35 @@ func (c *Client) do(ctx context.Context, method, u string, h http.Header) (*http
 		req.Header[k] = v
 	}
 	req.Header.Set("User-Agent", "modelwarm")
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
 	hc := c.HTTP
 	if hc == nil {
 		hc = http.DefaultClient
 	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+		hc = tokenToOriginOnly(hc)
+	}
 	return hc.Do(req)
+}
+
+// tokenToOriginOnly returns a copy of hc that drops Authorization from a redirect to any host but the original one.
+// Go's own policy keeps it for subdomains too, such as a CDN under the hub's domain.
+func tokenToOriginOnly(hc *http.Client) *http.Client {
+	c := *hc
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+			req.Header.Del("Authorization")
+		}
+		if hc.CheckRedirect != nil {
+			return hc.CheckRedirect(req, via)
+		}
+		// The default policy's limit.
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &c
 }
 
 func statusError(resp *http.Response, what string) error {
