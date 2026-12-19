@@ -234,6 +234,15 @@ func (e *env) cache(ns, name string) *v1alpha1.ModelCache {
 	return &c
 }
 
+func (e *env) revision(name string) *v1alpha1.ModelRevision {
+	e.t.Helper()
+	var rev v1alpha1.ModelRevision
+	if err := e.c.Get(e.ctx, types.NamespacedName{Name: name}, &rev); err != nil {
+		e.t.Fatal(err)
+	}
+	return &rev
+}
+
 func (e *env) revisions() []v1alpha1.ModelRevision {
 	e.t.Helper()
 	var l v1alpha1.ModelRevisionList
@@ -511,5 +520,80 @@ func TestGCDeletesUnreferencedRevisionsAfterTTL(t *testing.T) {
 	e.sweep(name)
 	if n := len(e.revisions()); n != 0 {
 		t.Errorf("%d revisions after the TTL, want 0", n)
+	}
+}
+
+// A namespace may use a revision only while one of its caches does. Here team-b keeps the shared gated revision, and
+// team-a's cache goes, so a pod in team-a must not be able to mount it any more.
+func TestRemovingACacheRevokesItsNamespace(t *testing.T) {
+	for name, remove := range map[string]func(t *testing.T, e *env, c *v1alpha1.ModelCache){
+		"deleted": func(t *testing.T, e *env, c *v1alpha1.ModelCache) {
+			if err := e.c.Delete(e.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"being deleted": func(t *testing.T, e *env, c *v1alpha1.ModelCache) {
+			c.Finalizers = []string{"example.com/hold"}
+			if err := e.c.Update(e.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.c.Delete(e.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.apply(tokenSecret("team-a", goodToken), tokenSecret("team-b", goodToken),
+				newCache("team-a", "llama", gatedRepo, "hf-token"), newCache("team-b", "llama", gatedRepo, "hf-token"))
+			e.mustReconcile("team-a", "llama")
+			e.mustReconcile("team-b", "llama")
+			rev := e.cache("team-a", "llama").Status.ResolvedRevision
+
+			remove(t, e, e.cache("team-a", "llama"))
+			e.sweep(rev)
+			if got := e.revision(rev).Status.AuthorizedNamespaces; !slices.Equal(got, []string{"team-b"}) {
+				t.Errorf("authorizedNamespaces = %v, want [team-b]", got)
+			}
+		})
+	}
+}
+
+// A cache that moves to another revision leaves its namespace authorized only on the new one, unless another cache
+// there still uses the old one.
+func TestMovingToAnotherRevisionRevokesTheOldOne(t *testing.T) {
+	e := newEnv(t)
+	e.apply(newCache("team-a", "qwen", qwen, ""), newCache("team-a", "qwen-copy", qwen, ""))
+	e.mustReconcile("team-a", "qwen")
+	e.mustReconcile("team-a", "qwen-copy")
+	old := e.cache("team-a", "qwen").Status.ResolvedRevision
+
+	move := func(name string) string {
+		c := e.cache("team-a", name)
+		c.Spec.Source.HuggingFace.Include = []string{"*.safetensors"}
+		c.Generation++
+		if err := e.c.Update(e.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		e.mustReconcile("team-a", name)
+		moved := e.cache("team-a", name).Status.ResolvedRevision
+		if moved == old {
+			t.Fatalf("%s still names %s after its include changed", name, old)
+		}
+		e.sweep(old)
+		e.sweep(moved)
+		return moved
+	}
+
+	moved := move("qwen")
+	if got := e.revision(old).Status.AuthorizedNamespaces; !slices.Equal(got, []string{"team-a"}) {
+		t.Errorf("old revision authorizedNamespaces = %v, want [team-a] while qwen-copy uses it", got)
+	}
+	move("qwen-copy")
+	if got := e.revision(old).Status.AuthorizedNamespaces; len(got) != 0 {
+		t.Errorf("old revision authorizedNamespaces = %v, want none once no cache uses it", got)
+	}
+	if got := e.revision(moved).Status.AuthorizedNamespaces; !slices.Equal(got, []string{"team-a"}) {
+		t.Errorf("new revision authorizedNamespaces = %v, want [team-a]", got)
 	}
 }
