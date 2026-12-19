@@ -24,6 +24,7 @@
   <a href="#why">Why</a> •
   <a href="#measured-results">Results</a> •
   <a href="#how-it-works">How it works</a> •
+  <a href="docs/quickstart.md">Quickstart</a> •
   <a href="#try-what-works-today">Try it</a> •
   <a href="#api">API</a> •
   <a href="#roadmap">Roadmap</a> •
@@ -89,6 +90,8 @@ What this taught us, and what ModelWarm now targets ([decision 0001](docs/decisi
 &nbsp;
 
 # Try what works today
+
+**[Quickstart](docs/quickstart.md):** install v0.1.0 from its OCI chart, cache a model, and give a pod a warm copy of it, on GPU nodes or on kind.
 
 ModelWarm is pre-alpha. The pieces below are built and tested, and so are the node agent that fills each node's store from Hugging Face or the regional mirror, the placement controller that rolls a model out to its nodes in waves, labels the nodes that hold it, and lifts their startup taint, the CSI driver that mounts a ready model into a pod read-only, and warm-on-mount, which reads it into the node's RAM while the engine starts. The pod webhook then gives any pod the model from one annotation, and the controller reports how long each of those pods took to start.
 
@@ -215,6 +218,7 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 
 | Document | What's in it |
 |---|---|
+| [Quickstart](docs/quickstart.md) | From install to a pod that mounts a warm model, gated repos, the S3 mirror, uninstall |
 | [Architecture](docs/ARCHITECTURE.md) | Components, state ownership, flows, failure modes, GPU testbed |
 | [Plan](docs/PLAN.md) | Data shapes, phases, PR landing order and pass marks |
 | [Baseline](docs/baseline.md) | The cold-start measurements and how to rerun them |
