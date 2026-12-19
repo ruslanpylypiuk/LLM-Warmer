@@ -19,7 +19,7 @@ Phase 0 found that in-region S3 streaming (120 s) started vLLM faster than a loc
 
 - **The disk really is slow.** `fio` with direct I/O and a 32-deep queue reads 345 MB/s (1 job) and 328 MB/s (4 jobs). This is a cap on the instance, not a measurement artifact.
 - **Warming at pod creation works, even from this slow disk.** vLLM first asks for weights about 55 s after its container starts, and the disk reads 15 GB in about 45 s. So the warmer finishes first, and the weights then load in 1.9 s (arm h, same as arm e).
-- **A kept compile cache saves 16 s.** Graph compile fell from 14 s to 0.34 s, and engine init fell by about 7 s (arm f).
+- **A kept compile cache saves 16 s.** Graph compile fell from 7.98 s to 0.34 s, and engine init fell by about 7 s (arm f). Corrected on 19 Dec 2026: this line said 14 s, and `b-1.log` and `f-2.log` show 7.98 s and 0.34 s.
 - **Warm image files save another 28 s.** Python imports fell from 25 s to 9 s, and the remaining fixed phases shrank too (arm g). This was the largest single win measured.
 
 ## Options considered
