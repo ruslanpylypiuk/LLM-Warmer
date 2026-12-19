@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
@@ -45,10 +46,11 @@ import (
 var version = "dev"
 
 type options struct {
-	healthAddr, storeDir, nodeName, csiSocket, kubeletDir string
-	workers                                               int
-	warmImage, storeHostDir, namespace, podName, podUID   string
-	hfEndpoint                                            string
+	healthAddr, metricsAddr                             string
+	storeDir, nodeName, csiSocket, kubeletDir           string
+	workers                                             int
+	warmImage, storeHostDir, namespace, podName, podUID string
+	hfEndpoint                                          string
 }
 
 func main() {
@@ -63,6 +65,7 @@ func main() {
 	// --kubeconfig is registered by controller-runtime; without it the in-cluster config or $KUBECONFIG is used.
 	var o options
 	flag.StringVar(&o.healthAddr, "health-addr", ":8081", "address for /healthz and /readyz")
+	flag.StringVar(&o.metricsAddr, "metrics-addr", ":8080", "address for /metrics, over plain HTTP; 0 turns it off")
 	flag.StringVar(&o.storeDir, "store-dir", "/var/lib/modelwarm", "node store root")
 	flag.StringVar(&o.nodeName, "node-name", os.Getenv("NODE_NAME"), "this node's name, which is also its NodeCache's name")
 	flag.IntVar(&o.workers, "workers", store.DefaultWorkers, "concurrent range reads from the mirror or Hugging Face, across all revisions")
@@ -130,7 +133,7 @@ func run(o options) error {
 		Scheme:                 scheme,
 		Cache:                  cache.Options{ByObject: byObject},
 		HealthProbeBindAddress: o.healthAddr,
-		Metrics:                metricsserver.Options{BindAddress: "0"},
+		Metrics:                metricsserver.Options{BindAddress: o.metricsAddr},
 	})
 	if err != nil {
 		return err
@@ -170,6 +173,7 @@ func run(o options) error {
 	r = nodecache.New(ctx, mgr.GetClient(), mgr.GetAPIReader(), st, mirror, nodecache.Config{
 		NodeName: o.nodeName, Workers: o.workers, DiskReadBps: diskBps, InUse: plugin.InUse, Namespace: o.namespace, HF: origin,
 	}, time.Now)
+	metrics.Registry.MustRegister(r)
 	if err := r.SetupWithManager(mgr); err != nil {
 		return err
 	}

@@ -7,10 +7,11 @@
 #   g = arm f without dropping the page cache (image files warm: the floor of the fixed cost),
 #   h = arm c plus a separate warmer pod that reads the shards into page cache from pod creation on,
 #   i = the ModelWarm CSI volume of ModelCache mw-bench/qwen with warm: OnMount (the agent's reader pod warms it),
-#   i0 = arm i with warm: None (expected to match arm c).
+#   i0 = arm i with warm: None (expected to match arm c),
+#   j = arm i as a user writes it: only the annotation modelwarm.io/cache, the webhook adds the rest.
 # Before every run the node's page cache is dropped, so arm c reads from disk, not RAM.
-# Arms i and i0 need ModelWarm installed and the ModelCache Ready on the GPU node.
-# Usage: hack/baseline/run.sh <arm a-h|i|i0> [runs=5]       results: hack/baseline/results/<arm>-<run>.json
+# Arms i, i0 and j need ModelWarm installed and the ModelCache Ready on the GPU node.
+# Usage: hack/baseline/run.sh <arm a-h|i|i0|j> [runs=5]       results: hack/baseline/results/<arm>-<run>.json
 set -euo pipefail
 cd "$(dirname "$0")"
 ARM=$1 RUNS=${2:-5}
@@ -30,7 +31,7 @@ case $ARM in
   e) MODEL_ARG=/models/Qwen2.5-7B-Instruct; EXTRA= ;;
   f|g) need_bucket; MODEL_ARG=s3://$BUCKET/Qwen2.5-7B-Instruct; EXTRA='- --load-format=runai_streamer' ;;
   h) MODEL_ARG=/models/Qwen2.5-7B-Instruct; EXTRA= ;;
-  i|i0)
+  i|i0|j)
     NS=mw-bench HF_OFFLINE=1 MODEL_ARG=/models EXTRA=
     POLICY=OnMount; [ "$ARM" = i0 ] && POLICY=None
     REV=$(kubectl -n "$NS" get mc qwen -o jsonpath='{.status.resolvedRevision}')
@@ -41,8 +42,10 @@ case $ARM in
       [ "$(kubectl get nc -o jsonpath="{.items[*].spec.revisions[?(@.name==\"$REV\")].warm}")" = "$POLICY" ] && break
       sleep 1
     done
+    # shellcheck disable=SC2016 # the kubelet expands it
+    [ "$ARM" = j ] && MODEL_ARG='$(MODELWARM_MODEL_PATH)'
     echo "revision $REV, warm $POLICY" ;;
-  *) echo "arm must be one of a-h, i, i0" >&2; exit 2 ;;
+  *) echo "arm must be one of a-h, i, i0, j" >&2; exit 2 ;;
 esac
 kubectl get ns "$NS" >/dev/null 2>&1 || kubectl create ns "$NS" >/dev/null
 
@@ -52,6 +55,16 @@ on_node() { # run a shell snippet on the GPU node and wait for it
     --parameters "$(python3 -c 'import json,sys;print(json.dumps({"commands":[sys.argv[1]]}))' "$1")" --query Command.CommandId --output text)
   aws ssm wait command-executed --command-id "$id" --instance-id "$GPU_ID" 2>/dev/null || true
   aws ssm get-command-invocation --command-id "$id" --instance-id "$GPU_ID" --query StandardOutputContent --output text
+}
+
+pod_yaml() { # arm j drops what the webhook adds: the volume, its mount, the offline variable and the node selector
+  if [ "$ARM" = j ]; then
+    sed -e '/__MODELS_VOLUME__/d' -e '/name: models, mountPath/d' -e '/HF_HUB_OFFLINE/d' -e '/nodeSelector:/d' \
+      -e '/^  labels:/a\
+  annotations: {modelwarm.io/cache: qwen}' pod.yaml.tmpl
+  else
+    cat pod.yaml.tmpl
+  fi
 }
 
 for RUN in $(seq 1 "$RUNS"); do
@@ -66,9 +79,9 @@ for RUN in $(seq 1 "$RUNS"); do
   [ "$ARM" = e ] && on_node "cat /mnt/nvme/scratch/models/Qwen2.5-7B-Instruct/*.safetensors > /dev/null; free -g | awk '/Mem/ {print \"page cache warmed, buff/cache GiB:\", \$6}'"
   case $ARM in f|g) COMPILE_DIR=compile-shared ;; *) COMPILE_DIR=compile-run-$ARM-$RUN ;; esac
   STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  sed -e "s|__ARM__|$ARM|g" -e "s|__RUN__|$RUN|g" -e "s|__NAMESPACE__|$NS|" -e "s|__MODEL_ARG__|$MODEL_ARG|" \
+  pod_yaml | sed -e "s|__ARM__|$ARM|g" -e "s|__RUN__|$RUN|g" -e "s|__NAMESPACE__|$NS|" -e "s|__MODEL_ARG__|$MODEL_ARG|" \
     -e "s|__EXTRA_ARGS__|$EXTRA|" -e "s|__HF_OFFLINE__|$HF_OFFLINE|" -e "s|__COMPILE_DIR__|$COMPILE_DIR|" \
-    -e "s|__MODELS_VOLUME__|$VOLUME|" pod.yaml.tmpl | kubectl apply -f - >/dev/null
+    -e "s|__MODELS_VOLUME__|$VOLUME|" | kubectl apply -f - >/dev/null
   [ "$ARM" = h ] && sed "s|__RUN__|$RUN|g" warmer.yaml.tmpl | kubectl apply -f - >/dev/null
   echo "$(date +%H:%M:%S) $POD created"
   if ! kubectl -n "$NS" wait --for=condition=Ready "pod/$POD" --timeout=25m >/dev/null; then
@@ -79,7 +92,7 @@ for RUN in $(seq 1 "$RUNS"); do
   "$MWCTL" coldstart -n "$NS" -o json "pod/$POD" > "results/$ARM-$RUN.json"
   kubectl -n "$NS" logs "$POD" --timestamps > "results/$ARM-$RUN.log"
   # The agent's warm decisions for this pod and the reader's timing: when it started, and how long it read.
-  case $ARM in i|i0) kubectl -n modelwarm-system logs ds/modelwarm-agent -c agent --since-time="$STARTED" --timestamps \
+  case $ARM in i|i0|j) kubectl -n modelwarm-system logs ds/modelwarm-agent -c agent --since-time="$STARTED" --timestamps \
     | grep -E 'warm (started|skipped|finished|failed)|published' > "results/$ARM-$RUN.warm.log" || true ;; esac
   python3 -c 'import json,sys;t=json.load(open(sys.argv[1]));print(sys.argv[2], "total %.1fs" % (t["total"]/1e9), " ".join("%s=%.1f" % (p["phase"], p["duration"]/1e9) for p in t["phases"] if p["duration"]))' "results/$ARM-$RUN.json" "$POD"
 done

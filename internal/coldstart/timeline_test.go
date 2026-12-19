@@ -135,3 +135,58 @@ func TestNotReadyIsAnError(t *testing.T) {
 		t.Fatal("want error for a pod that is not Ready")
 	}
 }
+
+func TestPickEngine(t *testing.T) {
+	proxy, vllm := corev1.Container{Name: "proxy", Image: "envoy:v1"}, corev1.Container{Name: "main", Image: "docker.io/vllm/vllm-openai:v0.35.0"}
+	for _, tc := range []struct {
+		name, container string
+		containers      []corev1.Container
+		want            string
+		engine          bool
+	}{
+		{"a sidecar listed first is passed over", "", []corev1.Container{proxy, vllm}, "main", true},
+		{"the first container when no engine is known", "", []corev1.Container{{Name: "a", Image: "sglang"}, proxy}, "a", false},
+		{"a named container wins", "proxy", []corev1.Container{proxy, vllm}, "proxy", false},
+		{"a named container with a known engine", "main", []corev1.Container{proxy, vllm}, "main", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, e := PickEngine(&corev1.Pod{Spec: corev1.PodSpec{Containers: tc.containers}}, tc.container)
+			if got != tc.want || (e != nil) != tc.engine {
+				t.Errorf("container %q, engine %v; want %q, engine known %v", got, e, tc.want, tc.engine)
+			}
+		})
+	}
+}
+
+func TestParseLogs(t *testing.T) {
+	until := time.Date(2026, 12, 14, 10, 0, 5, 0, time.UTC)
+	long := strings.Repeat("x", 3<<20)
+	got, err := ParseLogs(strings.NewReader("no timestamp\n2026-12-14T10:00:01Z first\n2026-12-14T10:00:02Z "+long+
+		"\n2026-12-14T10:00:03Z after the long line\n2026-12-14T10:00:06Z serving\n2026-12-14T10:00:07Z "+long), until)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].Text != "first" || len(got[1].Text) > maxLine || got[2].Text != "after the long line" {
+		t.Errorf("%d lines, want the 3 until %s, the long one cut", len(got), until)
+	}
+	// LimitBytes can end the log in the middle of a line.
+	if got, err := ParseLogs(strings.NewReader("2026-12-14T10:00:01Z first\n2026-12-14T10:0"), until); err != nil || len(got) != 1 {
+		t.Errorf("cut log: %d lines, %v; want 1", len(got), err)
+	}
+}
+
+func TestTotalIsNeverNegative(t *testing.T) {
+	created := time.Date(2026, 12, 14, 10, 0, 1, 0, time.UTC)
+	node := metav1.NewTime(created.Add(-time.Second)) // the node's clock is behind the API server's
+	tl, err := Build(Input{Pod: corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "p", CreationTimestamp: metav1.NewTime(created)},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "c"}}},
+		Status: corev1.PodStatus{
+			Conditions:        []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: node}},
+			ContainerStatuses: []corev1.ContainerStatus{{Name: "c", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: node}}}},
+		},
+	}})
+	if err != nil || tl.Total != 0 {
+		t.Errorf("total = %s, %v; want 0", tl.Total, err)
+	}
+}

@@ -650,6 +650,7 @@ func TestConvergedClusterGetsNoWrites(t *testing.T) {
 		i := slices.IndexFunc(w.caches, func(c v1alpha1.ModelCache) bool { return c.Name == s.Name })
 		w.caches[i].Status.Nodes = s.Nodes
 		w.caches[i].Status.Conditions = []metav1.Condition{s.Ready}
+		w.caches[i].Status.ReadyAt = s.ReadyAt
 	}
 	ch := Plan(v1alpha1.SourceMirror, w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour))
 	if !reflect.DeepEqual(ch, Changes{}) {

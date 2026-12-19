@@ -58,7 +58,7 @@ Each row has exactly one writer. This is the core invariant. Anything that needs
 |---|---|---|---|
 | Desired model (repo, revision, placement, policy) | `ModelCache.spec` (namespaced) | User | Controller |
 | Resolved revision, commit, size, the `Resolved` condition | `ModelCache.status` | Controller: the resolver, by server-side apply as `modelwarm-modelcache` | User, webhook, placement |
-| Node counts and the `Ready` condition | `ModelCache.status` | Controller: placement, by server-side apply as `modelwarm-placement` | User |
+| Node counts, `readyAt` and the `Ready` condition | `ModelCache.status` | Controller: placement, by server-side apply as `modelwarm-placement` | User |
 | File manifest of one commit | `ModelRevision.spec` (cluster, immutable) | Controller, once | Controller, agent |
 | Namespaces proven to have origin access | `ModelRevision.status.authorizedNamespaces` | Controller | Controller → copied into NodeCache.spec |
 | Revisions a node should hold, who may mount them, whether a mount warms them, where to fetch them from (`source`), and the token Secret of a gated one | `NodeCache.spec` | Controller: placement, by server-side apply. It creates the NodeCache, owned by its Node | That node's agent |
@@ -72,7 +72,7 @@ Each row has exactly one writer. This is the core invariant. Anything that needs
 | A warm in progress | Reader pod `mw-warm-<revision>-<node hash>` in `modelwarm-system`, owned by the agent pod, deleted when it finishes | Agent | Agent |
 | Revision a pod uses | The pod's `modelwarm.io` volume, and the label `modelwarm.io/revision` for selecting such pods | Webhook, at admission | CSI driver (the volume), cold-start reporter (the label) |
 | The webhook's certificate and its CA | Secret `modelwarm-webhook` in `modelwarm-system`; the CA also as `caBundle` in the MutatingWebhookConfiguration | Controller: any replica, with conflicts detected | Every controller replica, kube-apiserver |
-| Cold-start breakdown | Pod annotation plus Prometheus histograms | Controller | `mwctl`, Grafana |
+| Cold-start breakdown | Pod annotation `modelwarm.io/coldstart`, written once through `pods/status`, then Prometheus histograms | Controller: the leader | User, Grafana |
 
 ## 4. Module boundaries
 
@@ -86,6 +86,7 @@ internal/store          type Store; Scan() Inventory; Ensure(ctx, Manifest, Sour
                         Path(rev); Lock(rev); Remove(rev, guard) error; Usage() (cap, free)
 internal/controller/placement  Plan(src, nodes, caches, revisions, nodeCaches, now) Changes   (pure; no client calls)
 internal/coldstart      Build(Pod, []Event, LogLines) Timeline       (pure)
+  └─ collect/           reads a pod's events and engine log from the API server, for mwctl and the controller
 internal/controller/*   thin reconcilers: read informers → call pure function → apply diff
 internal/agent/*        nodecache reconciler (calls store.Ensure), csi server (store.Path under store.Lock, then a mount)
 internal/webhook        mutate(Pod, ModelCache) error (pure) behind the admission handler; Certs, its certificate
@@ -93,7 +94,7 @@ api/v1alpha1            CRD types only
 ```
 
 Rules that keep it this way:
-- Only `internal/controller/*`, `internal/agent/*`, and `cmd/*` import client-go. Everything with logic is a pure function over plain types, so the hard parts are unit-tested without envtest.
+- Only `internal/controller/*`, `internal/agent/*`, `internal/coldstart/collect`, and `cmd/*` import client-go. Everything with logic is a pure function over plain types, so the hard parts are unit-tested without envtest.
 - `Digest` is a branded type carrying its algorithm. A sha256 can never be compared with a git sha1 by mistake.
 - `source.Source` is the only place that knows any origin's HTTP API. Adding S3 in Phase 3 touches nothing outside `internal/source/s3`.
 
@@ -164,12 +165,31 @@ The agent DaemonSet tolerates `modelwarm.io/warming`, so it runs on a node that 
 
 ## 7. Observability
 
-- **Agent.** `modelwarm_fetch_bytes_total`, `modelwarm_fetch_duration_seconds{rev}`, `modelwarm_verify_failures_total`, `modelwarm_store_free_bytes`, `modelwarm_mounts{rev}`.
-- **Controller.** `modelwarm_cache_nodes{cache,phase}`, `modelwarm_cache_time_to_ready_seconds`, `modelwarm_coldstart_phase_seconds{phase,cache}`, `modelwarm_webhook_requests_total{result}`.
-- **Pods.** The breakdown annotation `modelwarm.io/coldstart`, with phases scheduling, image, model-mount, engine-load, and engine-compile. The last two come from engine log parsers.
+Both binaries serve `/metrics` on port 8080 (`--metrics-addr`), over plain HTTP. The chart can add a PodMonitor and a Grafana dashboard (`metrics.podMonitor.enabled`, `metrics.dashboard.enabled`, both off by default).
+
+| Metric | Type | From | Meaning |
+|---|---|---|---|
+| `modelwarm_coldstart_seconds{namespace,cache}` | histogram | Controller, leader | Pod created to Ready, once per pod |
+| `modelwarm_coldstart_phase_seconds{phase,namespace,cache}` | histogram | Controller, leader | The same time by phase. The phases are in [api.md](api.md#how-long-a-pod-took-to-start) |
+| `modelwarm_cache_nodes{namespace,cache,phase}` | gauge | Controller, every replica | Nodes the cache targets, by `Pending`, `Fetching`, `Ready`, `Failed`. Pending includes nodes waiting for their wave |
+| `modelwarm_cache_time_to_ready_seconds{namespace,cache}` | gauge | Controller, every replica | Cache created to `status.readyAt`. Absent until then |
+| `modelwarm_webhook_requests_total{result}` | counter | Controller, every replica | `allowed`, `denied`, or `error` when a lookup failed |
+| `modelwarm_fetch_bytes_total` | counter | Agent | Model bytes read from Hugging Face or the mirror |
+| `modelwarm_fetch_duration_seconds{rev}` | gauge | Agent | The last fetch of the revision, in whole seconds. Absent below one |
+| `modelwarm_verify_failures_total` | counter | Agent | Fetches that failed because a file did not match its digest |
+| `modelwarm_store_free_bytes` | gauge | Agent | Free space of the store's filesystem |
+| `modelwarm_mounts{rev}` | gauge | Agent | Pods that mount the revision |
+
+- **Replicas.** Only the leader has the cold-start histograms. A leader that loses its lease exits, so its series end and the next leader starts from zero: take `increase` or `rate` per pod, then `sum`. The webhook counter adds up over replicas the same way. The two cache gauges are the same on every replica: take `max`, never `sum`.
+- **Once per pod.** The annotation is written first and the histograms after it, so a restart or a failover never counts a pod twice. A controller that dies between the two loses that pod's observation, not its annotation.
+- **Rare events.** The leader creates every series of a cache at zero, because `increase` cannot see a series' first value.
+- **Cardinality.** About 250 cold-start series per cache, 5 gauges per cache, and 2 gauges per revision on a node. `fetch_duration` is a gauge because a histogram per revision and node would hold one observation in 18 buckets. Gauges are read from the informer cache at scrape time, and the histograms drop a deleted cache, so nothing outlives its object.
+- **No mount phase.** Kubernetes records when a pod was scheduled and when its container started, but not when its volumes were mounted. The time a pod waits for its model is inside `pod-setup`.
 
 ## 8. Security
 
+- **Cold-start reporting.** The controller may watch every pod, though its cache holds only those with the label `modelwarm.io/revision`, list events, and patch `pods/status`. It writes the annotation through that subresource because `patch` on `pods` would let it change a container's image. `pods/status` still lets it change any pod's labels, annotations and conditions. To split out the engine's phases it may also `get` `pods/log`, and RBAC cannot narrow that to pods that use a model: whoever takes over the controller could read the log of every pod in the cluster. `coldstart.readLogs: false` in the chart removes that right and the read. Breakdowns then have the Kubernetes phases only, and the engine's whole start is in `ready-wait`. Nothing from a log is stored but durations.
+- **Metrics.** They need no credentials. Anyone who can reach the pods can read namespace, cache and revision names from them. Use a NetworkPolicy if that matters.
 - **Agent RBAC.** It may get, list, and watch `NodeCache` and `ModelRevision`, update and patch `nodecaches/status`, and create and patch Events. In its own namespace only (a Role), it may create, get, list, watch, and delete Pods: the warm-on-mount readers. Its caches hold only its own `NodeCache` (field selector on its name) and the readers on its own node (label and `spec.nodeName` selectors). It has no Node access. With the mirror on, it has no Secret access either, and reads the mirror with the node's cloud identity. In direct mode, the default, it may `get` Secrets in its own namespace, to read the token copies its `NodeCache` names. It cannot list or watch them, and it has no access to Secrets in other namespaces. Every agent can then read every copied token, which is the tradeoff [decision 0002](decisions/0002-origin-direct-by-default.md) records. Turn the mirror on to keep tokens off nodes.
 - **Reader pods.** A reader runs the agent image as UID 65532 with every capability dropped, a read-only root filesystem, no service account token, and a read-only hostPath of one revision directory. It tolerates every taint, because it must run wherever a pod mounted the model. It has no memory limit, so its namespace must not set a default one through a LimitRange: a limit would cap how much of the model stays in the page cache.
 - **Agent privileges.** The agent container is privileged, runs as UID 0, and has a read-only root filesystem. Privileged is the least Kubernetes allows here: the mount needs `CAP_SYS_ADMIN`, the runtime's default seccomp and AppArmor profiles deny mount calls, and the API server accepts `mountPropagation: Bidirectional` (which carries the mount back to the kubelet) only for privileged containers. UID 0 is needed because the kubelet creates the hostPath dirs root-owned. Its hostPaths are the store, its own plugin dir, and the kubelet's `pods/` dir. The node-driver-registrar sidecar is not privileged: UID 0 with every capability dropped, writing only its socket into `plugins_registry/`. The image is distroless static; the mounts use syscalls, not a `mount` binary.

@@ -1,6 +1,6 @@
 # Phase 0 baseline: where vLLM cold-start time goes
 
-Measured on 14 Dec 2026 (arms a–h) and 15 Dec 2026 (arms i and i0, ModelWarm itself), using `hack/baseline/run.sh` and `mwctl coldstart`. Rerun with `hack/baseline/run.sh <arm> 5`, then summarize with `hack/baseline/summarize.py`.
+Measured on 14 Dec 2026 (arms a–h), 15 Dec 2026 (arms i and i0, ModelWarm itself) and 16 Dec 2026 (arms j and b2), using `hack/baseline/run.sh` and `mwctl coldstart`. Rerun with `hack/baseline/run.sh <arm> 5`, then summarize with `hack/baseline/summarize.py`.
 
 ## Setup
 
@@ -24,6 +24,8 @@ Measured on 14 Dec 2026 (arms a–h) and 15 Dec 2026 (arms i and i0, ModelWarm i
 | h | Arm c, plus a warmer pod reading the shards into RAM from pod creation | 3 | **104 s** (104–105) | — | 1.9 s | 102 s |
 | i | ModelWarm CSI volume, `warm: OnMount`: the agent's reader pod warms it on mount | 3 | **104 s** (104–104) | — | 1.8 s | 102 s |
 | i0 | Arm i with `warm: None` | 3 | **147 s** (147–148) | — | 45.3 s | 102 s |
+| j | Arm i as a user writes it: only the annotation `modelwarm.io/cache` | 5 | **104 s** (104–105) | — | 1.7 s | 102 s |
+| b2 | Arm b again, right after arm j (`run.sh b 3`, results renamed) | 3 | **119 s** (118–119) | — | 14.3 s | 105 s |
 
 \* In arm a the download leaves the files in page cache, so loading them reads from RAM.
 
@@ -63,6 +65,14 @@ Checked live on the same node (not timed runs):
 - Three pods mounting the revision at once started one reader. The other two publishes logged `warm skipped reason="a reader runs"`.
 - `NodeCache.status.revisions[].residentBytes` read 10.16 GB during a warm (the 30 s refresh) and 15.24 GB 3 s after the reader finished. A pod mounting the revision after that logged `warm skipped reason=resident`.
 - Every reader was deleted after it finished, and the agent recorded a `Warmed` Event on the NodeCache: `Read 15.24 GB of revision hf-c30245698e321974 into the page cache in 45.0s, 46s after the mount; 15.24 GB of 15.24 GB resident`.
+
+## The annotation alone (arm j)
+
+Arm j is the pod a user would write. Compared with arm i, its manifest has no model volume or mount, no offline variable and no node selector, only `modelwarm.io/cache: qwen` and the argument `$(MODELWARM_MODEL_PATH)`. The webhook adds the rest. ModelWarm ran from `main` at `7f39c07` in its default mode, without a bucket: the node fetched the 15.24 GB straight from Hugging Face in 143 s (106 MB/s).
+
+**It meets both halves of the MVP pass mark, with nothing to spare.** The median is 104 s (the mark is 104 s or less), with 104, 104, 104, 105 and 105 s. It is 15 s faster than S3 streaming measured the same day, and 16 s faster than arm b on 14 Dec (the mark is 15 s). Kubernetes timestamps have a resolution of one second, so read "15 s" as 14 to 16: by the timestamps in vLLM's own logs, the difference is 14.7 s. The arms did not alternate: the 3 runs of b2 followed the 5 of arm j. Weight loading, the part ModelWarm controls, went from 14.3 s to 1.7 s; nearly all of what is left is imports, compile and engine start.
+
+Checked live on the same node, not a timed run: a pod created while the node was still downloading waited in `ContainerCreating` and started when the download finished.
 
 ## Why the local disk lost to S3
 

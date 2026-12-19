@@ -6,7 +6,10 @@
 package coldstart
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,7 +24,7 @@ const (
 	PhaseScheduling    Phase = "scheduling"     // created -> PodScheduled
 	PhaseImagePull     Phase = "image-pull"     // from the kubelet's "Successfully pulled ... in Xs" event
 	PhaseInit          Phase = "init"           // init containers
-	PhasePodSetup      Phase = "pod-setup"      // sandbox, volume mounts, container create: the rest before start
+	PhasePodSetup      Phase = "pod-setup"      // volume mounts, also waiting for the model, sandbox, container create: the rest before start
 	PhaseRuntimeImport Phase = "runtime-import" // container start -> first log line (interpreter and framework imports)
 	PhaseModelDownload Phase = "model-download" // engine log
 	PhaseWeightLoad    Phase = "weight-load"    // engine log
@@ -30,6 +33,13 @@ const (
 	PhaseEngineOther   Phase = "engine-other"   // container start -> last engine marker, not covered above
 	PhaseReadyWait     Phase = "ready-wait"     // last engine marker (or start) -> Ready condition
 )
+
+// EnginePhases are the phases an engine's log tells. One that is missing from a Timeline with others of them took no time.
+var EnginePhases = []Phase{PhaseRuntimeImport, PhaseModelDownload, PhaseWeightLoad, PhaseCompile, PhaseEngineInit}
+
+// Phases is every phase, in the order they happen.
+var Phases = []Phase{PhaseScheduling, PhaseImagePull, PhaseInit, PhasePodSetup, PhaseRuntimeImport, PhaseModelDownload,
+	PhaseWeightLoad, PhaseCompile, PhaseEngineInit, PhaseEngineOther, PhaseReadyWait}
 
 type PhaseDuration struct {
 	Phase    Phase         `json:"phase"`
@@ -53,6 +63,43 @@ type LogLine struct {
 	Time time.Time
 	Text string
 }
+
+// maxLine is the longest line kept whole. Markers are short; an engine can log a whole request in one line.
+const maxLine = 64 << 10
+
+// ParseLogs reads log lines as "kubectl logs --timestamps" prints them: "<RFC3339Nano> <text>", up to the first one
+// after until. It skips lines without a timestamp, and the rest of a line past maxLine.
+func ParseLogs(r io.Reader, until time.Time) ([]LogLine, error) {
+	var out []LogLine
+	br := bufio.NewReaderSize(r, maxLine)
+	for {
+		line, more, err := br.ReadLine()
+		if errors.Is(err, io.EOF) {
+			return out, nil
+		}
+		if err != nil {
+			return out, err
+		}
+		ts, text, ok := strings.Cut(string(line), " ")
+		for more && err == nil {
+			_, more, err = br.ReadLine()
+		}
+		if !ok {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339Nano, ts)
+		if err != nil {
+			continue
+		}
+		if t.After(until) {
+			return out, nil
+		}
+		out = append(out, LogLine{Time: t, Text: text})
+	}
+}
+
+// ReadyAt is when pod became Ready, if it is.
+func ReadyAt(pod *corev1.Pod) (time.Time, bool) { return conditionTime(*pod, corev1.PodReady) }
 
 type Input struct {
 	Pod       corev1.Pod
@@ -84,7 +131,7 @@ func Build(in Input) (Timeline, error) {
 		return tl, fmt.Errorf("pod %s is not Ready yet", tl.Pod)
 	}
 	tl.Ready = ready
-	tl.Total = ready.Sub(tl.Created)
+	tl.Total = max(ready.Sub(tl.Created), 0) // the API server and the node have different clocks
 
 	scheduled, ok := conditionTime(pod, corev1.PodScheduled)
 	if !ok {

@@ -59,6 +59,7 @@ type CacheStatus struct {
 	Namespace, Name string
 	Nodes           v1alpha1.NodeCounts
 	Ready           metav1.Condition
+	ReadyAt         *metav1.Time
 }
 
 // Changes is the writes that bring the cluster to the plan. Empty when it is there already.
@@ -309,7 +310,12 @@ func status(c *v1alpha1.ModelCache, counts v1alpha1.NodeCounts, st metav1.Condit
 	old := meta.FindStatusCondition(c.Status.Conditions, ConditionReady)
 	same := old != nil && old.Status == ready.Status && old.Reason == ready.Reason && old.Message == ready.Message &&
 		old.ObservedGeneration == ready.ObservedGeneration && old.LastTransitionTime.Equal(&ready.LastTransitionTime)
-	return CacheStatus{Namespace: c.Namespace, Name: c.Name, Nodes: counts, Ready: ready}, !same || c.Status.Nodes != counts
+	readyAt := c.Status.ReadyAt
+	if readyAt == nil && st == metav1.ConditionTrue {
+		readyAt = &ready.LastTransitionTime
+	}
+	return CacheStatus{Namespace: c.Namespace, Name: c.Name, Nodes: counts, Ready: ready, ReadyAt: readyAt},
+		!same || c.Status.Nodes != counts || readyAt != c.Status.ReadyAt
 }
 
 // wantedRevisions is n's planned NodeCache spec, in name order. Each revision carries the namespaces its

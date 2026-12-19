@@ -45,3 +45,22 @@ agent:
   resources:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {memory: 512Mi}
+
+# The controller writes how long each pod with a model took to become Ready, and where that time went, on the pod, as
+# the annotation modelwarm.io/coldstart, and into its metrics.
+coldstart:
+  # Read the engine's log once per pod, for the engine's own phases such as weight load and compile. This needs the
+  # right to read the log of every pod in the cluster. Off removes that right, and leaves the Kubernetes phases.
+  readLogs: true
+
+# The controller and the agent serve Prometheus metrics on port 8080 at /metrics, over plain HTTP.
+metrics:
+  # Needs the Prometheus operator.
+  podMonitor:
+    enabled: false
+    # Labels your Prometheus selects PodMonitors by, such as {release: kube-prometheus-stack}.
+    labels: {}
+  # A ConfigMap with the Grafana dashboard, for the dashboard sidecar of the Grafana chart. It expects the labels the
+  # PodMonitor sets: node on every series, and the metric's own namespace kept.
+  dashboard:
+    enabled: false

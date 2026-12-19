@@ -106,7 +106,7 @@ spec:
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
             - name: POD_UID
               valueFrom: {fieldRef: {fieldPath: metadata.uid}}
-          ports: [{name: health, containerPort: 8081}]
+          ports: [{name: health, containerPort: 8081}, {name: metrics, containerPort: 8080}]
           {{- include "modelwarm.probes" . | nindent 10 }}
           resources: {{- toYaml .Values.agent.resources | nindent 12 }}
           # Privileged because the CSI plugin bind-mounts revisions into pods: mount(2) needs CAP_SYS_ADMIN, the

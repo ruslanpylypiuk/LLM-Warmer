@@ -165,6 +165,10 @@ func (in *ModelCacheSpec) DeepCopy() *ModelCacheSpec {
 func (in *ModelCacheStatus) DeepCopyInto(out *ModelCacheStatus) {
 	*out = *in
 	out.Nodes = in.Nodes
+	if in.ReadyAt != nil {
+		in, out := &in.ReadyAt, &out.ReadyAt
+		*out = (*in).DeepCopy()
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]v1.Condition, len(*in))

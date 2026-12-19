@@ -264,6 +264,30 @@ func TestStatusApplyNamesOnlyNodesAndReady(t *testing.T) {
 	}
 }
 
+// Server-side apply drops a field its manager stops naming, so readyAt goes into every apply once it is set.
+func TestStatusApplyKeepsReadyAt(t *testing.T) {
+	at := metav1.NewTime(t0)
+	for _, ready := range []metav1.ConditionStatus{metav1.ConditionTrue, metav1.ConditionFalse} {
+		obj, err := statusApply(CacheStatus{Namespace: "team-a", Name: "qwen", Ready: metav1.Condition{Type: ConditionReady, Status: ready}, ReadyAt: &at})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Status v1alpha1.ModelCacheStatus `json:"status"`
+		}
+		if err := json.Unmarshal(b, &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Status.ReadyAt == nil || !body.Status.ReadyAt.Equal(&at) {
+			t.Errorf("Ready=%s: readyAt applied = %v, want %v", ready, body.Status.ReadyAt, at)
+		}
+	}
+}
+
 // A taint list that changed after Plan read it fails the patch's test, so a taint someone just added is never lost.
 func TestUntaintFailsWhenTheTaintsChanged(t *testing.T) {
 	n := node("cpu", nil, WarmingTaint)

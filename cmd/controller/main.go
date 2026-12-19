@@ -1,5 +1,5 @@
 // Command controller is the ModelWarm control plane: revision resolution, origin tokens and the optional regional
-// mirror, placement, node labels, pod webhook. "controller mirror" is the body of a mirror Job.
+// mirror, placement, node labels, pod webhook, cold-start reports. "controller mirror" is the body of a mirror Job.
 package main
 
 import (
@@ -19,16 +19,19 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	ctrlwebhook "sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/coldstart"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/mirror"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/modelcache"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/placement"
@@ -42,13 +45,15 @@ var version = "dev"
 const inClusterNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 
 type options struct {
-	healthAddr, namespace, hfEndpoint string
-	revisionTTL                       time.Duration
-	mirrorBucket, mirrorPrefix        string
-	mirrorImage, mirrorSA             string
-	mirrorNodeSelector                string
-	mirrorTolerations                 string
-	webhookName                       string
+	healthAddr, metricsAddr    string
+	namespace, hfEndpoint      string
+	revisionTTL                time.Duration
+	mirrorBucket, mirrorPrefix string
+	mirrorImage, mirrorSA      string
+	mirrorNodeSelector         string
+	mirrorTolerations          string
+	webhookName                string
+	coldstartReadLogs          bool
 }
 
 func main() {
@@ -63,6 +68,7 @@ func main() {
 	// --kubeconfig is registered by controller-runtime; without it the in-cluster config or $KUBECONFIG is used.
 	var o options
 	flag.StringVar(&o.healthAddr, "health-addr", ":8081", "address for /healthz and /readyz")
+	flag.StringVar(&o.metricsAddr, "metrics-addr", ":8080", "address for /metrics, over plain HTTP; 0 turns it off")
 	flag.StringVar(&o.namespace, "namespace", "", "the controller's namespace, which holds its leader-election Lease, the token Secrets that nodes or mirror Jobs read, and mirror Jobs; empty means the pod's own namespace")
 	flag.StringVar(&o.hfEndpoint, "hf-endpoint", hf.DefaultBaseURL, "Hugging Face endpoint")
 	flag.DurationVar(&o.revisionTTL, "revision-ttl", time.Hour, "how long a ModelRevision that no ModelCache uses is kept before it is deleted")
@@ -73,6 +79,7 @@ func main() {
 	flag.StringVar(&o.mirrorNodeSelector, "mirror-node-selector", "", `node selector of mirror Jobs, as a JSON object such as {"kubernetes.io/os":"linux"}`)
 	flag.StringVar(&o.mirrorTolerations, "mirror-tolerations", "", "tolerations of mirror Jobs, as a JSON list of Kubernetes tolerations")
 	flag.StringVar(&o.webhookName, "webhook-name", "", "name of the pod webhook's MutatingWebhookConfiguration and Service; the controller keeps its certificate in a Secret of that name. Empty turns the webhook off, as outside the cluster, where the API server cannot reach it")
+	flag.BoolVar(&o.coldstartReadLogs, "coldstart-read-logs", true, "read the engine's log once for each pod that uses a model, to split its start into engine phases; needs get on pods/log in every namespace")
 	flag.Parse()
 	if err := run(o); err != nil {
 		slog.Error("controller exited", "err", err)
@@ -136,13 +143,13 @@ func run(o options) error {
 	if err != nil {
 		return err
 	}
-	cacheOpts := cache.Options{}
+	byObject := map[client.Object]cache.ByObject{&corev1.Pod{}: coldstart.PodCache()}
 	if mirrorCfg.Mirroring() {
 		// Mirror Jobs live in the controller's namespace, where its Role may watch them.
-		cacheOpts.ByObject = map[client.Object]cache.ByObject{&batchv1.Job{}: {
+		byObject[&batchv1.Job{}] = cache.ByObject{
 			Namespaces: map[string]cache.Config{namespace: {}},
 			Label:      mirror.JobSelector(),
-		}}
+		}
 	}
 	certs := &webhook.Certs{Namespace: namespace, Name: o.webhookName, Now: time.Now, Log: ctrl.Log.WithName("webhook-certs")}
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
@@ -151,9 +158,9 @@ func run(o options) error {
 			c.GetCertificate = certs.GetCertificate
 		}}}),
 		Scheme:                        scheme(),
-		Cache:                         cacheOpts,
+		Cache:                         cache.Options{ByObject: byObject},
 		HealthProbeBindAddress:        o.healthAddr,
-		Metrics:                       metricsserver.Options{BindAddress: "0"},
+		Metrics:                       metricsserver.Options{BindAddress: o.metricsAddr},
 		LeaderElection:                true,
 		LeaderElectionID:              "modelwarm-controller",
 		LeaderElectionNamespace:       namespace,
@@ -192,6 +199,14 @@ func run(o options) error {
 	if err := (&placement.Reconciler{Client: mgr.GetClient(), Source: src, Now: time.Now}).SetupWithManager(mgr); err != nil {
 		return err
 	}
+	metrics.Registry.MustRegister(placement.Collector{Reader: mgr.GetClient()})
+	kube, err := kubernetes.NewForConfigAndClient(cfg, mgr.GetHTTPClient())
+	if err != nil {
+		return err
+	}
+	if err := coldstart.New(mgr.GetClient(), kube, o.coldstartReadLogs, time.Now, metrics.Registry).SetupWithManager(mgr); err != nil {
+		return err
+	}
 	m := &mirror.Reconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Config: mirrorCfg, Now: time.Now}
 	if err := m.SetupWithManager(mgr); err != nil {
 		return err
@@ -202,7 +217,7 @@ func run(o options) error {
 		}
 	}
 	slog.Info("modelwarm controller starting", "version", version, "namespace", namespace, "hfEndpoint", o.hfEndpoint,
-		"revisionTTL", o.revisionTTL, "mirror", mirrorURI, "nodesFetchFrom", src, "webhook", o.webhookName != "")
+		"revisionTTL", o.revisionTTL, "mirror", mirrorURI, "nodesFetchFrom", src, "webhook", o.webhookName != "", "coldstartReadLogs", o.coldstartReadLogs)
 	return mgr.Start(ctx)
 }
 
@@ -222,6 +237,6 @@ func setupWebhook(ctx context.Context, mgr ctrl.Manager, certs *webhook.Certs) e
 			return err
 		}
 	}
-	mgr.GetWebhookServer().Register(webhook.Path, admission.WithDefaulter(mgr.GetScheme(), &webhook.Pods{Reader: mgr.GetClient()}))
+	mgr.GetWebhookServer().Register(webhook.Path, admission.WithDefaulter(mgr.GetScheme(), webhook.NewPods(mgr.GetClient(), metrics.Registry)))
 	return mgr.AddReadyzCheck("webhook", mgr.GetWebhookServer().StartedChecker())
 }

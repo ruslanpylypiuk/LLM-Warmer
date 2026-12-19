@@ -2,12 +2,14 @@ package nodecache
 
 import (
 	"context"
+	"errors"
 	"io"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
@@ -33,6 +35,8 @@ type fetcher struct {
 	log     logr.Logger
 	wg      sync.WaitGroup
 
+	fetchedBytes, verifyFailures prometheus.Counter
+
 	mu      sync.Mutex
 	fetches map[manifest.RevisionName]*fetch
 }
@@ -57,6 +61,14 @@ func newFetcher(ctx context.Context, st *store.Store, open func(context.Context,
 	return &fetcher{
 		ctx: ctx, store: st, open: open, workers: workers, slots: make(chan struct{}, workers),
 		notify: notify, now: now, log: log, fetches: map[manifest.RevisionName]*fetch{},
+		fetchedBytes: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "modelwarm_fetch_bytes_total",
+			Help: "Bytes of model files read from Hugging Face or the mirror.",
+		}),
+		verifyFailures: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "modelwarm_verify_failures_total",
+			Help: "Fetches that failed because a file did not match its digest.",
+		}),
 	}
 }
 
@@ -82,10 +94,13 @@ func (f *fetcher) run(ctx context.Context, j job, fe *fetch) {
 	defer f.wg.Done()
 	src, err := f.open(ctx, j)
 	if err == nil {
-		err = f.store.Ensure(ctx, j.name, j.manifest, slotSource{src: src, slots: f.slots, read: &fe.read}, store.EnsureOptions{
+		err = f.store.Ensure(ctx, j.name, j.manifest, slotSource{src: src, slots: f.slots, read: &fe.read, total: f.fetchedBytes}, store.EnsureOptions{
 			Workers:  f.workers,
 			Progress: func(done, _ int64) { fe.done.Store(done) },
 		})
+	}
+	if errors.Is(err, store.ErrDigestMismatch) {
+		f.verifyFailures.Inc()
 	}
 	cancelled := err != nil && ctx.Err() != nil
 	f.mu.Lock()
@@ -147,6 +162,7 @@ type slotSource struct {
 	src   source.Source
 	slots chan struct{}
 	read  *atomic.Int64
+	total prometheus.Counter
 }
 
 func (s slotSource) Open(ctx context.Context, f manifest.File, off, n int64) (io.ReadCloser, error) {
@@ -160,19 +176,19 @@ func (s slotSource) Open(ctx context.Context, f manifest.File, off, n int64) (io
 		<-s.slots
 		return nil, err
 	}
-	return &slotReader{ReadCloser: r, slots: s.slots, read: s.read}, nil
+	return &slotReader{ReadCloser: r, slotSource: s}, nil
 }
 
 type slotReader struct {
 	io.ReadCloser
-	slots  chan struct{}
-	read   *atomic.Int64
+	slotSource
 	closed bool
 }
 
 func (r *slotReader) Read(p []byte) (int, error) {
 	n, err := r.ReadCloser.Read(p)
 	r.read.Add(int64(n))
+	r.total.Add(float64(n))
 	return n, err
 }
 
