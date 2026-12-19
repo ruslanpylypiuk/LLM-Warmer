@@ -68,8 +68,9 @@ type LogLine struct {
 const maxLine = 64 << 10
 
 // ParseLogs reads log lines as "kubectl logs --timestamps" prints them: "<RFC3339Nano> <text>", up to the first one
-// after until. It skips lines without a timestamp, and the rest of a line past maxLine.
-func ParseLogs(r io.Reader, until time.Time) ([]LogLine, error) {
+// that cannot be from before ready. It skips lines without a timestamp, and the rest of a line past maxLine.
+func ParseLogs(r io.Reader, ready time.Time) ([]LogLine, error) {
+	until := readyBy(ready)
 	var out []LogLine
 	br := bufio.NewReaderSize(r, maxLine)
 	for {
@@ -91,12 +92,16 @@ func ParseLogs(r io.Reader, until time.Time) ([]LogLine, error) {
 		if err != nil {
 			continue
 		}
-		if t.After(until) {
+		if !t.Before(until) {
 			return out, nil
 		}
 		out = append(out, LogLine{Time: t, Text: text})
 	}
 }
+
+// readyBy is the end of the second ready is in. The Ready condition's time is cut to the second, so a log line up to
+// then may be from before the pod was Ready.
+func readyBy(ready time.Time) time.Time { return ready.Truncate(time.Second).Add(time.Second) }
 
 // ReadyAt is when pod became Ready, if it is.
 func ReadyAt(pod *corev1.Pod) (time.Time, bool) { return conditionTime(*pod, corev1.PodReady) }

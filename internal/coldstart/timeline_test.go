@@ -159,18 +159,18 @@ func TestPickEngine(t *testing.T) {
 }
 
 func TestParseLogs(t *testing.T) {
-	until := time.Date(2026, 12, 14, 10, 0, 5, 0, time.UTC)
+	ready := time.Date(2026, 12, 14, 10, 0, 5, 0, time.UTC)
 	long := strings.Repeat("x", 3<<20)
 	got, err := ParseLogs(strings.NewReader("no timestamp\n2026-12-14T10:00:01Z first\n2026-12-14T10:00:02Z "+long+
-		"\n2026-12-14T10:00:03Z after the long line\n2026-12-14T10:00:06Z serving\n2026-12-14T10:00:07Z "+long), until)
+		"\n2026-12-14T10:00:03Z after the long line\n2026-12-14T10:00:06Z serving\n2026-12-14T10:00:07Z "+long), ready)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 3 || got[0].Text != "first" || len(got[1].Text) > maxLine || got[2].Text != "after the long line" {
-		t.Errorf("%d lines, want the 3 until %s, the long one cut", len(got), until)
+		t.Errorf("%d lines, want the 3 ready %s, the long one cut", len(got), ready)
 	}
 	// LimitBytes can end the log in the middle of a line.
-	if got, err := ParseLogs(strings.NewReader("2026-12-14T10:00:01Z first\n2026-12-14T10:0"), until); err != nil || len(got) != 1 {
+	if got, err := ParseLogs(strings.NewReader("2026-12-14T10:00:01Z first\n2026-12-14T10:0"), ready); err != nil || len(got) != 1 {
 		t.Errorf("cut log: %d lines, %v; want 1", len(got), err)
 	}
 }
