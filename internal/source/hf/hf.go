@@ -230,12 +230,13 @@ func (c *Client) do(ctx context.Context, method, u string, h http.Header) (*http
 	return hc.Do(req)
 }
 
-// tokenToOriginOnly returns a copy of hc that drops Authorization from a redirect to any host but the original one.
+// tokenToOriginOnly returns a copy of hc that drops Authorization from a redirect to any host or scheme but the
+// original ones, so the token never leaves for another host or goes out over plain http.
 // Go's own policy keeps it for subdomains too, such as a CDN under the hub's domain.
 func tokenToOriginOnly(hc *http.Client) *http.Client {
 	c := *hc
 	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+		if !strings.EqualFold(req.URL.Host, via[0].URL.Host) || req.URL.Scheme != via[0].URL.Scheme {
 			req.Header.Del("Authorization")
 		}
 		if hc.CheckRedirect != nil {
