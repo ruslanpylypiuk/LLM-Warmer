@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,8 +35,13 @@ const (
 	PhaseReadyWait     Phase = "ready-wait"     // last engine marker (or start) -> Ready condition
 )
 
-// EnginePhases are the phases an engine's log tells. One that is missing from a Timeline with others of them took no time.
-var EnginePhases = []Phase{PhaseRuntimeImport, PhaseModelDownload, PhaseWeightLoad, PhaseCompile, PhaseEngineInit}
+// MarkerPhases are the phases an engine's log markers tell. Only when a Timeline has one of them did the log tell how the
+// engine started: an engine phase it lacks then took no time.
+var MarkerPhases = []Phase{PhaseModelDownload, PhaseWeightLoad, PhaseCompile, PhaseEngineInit}
+
+// EnginePhases are the phases an engine's log tells: runtime-import by its first line, which any log has, and the
+// MarkerPhases.
+var EnginePhases = append([]Phase{PhaseRuntimeImport}, MarkerPhases...)
 
 // Phases is every phase, in the order they happen.
 var Phases = []Phase{PhaseScheduling, PhaseImagePull, PhaseInit, PhasePodSetup, PhaseRuntimeImport, PhaseModelDownload,
@@ -68,8 +74,9 @@ type LogLine struct {
 const maxLine = 64 << 10
 
 // ParseLogs reads log lines as "kubectl logs --timestamps" prints them: "<RFC3339Nano> <text>", up to the first one
-// after until. It skips lines without a timestamp, and the rest of a line past maxLine.
-func ParseLogs(r io.Reader, until time.Time) ([]LogLine, error) {
+// that cannot be from before ready. It skips lines without a timestamp, and the rest of a line past maxLine.
+func ParseLogs(r io.Reader, ready time.Time) ([]LogLine, error) {
+	until := readyBy(ready)
 	var out []LogLine
 	br := bufio.NewReaderSize(r, maxLine)
 	for {
@@ -91,12 +98,16 @@ func ParseLogs(r io.Reader, until time.Time) ([]LogLine, error) {
 		if err != nil {
 			continue
 		}
-		if t.After(until) {
+		if !t.Before(until) {
 			return out, nil
 		}
 		out = append(out, LogLine{Time: t, Text: text})
 	}
 }
+
+// readyBy is the end of the second ready is in. The Ready condition's time is cut to the second, so a log line up to
+// then may be from before the pod was Ready.
+func readyBy(ready time.Time) time.Time { return ready.Truncate(time.Second).Add(time.Second) }
 
 // ReadyAt is when pod became Ready, if it is.
 func ReadyAt(pod *corev1.Pod) (time.Time, bool) { return conditionTime(*pod, corev1.PodReady) }
@@ -139,9 +150,15 @@ func Build(in Input) (Timeline, error) {
 		tl.Notes = append(tl.Notes, "no PodScheduled condition; scheduling counted as 0")
 	}
 
-	started, ok := containerStarted(pod, container)
-	if !ok {
+	idx := slices.IndexFunc(pod.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool { return s.Name == container })
+	if idx < 0 || pod.Status.ContainerStatuses[idx].State.Running == nil {
 		return tl, fmt.Errorf("container %q has no running state with a start time", container)
+	}
+	status := pod.Status.ContainerStatuses[idx]
+	started := status.State.Running.StartedAt.Time
+	if status.RestartCount > 0 {
+		tl.Notes = append(tl.Notes, fmt.Sprintf("container %s restarted %d times: this is its last run, and pod-setup includes the ones before",
+			container, status.RestartCount))
 	}
 
 	pull, pullSrc := imagePull(in.Events, container)
@@ -167,7 +184,7 @@ func Build(in Input) (Timeline, error) {
 			}
 		}
 		add(PhaseEngineOther, lastMarker.Sub(started)-covered, "remainder until last engine marker")
-		if len(spans) == 0 {
+		if !slices.ContainsFunc(spans, func(s Span) bool { return slices.Contains(MarkerPhases, s.Phase) }) {
 			tl.Notes = append(tl.Notes, "engine "+in.Engine.Name()+": no markers found in logs")
 		}
 	}
@@ -187,22 +204,6 @@ func conditionTime(pod corev1.Pod, t corev1.PodConditionType) (time.Time, bool) 
 	for _, c := range pod.Status.Conditions {
 		if c.Type == t && c.Status == corev1.ConditionTrue {
 			return c.LastTransitionTime.Time, true
-		}
-	}
-	return time.Time{}, false
-}
-
-func containerStarted(pod corev1.Pod, name string) (time.Time, bool) {
-	for _, cs := range pod.Status.ContainerStatuses {
-		if cs.Name != name {
-			continue
-		}
-		if cs.State.Running != nil {
-			return cs.State.Running.StartedAt.Time, true
-		}
-		// Restarted containers: the first start is what a cold start measures.
-		if cs.LastTerminationState.Terminated != nil {
-			return cs.LastTerminationState.Terminated.StartedAt.Time, true
 		}
 	}
 	return time.Time{}, false

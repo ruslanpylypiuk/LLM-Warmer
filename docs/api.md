@@ -165,11 +165,11 @@ When a pod with a model is first Ready, the controller writes the annotation `mo
 | `notes` | What limits the breakdown, for example that the log could not be read. |
 | `skipped` | Alone, instead of the fields above: why the pod was not measured. |
 
-- **Engine phases** need a known engine, today vLLM, recognized by `vllm` in the image name. Without them, or with the chart's `coldstart.readLogs: false`, the engine's whole start is in `ready-wait`. The controller reads the first 10 MiB of the log, for at most 15 seconds, and does not try again.
+- **Engine phases** need a known engine, today vLLM, recognized by `vllm` in the image name. Without them, or with the chart's `coldstart.readLogs: false`, the engine's whole start is in `ready-wait`. The controller reads the first 10 MiB of the log, for at most 15 seconds, and does not try again. A log with none of the engine's markers, as after a change of its log format, gives only `runtime-import` and a note, and the metrics count no other engine phase for that pod.
 - **Skipped pods.** A pod with a container that restarted, and one first seen more than an hour after its engine started, as when the controller was away. Kubernetes keeps only the last start of a container and the last change to Ready, so their numbers would be wrong.
-- **Precision.** Kubernetes timestamps have 1 second resolution. Image pull and engine phases are finer.
+- **Precision.** Kubernetes timestamps have 1 second resolution. Image pull and engine phases are finer. An engine log line from the second the pod became Ready counts, and its phase ends at Ready.
 
-`mwctl coldstart pod/<name>` prints the same breakdown for any pod, with where each number comes from.
+`mwctl coldstart pod/<name>` prints the same breakdown for any pod, with where each number comes from. For a pod whose container restarted, it breaks down the container's last run and notes the restart.
 
 ## Mounting a revision by hand
 
