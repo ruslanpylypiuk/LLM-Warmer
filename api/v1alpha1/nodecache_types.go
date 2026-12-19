@@ -80,7 +80,8 @@ type NodeCacheStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
-// NodeIO is read throughput the agent measured once at startup, in bytes per second.
+// NodeIO is read throughput the agent measured, in bytes per second: the disk once per store disk, the mirror once
+// after each agent start.
 type NodeIO struct {
 	DiskReadBps   int64 `json:"diskReadBps"`
 	MirrorReadBps int64 `json:"mirrorReadBps"`

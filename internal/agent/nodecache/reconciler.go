@@ -35,8 +35,6 @@ type Config struct {
 	NodeName string
 	// Workers bounds the node's concurrent reads from the mirror or the origin, across all revisions.
 	Workers int
-	// DiskReadBps is the store disk's read throughput measured at startup, zero if it could not be.
-	DiskReadBps int64
 	// ProbeDisk measures the store disk's read throughput. It runs in the background, and no fetch starts meanwhile,
 	// unless the NodeCache status has a disk number already and DiskProbed is set. Nil never measures.
 	ProbeDisk func() (int64, error)
@@ -68,16 +66,16 @@ type Reconciler struct {
 	io           *v1alpha1.NodeIO
 	mirrorProbed bool
 	lastWrite    time.Time
+	// diskChecked is set once a reconcile decided whether to measure the disk.
+	diskChecked bool
+	// diskProbe receives the disk probe's result, zero if it failed. It is nil when no probe runs.
+	diskProbe chan int64
 }
 
 // New returns a Reconciler whose fetches run until ctx ends. mirror builds the source for a mirror location, and
 // secrets reads the credentials Secrets for the origin.
 func New(ctx context.Context, c client.Client, secrets client.Reader, st *store.Store, mirror func(s3.Location) (source.Source, error), cfg Config, now func() time.Time) *Reconciler {
 	r := &Reconciler{client: c, secrets: secrets, store: st, mirror: mirror, cfg: cfg, now: now, events: make(chan event.GenericEvent, 1)}
-	if cfg.DiskReadBps > 0 {
-		at := metav1.NewTime(now()).Rfc3339Copy()
-		r.io = &v1alpha1.NodeIO{DiskReadBps: cfg.DiskReadBps, MeasuredAt: &at}
-	}
 	r.fetcher = newFetcher(ctx, st, r.open, cfg.Workers, r.Wake, now, ctrl.Log.WithName("fetch"))
 	return r
 }
@@ -112,6 +110,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// No NodeCache yet: the disk is left alone rather than read as an empty spec.
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	r.checkDisk(ctx, nc.Status.IO)
 	var revs v1alpha1.ModelRevisionList
 	if err := r.client.List(ctx, &revs); err != nil {
 		return ctrl.Result{}, err
@@ -148,6 +147,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 	o.io, o.mirrorProbed, o.lastWrite, o.now = r.io, r.mirrorProbed, r.lastWrite, r.now()
+	o.diskProbing = r.diskProbe != nil
 
 	p := decide(o)
 	if p.probe != nil {
@@ -230,6 +230,52 @@ func (r *Reconciler) unused(name manifest.RevisionName) error {
 		return errInUse
 	}
 	return nil
+}
+
+// checkDisk, at the first reconcile, keeps the disk number in the status if this store's filesystem is the one it was
+// measured on, and otherwise starts the disk probe in the background. It takes the probe's result once it ends.
+func (r *Reconciler) checkDisk(ctx context.Context, prev *v1alpha1.NodeIO) {
+	if !r.diskChecked {
+		r.diskChecked = true
+		if prev != nil {
+			r.io = prev.DeepCopy()
+			if !r.cfg.DiskProbed {
+				r.io.DiskReadBps = 0
+			}
+		}
+		if r.cfg.ProbeDisk != nil && (r.io == nil || r.io.DiskReadBps == 0) {
+			done := make(chan int64, 1)
+			r.diskProbe = done
+			logger := log.FromContext(ctx)
+			go func() {
+				start := time.Now()
+				bps, err := r.cfg.ProbeDisk()
+				if err != nil {
+					logger.Error(err, "disk probe failed")
+				} else {
+					logger.Info("measured disk read throughput", "bytesPerSecond", bps, "seconds", time.Since(start).Seconds())
+				}
+				done <- bps
+				r.Wake()
+			}()
+		}
+	}
+	if r.diskProbe == nil {
+		return
+	}
+	select {
+	case bps := <-r.diskProbe:
+		r.diskProbe = nil
+		if bps > 0 {
+			at := metav1.NewTime(r.now()).Rfc3339Copy()
+			io := &v1alpha1.NodeIO{DiskReadBps: bps, MeasuredAt: &at}
+			if r.io != nil {
+				io.MirrorReadBps = r.io.MirrorReadBps
+			}
+			r.io = io
+		}
+	default:
+	}
 }
 
 // probeMirror measures mirror throughput once. A failure is logged and not retried: the fetch from the same mirror

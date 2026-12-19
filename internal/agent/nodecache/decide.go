@@ -51,8 +51,10 @@ type observed struct {
 	// io is what was measured so far, nil if nothing was.
 	io           *v1alpha1.NodeIO
 	mirrorProbed bool
-	lastWrite    time.Time
-	now          time.Time
+	// diskProbing holds back new fetches, so the disk probe reads an idle disk.
+	diskProbing bool
+	lastWrite   time.Time
+	now         time.Time
 }
 
 // fetchState is a snapshot of one revision's latest fetch.
@@ -196,6 +198,8 @@ func decide(o observed) plan {
 			st.Phase, st.Message = v1alpha1.PhaseFailed, "invalid mirror: "+mirrorErr.Error()
 		case fromMirror && mirror == nil:
 			st.Phase, st.Message = v1alpha1.PhasePending, msgNoMirror
+		case o.diskProbing:
+			st.Phase, st.Message = v1alpha1.PhasePending, msgDiskProbe
 		default:
 			st.Phase = v1alpha1.PhaseFetching
 			j := job{name: name, manifest: m, mirror: mirror}

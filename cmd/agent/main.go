@@ -98,14 +98,8 @@ func run(o options) error {
 		return err
 	}
 	defer st.Close()
-	// Measured before any fetch writes to the disk.
-	start := time.Now()
-	diskBps, err := nodecache.ProbeDisk(o.storeDir)
-	if err != nil {
-		slog.Warn("disk probe skipped", "err", err)
-	} else {
-		slog.Info("measured disk read throughput", "bytesPerSecond", diskBps, "seconds", time.Since(start).Seconds())
-	}
+	// Read before a probe writes its file there.
+	diskProbed := nodecache.DiskProbed(o.storeDir)
 
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
@@ -170,7 +164,8 @@ func run(o options) error {
 	plugin := csi.New(st, mgr.GetClient(), csi.Kernel{}, warmer, func() { r.Wake() },
 		csi.Config{NodeName: o.nodeName, StoreDir: o.storeDir, KubeletDir: o.kubeletDir, Version: version}, ctrl.Log.WithName("csi"))
 	r = nodecache.New(ctx, mgr.GetClient(), mgr.GetAPIReader(), st, mirror, nodecache.Config{
-		NodeName: o.nodeName, Workers: o.workers, DiskReadBps: diskBps, InUse: plugin.InUse, Namespace: o.namespace, HF: origin,
+		NodeName: o.nodeName, Workers: o.workers, InUse: plugin.InUse, Namespace: o.namespace, HF: origin,
+		ProbeDisk: func() (int64, error) { return nodecache.ProbeDisk(o.storeDir) }, DiskProbed: diskProbed,
 	}, time.Now)
 	metrics.Registry.MustRegister(r)
 	if err := r.SetupWithManager(mgr); err != nil {
