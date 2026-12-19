@@ -295,3 +295,42 @@ func TestTokenFollowsRedirectsOnlyOnTheSameHost(t *testing.T) {
 		t.Errorf("redirect to a subdomain got Authorization %q (reached: %v), want none", got, ok)
 	}
 }
+
+// A redirect from https to plain http on the same host would send the token in clear text.
+func TestTokenIsNotSentOverAPlainHTTPRedirect(t *testing.T) {
+	body := []byte("weights")
+	var mu sync.Mutex
+	auth, reached := "", false
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auth, reached = r.Header.Get("Authorization"), true
+		mu.Unlock()
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(plain.Close)
+	hub := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://hub.test/blobs/down", http.StatusFound)
+	}))
+	t.Cleanup(hub.Close)
+	// hub.test:443 reaches the TLS server, hub.test:80 the plain one. The test certificate names example.com.
+	transport := hub.Client().Transport.(*http.Transport).Clone()
+	transport.TLSClientConfig.ServerName = "example.com"
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		to := plain.Listener.Addr().String()
+		if strings.HasSuffix(addr, ":443") {
+			to = hub.Listener.Addr().String()
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, to)
+	}
+	c := &Client{HTTP: &http.Client{Transport: transport}, BaseURL: "https://hub.test", Token: goodToken}
+	rc, err := c.Source("org/files", qwenCommit).Open(t.Context(), file(t, "down.bin", body), 0, int64(len(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc.Close()
+	mu.Lock()
+	defer mu.Unlock()
+	if !reached || auth != "" {
+		t.Errorf("plain http redirect got Authorization %q (reached: %v), want none", auth, reached)
+	}
+}
