@@ -2,6 +2,7 @@ package mirror
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -17,8 +18,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/modelcache"
 )
 
 // nodeNs holds what agents read: the token copies in direct mode.
@@ -369,5 +373,63 @@ func TestTokenReadErrorKeepsTheCopy(t *testing.T) {
 	}
 	if o := e.revision().Status.Origin; o == nil || o.CredentialsSecret == "" {
 		t.Errorf("status.origin = %+v, want it kept", o)
+	}
+}
+
+func requestNames(reqs []reconcile.Request) []string {
+	var names []string
+	for _, r := range reqs {
+		names = append(names, r.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// A cache that names a token may lend it to any revision of its repo, so its events reach each of them. A cache
+// without a token lends none.
+func TestCacheEventsReachTheRevisionsOfItsRepo(t *testing.T) {
+	sibling := newRevision("team-a")
+	sibling.Name = "hf-sibling"
+	other := newRevision("team-a")
+	other.Name, other.Spec.Source.HuggingFace.Repo = "hf-other", "other/repo"
+	e := newEnvWith(t, Config{Namespace: ns, NodeNamespace: nodeNs}, newRevision("team-a"), sibling, other)
+
+	if got, want := requestNames(e.r.revisionsOf(e.ctx, tokenCache())), []string{revName, "hf-sibling"}; !slices.Equal(got, want) {
+		t.Errorf("a cache's event reaches %v, want %v", got, want)
+	}
+	public := tokenCache()
+	public.Spec.Source.HuggingFace.TokenSecretRef = nil
+	if got := e.r.revisionsOf(e.ctx, public); len(got) != 0 {
+		t.Errorf("a cache without a token reaches %v, want none", requestNames(got))
+	}
+}
+
+// Placement writes node counts to a cache often, and those do not change whose token is copied.
+func TestCacheUpdatesThatCanChangeTheToken(t *testing.T) {
+	old := tokenCache()
+	old.Generation = 1
+	for _, tc := range []struct {
+		name   string
+		change func(*v1alpha1.ModelCache)
+		want   bool
+	}{
+		{"node counts", func(c *v1alpha1.ModelCache) { c.Status.Nodes = v1alpha1.NodeCounts{Desired: 3, Ready: 1} }, false},
+		{"another token Secret", func(c *v1alpha1.ModelCache) {
+			c.Generation++
+			c.Spec.Source.HuggingFace.TokenSecretRef.Name = "hf-2"
+		}, true},
+		{"refused by the origin", func(c *v1alpha1.ModelCache) {
+			c.Status.Conditions = []metav1.Condition{{Type: modelcache.ConditionResolved, Status: metav1.ConditionFalse, Reason: modelcache.ReasonUnauthorized}}
+		}, true},
+		{"being deleted", func(c *v1alpha1.ModelCache) { c.DeletionTimestamp = &metav1.Time{Time: t0} }, true},
+		{"resolved to the revision", func(c *v1alpha1.ModelCache) { c.Status.ResolvedRevision = revName }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			updated := old.DeepCopy()
+			tc.change(updated)
+			if got := lenderChanged.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: updated}); got != tc.want {
+				t.Errorf("passes = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

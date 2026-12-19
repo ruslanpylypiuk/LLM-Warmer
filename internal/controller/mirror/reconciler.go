@@ -13,10 +13,16 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/modelcache"
 )
 
 // Reconciler keeps each ModelRevision's token Secret, and runs one mirror Job per revision until the revision is in
@@ -33,8 +39,39 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).Named("mirror").For(&v1alpha1.ModelRevision{})
 	if r.Config.Mirroring() {
 		b = b.Owns(&batchv1.Job{})
+	} else {
+		// The nodes' token copy follows the caches that may lend it.
+		b = b.Watches(&v1alpha1.ModelCache{}, handler.EnqueueRequestsFromMapFunc(r.revisionsOf), builder.WithPredicates(lenderChanged))
 	}
 	return b.Complete(r)
+}
+
+// lenderChanged passes the cache updates that can change whose token credentials picks, or the token: a new spec,
+// deletion, the revision the cache resolved to, and the origin refusing it. Placement's node counts do not pass.
+var lenderChanged = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+	a, b := e.ObjectOld.(*v1alpha1.ModelCache), e.ObjectNew.(*v1alpha1.ModelCache)
+	return a.Generation != b.Generation || a.DeletionTimestamp.IsZero() != b.DeletionTimestamp.IsZero() ||
+		a.Status.ResolvedRevision != b.Status.ResolvedRevision || modelcache.LostAccess(&a.Status) != modelcache.LostAccess(&b.Status)
+}}
+
+// revisionsOf maps a cache that names a token to every revision of its repo, any of which may read its token.
+func (r *Reconciler) revisionsOf(ctx context.Context, o client.Object) []reconcile.Request {
+	hf := o.(*v1alpha1.ModelCache).Spec.Source.HuggingFace
+	if hf == nil || hf.TokenSecretRef == nil {
+		return nil
+	}
+	var revs v1alpha1.ModelRevisionList
+	if err := r.Client.List(ctx, &revs); err != nil {
+		log.FromContext(ctx).Error(err, "list revisions", "repo", hf.Repo)
+		return nil
+	}
+	var reqs []reconcile.Request
+	for _, rev := range revs.Items {
+		if src := rev.Spec.Source.HuggingFace; src != nil && src.Repo == hf.Repo {
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: rev.Name}})
+		}
+	}
+	return reqs
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
