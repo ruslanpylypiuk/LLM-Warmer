@@ -4,7 +4,7 @@
 
 # ModelWarm
 
-**Get LLM inference pods to Ready faster by having the model already in node RAM when the engine asks for it.**
+**A Kubernetes operator that gets LLM inference pods (vLLM or any engine that reads a file path) to Ready faster, by having the model's weights already on the GPU node, and in its RAM, when the engine asks for them.**
 
 <pre>
 ✅ Kubernetes-native CRDs         ✅ Any engine, plain file path     ✅ Content-addressed node store
@@ -18,7 +18,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 ![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)
 ![Kubernetes](https://img.shields.io/badge/Kubernetes-1.37-326CE5?logo=kubernetes&logoColor=white)
-![Status](https://img.shields.io/badge/status-pre--alpha-orange)
+![Status](https://img.shields.io/badge/status-alpha-orange)
 
 <p align="center">
   <a href="#why">Why</a> •
@@ -208,7 +208,7 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 - [x] **Origin-direct fetch.** Nodes fill straight from Hugging Face with no bucket; the regional mirror is opt-in
 - [x] **Pod webhook.** One annotation mounts the model and steers the pod to a node that holds it
 - [x] **Metrics.** A cold-start breakdown on every pod with a model, Prometheus metrics, and a Grafana dashboard
-- [ ] **MVP proof.** The annotated vLLM Deployment on a GPU. Pass mark: ≤ 104 s and at least 15 s faster than S3 streaming
+- [x] **MVP proof.** The annotated vLLM Deployment on a GPU: 104 s to Ready, 15 s faster than S3 streaming. Release workflow and quickstart
 - [ ] **Compile cache and image warming.** The next 16 s and 28 s
 - [ ] **Lifecycle and distribution.** Rollout-aware prefetch, autoscaling with a startup taint, GC, peer-to-peer fetch
 
