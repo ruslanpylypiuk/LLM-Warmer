@@ -33,6 +33,43 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: modelwar
 subjects:
   - {kind: ServiceAccount, name: modelwarm-agent, namespace: {{ .Release.Namespace }}}
 ---
+# RBAC cannot tell one NodeCache from another, and root on any GPU node holds the agent's token. A NodeCache is named
+# after its node, so the agent may write only the status of the one named after the node of the pod its token is
+# bound to. Another node's status could say a revision is Ready there, and placement would send pods to it, or keep a
+# revision there by counting mounts it does not have. RBAC lets the agent write nothing of a NodeCache but its status.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: modelwarm-nodecache-status
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      # A patch reaches admission as an UPDATE.
+      - {apiGroups: [modelwarm.io], apiVersions: ["*"], operations: [UPDATE], resources: [nodecaches/status]}
+  matchConditions:
+    - name: by-the-agent
+      expression: request.userInfo.username == {{ printf "system:serviceaccount:%s:modelwarm-agent" .Release.Namespace | toJson }}
+  variables:
+    # The node of the pod whose token made the request, which the API server adds for a token bound to a pod.
+    - name: node
+      expression: >-
+        has(request.userInfo.extra) && 'authentication.kubernetes.io/node-name' in request.userInfo.extra
+        ? request.userInfo.extra['authentication.kubernetes.io/node-name'][0] : ''
+  validations:
+    - expression: variables.node != '' && object.metadata.name == variables.node
+      message: the agent may write only its own node's NodeCache status
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: modelwarm-nodecache-status
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+spec:
+  policyName: modelwarm-nodecache-status
+  validationActions: [Deny]
+---
 # Warm-on-mount: the agent runs a reader pod on its own node and deletes it when it finishes. Root on any GPU node holds
 # this token, and a pod may run as any service account of its namespace, so these rights are in the node namespace
 # only, which holds nothing else. The policy in node-namespace.yaml limits the pods the agent creates to readers.

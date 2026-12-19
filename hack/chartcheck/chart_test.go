@@ -136,16 +136,20 @@ func agentGrants(t *testing.T, objs rendered) []grant {
 	return out
 }
 
-// allows reports whether a grant lets the agent do verb on resource in namespace. A rule limited to resource names
-// counts, since the question is whether the agent can reach the resource at all.
+// allows reports whether a grant lets the agent do verb on a core resource in namespace. A rule limited to resource
+// names counts, since the question is whether the agent can reach the resource at all.
 func allows(grants []grant, namespace, resource, verb string) bool {
+	return allowsIn(grants, "", namespace, resource, verb)
+}
+
+func allowsIn(grants []grant, group, namespace, resource, verb string) bool {
 	has := func(list []string, v string) bool { return slices.Contains(list, v) || slices.Contains(list, "*") }
 	for _, g := range grants {
 		if g.namespace != "" && g.namespace != namespace {
 			continue
 		}
 		for _, r := range g.rules {
-			if has(r.APIGroups, "") && has(r.Resources, resource) && has(r.Verbs, verb) {
+			if has(r.APIGroups, group) && has(r.Resources, resource) && has(r.Verbs, verb) {
 				return true
 			}
 		}
@@ -252,50 +256,96 @@ func TestNodeNamespace(t *testing.T) {
 // Pod Security must allow privileged pods in the node namespace, because only that level admits hostPath. A policy
 // limits what the agent creates there to readers of its own store, on its own node.
 func TestReaderPolicy(t *testing.T) {
-	objs := render(t, "image.tag=v9", "agent.storeHostPath=/data/mw")
-	bindings := each[admissionv1.ValidatingAdmissionPolicyBinding](t, objs, "ValidatingAdmissionPolicyBinding")
-	if len(bindings) != 1 {
-		t.Fatalf("%d policy bindings, want 1", len(bindings))
-	}
-	b := bindings[0].Spec
-	if !slices.Equal(b.ValidationActions, []admissionv1.ValidationAction{admissionv1.Deny}) {
-		t.Errorf("validationActions %v, want [Deny]", b.ValidationActions)
-	}
+	b, p := agentPolicy(t, render(t, "image.tag=v9", "agent.storeHostPath=/data/mw"), "modelwarm-readers", "", "pods", admissionv1.Create)
 	if sel := b.MatchResources; sel == nil || sel.NamespaceSelector == nil || sel.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != nodeNs {
 		t.Errorf("binding matches %+v, want the namespace %s", b.MatchResources, nodeNs)
 	}
-	policies := each[admissionv1.ValidatingAdmissionPolicy](t, objs, "ValidatingAdmissionPolicy")
-	if len(policies) != 1 || policies[0].Name != b.PolicyName {
-		t.Fatalf("policies %v, want the one the binding names, %s", policies, b.PolicyName)
+	for _, want := range []string{"ghcr.io/ruslanpylypiuk/llm-warmer/agent:v9", "/data/mw/revisions/", "authentication.kubernetes.io/node-name"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("the policy does not check %q", want)
+		}
 	}
-	p := policies[0].Spec
-	if p.FailurePolicy != nil && *p.FailurePolicy != admissionv1.Fail {
-		t.Errorf("failurePolicy %s, want Fail", *p.FailurePolicy)
+}
+
+// Every agent may write NodeCache status, and a NodeCache is named after its node. A policy keeps a stolen agent token
+// to its own node's NodeCache, so it cannot mark a revision Ready on another node, or keep one there by raising inUse.
+// RBAC already keeps the agent from writing anything of a NodeCache but its status.
+func TestNodeCacheStatusPolicy(t *testing.T) {
+	objs := render(t)
+	g := agentGrants(t, objs)
+	for _, verb := range []string{"update", "patch"} {
+		if !allowsIn(g, "modelwarm.io", "", "nodecaches/status", verb) {
+			t.Errorf("the agent may not %s nodecaches/status", verb)
+		}
+	}
+	for _, verb := range []string{"create", "update", "patch", "delete", "deletecollection"} {
+		if allowsIn(g, "modelwarm.io", "", "nodecaches", verb) {
+			t.Errorf("the agent may %s nodecaches", verb)
+		}
+	}
+	b, p := agentPolicy(t, objs, "modelwarm-nodecache-status", "modelwarm.io", "nodecaches/status", admissionv1.Update)
+	if b.MatchResources != nil && (b.MatchResources.NamespaceSelector != nil || b.MatchResources.ObjectSelector != nil) {
+		t.Errorf("binding matches %+v, want every NodeCache", b.MatchResources)
+	}
+	for _, want := range []string{"object.metadata.name", "authentication.kubernetes.io/node-name"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("the policy does not check %q", want)
+		}
+	}
+}
+
+// agentPolicy finds the policy name and the binding of the same name, checks that the binding denies, that the policy
+// fails closed, matches op on resource in group, and applies only to the agent's service account, and returns the
+// binding and the policy's variables and validations as one string.
+func agentPolicy(t *testing.T, objs rendered, name, group, resource string, op admissionv1.OperationType) (admissionv1.ValidatingAdmissionPolicyBindingSpec, string) {
+	t.Helper()
+	var b *admissionv1.ValidatingAdmissionPolicyBinding
+	for _, v := range each[admissionv1.ValidatingAdmissionPolicyBinding](t, objs, "ValidatingAdmissionPolicyBinding") {
+		if v.Name == name {
+			b = &v
+		}
+	}
+	if b == nil {
+		t.Fatalf("no policy binding %s", name)
+	}
+	if b.Spec.PolicyName != name {
+		t.Errorf("binding %s names policy %s", name, b.Spec.PolicyName)
+	}
+	if !slices.Equal(b.Spec.ValidationActions, []admissionv1.ValidationAction{admissionv1.Deny}) {
+		t.Errorf("validationActions %v, want [Deny]", b.Spec.ValidationActions)
+	}
+	var p *admissionv1.ValidatingAdmissionPolicy
+	for _, v := range each[admissionv1.ValidatingAdmissionPolicy](t, objs, "ValidatingAdmissionPolicy") {
+		if v.Name == name {
+			p = &v
+		}
+	}
+	if p == nil {
+		t.Fatalf("no policy %s", name)
+	}
+	if fp := p.Spec.FailurePolicy; fp != nil && *fp != admissionv1.Fail {
+		t.Errorf("failurePolicy %s, want Fail", *fp)
 	}
 	matched := false
-	for _, r := range p.MatchConstraints.ResourceRules {
-		matched = matched || (slices.Contains(r.APIGroups, "") && slices.Contains(r.Resources, "pods") && slices.Contains(r.Operations, admissionv1.Create))
+	for _, r := range p.Spec.MatchConstraints.ResourceRules {
+		matched = matched || (slices.Contains(r.APIGroups, group) && slices.Contains(r.Resources, resource) && slices.Contains(r.Operations, op))
 	}
 	if !matched {
-		t.Errorf("the policy does not match pod creation: %+v", p.MatchConstraints.ResourceRules)
+		t.Errorf("policy %s does not match %s on %s: %+v", name, op, resource, p.Spec.MatchConstraints.ResourceRules)
 	}
 	var cel strings.Builder
-	for _, c := range p.MatchConditions {
+	for _, c := range p.Spec.MatchConditions {
 		cel.WriteString(c.Expression)
 	}
 	if !strings.Contains(cel.String(), "system:serviceaccount:"+release+":"+agentSA) {
 		t.Errorf("match conditions %q, want them to name the agent's service account", cel.String())
 	}
 	cel.Reset()
-	for _, v := range p.Variables {
+	for _, v := range p.Spec.Variables {
 		cel.WriteString(v.Expression)
 	}
-	for _, v := range p.Validations {
+	for _, v := range p.Spec.Validations {
 		cel.WriteString(v.Expression)
 	}
-	for _, want := range []string{"ghcr.io/ruslanpylypiuk/llm-warmer/agent:v9", "/data/mw/revisions/", "authentication.kubernetes.io/node-name"} {
-		if !strings.Contains(cel.String(), want) {
-			t.Errorf("the policy does not check %q", want)
-		}
-	}
+	return b.Spec, cel.String()
 }
