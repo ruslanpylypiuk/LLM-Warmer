@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,8 +35,13 @@ const (
 	PhaseReadyWait     Phase = "ready-wait"     // last engine marker (or start) -> Ready condition
 )
 
-// EnginePhases are the phases an engine's log tells. One that is missing from a Timeline with others of them took no time.
-var EnginePhases = []Phase{PhaseRuntimeImport, PhaseModelDownload, PhaseWeightLoad, PhaseCompile, PhaseEngineInit}
+// MarkerPhases are the phases an engine's log markers tell. Only when a Timeline has one of them did the log tell how the
+// engine started: an engine phase it lacks then took no time.
+var MarkerPhases = []Phase{PhaseModelDownload, PhaseWeightLoad, PhaseCompile, PhaseEngineInit}
+
+// EnginePhases are the phases an engine's log tells: runtime-import by its first line, which any log has, and the
+// MarkerPhases.
+var EnginePhases = append([]Phase{PhaseRuntimeImport}, MarkerPhases...)
 
 // Phases is every phase, in the order they happen.
 var Phases = []Phase{PhaseScheduling, PhaseImagePull, PhaseInit, PhasePodSetup, PhaseRuntimeImport, PhaseModelDownload,
@@ -172,7 +178,7 @@ func Build(in Input) (Timeline, error) {
 			}
 		}
 		add(PhaseEngineOther, lastMarker.Sub(started)-covered, "remainder until last engine marker")
-		if len(spans) == 0 {
+		if !slices.ContainsFunc(spans, func(s Span) bool { return slices.Contains(MarkerPhases, s.Phase) }) {
 			tl.Notes = append(tl.Notes, "engine "+in.Engine.Name()+": no markers found in logs")
 		}
 	}

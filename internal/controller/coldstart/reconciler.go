@@ -196,7 +196,7 @@ func (r *Reconciler) observe(ctx context.Context, cache types.NamespacedName, b 
 		return client.IgnoreNotFound(err)
 	}
 	seconds := maps.Clone(b.PhaseSeconds)
-	if slices.ContainsFunc(coldstart.EnginePhases, func(p coldstart.Phase) bool { _, ok := seconds[p]; return ok }) {
+	if slices.ContainsFunc(coldstart.MarkerPhases, func(p coldstart.Phase) bool { _, ok := seconds[p]; return ok }) {
 		// A phase most pods skip, such as a download, would otherwise show the median of the few that had it.
 		for _, p := range coldstart.EnginePhases {
 			seconds[p] += 0
