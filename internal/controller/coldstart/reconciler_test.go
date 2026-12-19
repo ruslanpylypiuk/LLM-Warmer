@@ -348,6 +348,28 @@ func TestKubernetesPhasesWithoutTheEngineLog(t *testing.T) {
 	}
 }
 
+// A vllm image whose log has timestamps but none of vLLM's markers, as after a change of log format: only the time to its
+// first line is known, and the phases the markers tell are not 0 s.
+func TestALogWithoutMarkersTellsNoEnginePhase(t *testing.T) {
+	e := newEnv(t, modelCache(), vllmPod())
+	e.log = "2026-12-14T10:00:30Z {\"level\":\"info\",\"msg\":\"starting\"}\n2026-12-14T10:01:20Z {\"level\":\"info\",\"msg\":\"weights loaded\"}\n"
+	e.mustReconcile()
+
+	b := e.breakdown()
+	if notes := strings.Join(b.Notes, "; "); !strings.Contains(notes, "no markers") {
+		t.Errorf("notes %q, want no markers", notes)
+	}
+	count, sum := e.observed()
+	if count["runtime-import"] != 1 || sum["runtime-import"] != 20 {
+		t.Errorf("runtime-import: %d pods, %v s; want 1 pod, 20 s", count["runtime-import"], sum["runtime-import"])
+	}
+	for _, p := range []coldstart.Phase{coldstart.PhaseModelDownload, coldstart.PhaseWeightLoad, coldstart.PhaseCompile, coldstart.PhaseEngineInit} {
+		if _, ok := b.PhaseSeconds[p]; ok || count[string(p)] != 0 {
+			t.Errorf("%s: in the annotation %v, %d pods counted; want neither", p, ok, count[string(p)])
+		}
+	}
+}
+
 // A pod whose timestamps no longer tell how it started gets a reason instead of a number, for good: a readiness probe
 // that fails and recovers later must not bring it back.
 func TestMisleadingPodsAreSkipped(t *testing.T) {
