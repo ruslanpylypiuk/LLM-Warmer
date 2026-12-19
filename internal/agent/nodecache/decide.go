@@ -32,6 +32,7 @@ const (
 	msgNoRevision = "waiting for its ModelRevision"
 	msgNoMirror   = "waiting for mirror"
 	msgKept       = "not in spec; kept until no pod mounts it"
+	msgDiskProbe  = "waiting for the disk throughput probe"
 )
 
 // observed is everything decide reads.

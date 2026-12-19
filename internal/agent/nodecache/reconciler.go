@@ -37,6 +37,11 @@ type Config struct {
 	Workers int
 	// DiskReadBps is the store disk's read throughput measured at startup, zero if it could not be.
 	DiskReadBps int64
+	// ProbeDisk measures the store disk's read throughput. It runs in the background, and no fetch starts meanwhile,
+	// unless the NodeCache status has a disk number already and DiskProbed is set. Nil never measures.
+	ProbeDisk func() (int64, error)
+	// DiskProbed says the store's filesystem was measured before, so a disk number in the status is its own.
+	DiskProbed bool
 	// InUse counts the pods that mount each revision. Nil means none do. A revision a pod mounts is never removed.
 	InUse func() (map[manifest.RevisionName]int32, error)
 	// Namespace holds the credentials Secrets that NodeCache.spec names: the agent's own, which is the controller's.
