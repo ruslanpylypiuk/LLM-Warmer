@@ -1,14 +1,19 @@
 # Builds run with -p 2 to keep peak memory low on the dev laptop.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-REGISTRY ?= ghcr.io/ruslanpylypiuk/llm-warmer
+PUBLIC_REGISTRY := ghcr.io/ruslanpylypiuk/llm-warmer
+REGISTRY ?= $(PUBLIC_REGISTRY)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 BINS := controller agent mwctl
 IMAGES := controller agent
+# The Linux architectures make linux builds. The release builds amd64 and arm64.
+ARCHES ?= amd64
+# The platforms make dist builds mwctl for, for a release.
+DIST_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 CONTROLLER_GEN := go run -p 2 sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
 GITLEAKS := go run -p 2 github.com/zricethezav/gitleaks/v8@v8.30.1
 GENERATED = api/v1alpha1/zz_generated.deepcopy.go charts/modelwarm/crds/*.yaml
 
-.PHONY: check lint vuln secrets fmt vet test race build linux images push helm-lint generate manifests generated-fresh crdcheck e2e
+.PHONY: check lint vuln secrets fmt vet test race build linux images push dist release-check helm-lint generate manifests generated-fresh crdcheck e2e
 
 check: generated-fresh fmt vet test helm-lint
 
@@ -61,15 +66,39 @@ build:
 	for b in $(BINS); do go build -p 2 -trimpath -ldflags "$(LDFLAGS)" -o bin/$$b ./cmd/$$b || exit 1; done
 
 linux:
-	@mkdir -p bin/linux-amd64
-	for b in $(BINS); do CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -ldflags "$(LDFLAGS)" -o bin/linux-amd64/$$b ./cmd/$$b || exit 1; done
+	for a in $(ARCHES); do \
+		mkdir -p bin/linux-$$a; \
+		for b in $(BINS); do CGO_ENABLED=0 GOOS=linux GOARCH=$$a go build -p 2 -trimpath -ldflags "$(LDFLAGS)" -o bin/linux-$$a/$$b ./cmd/$$b || exit 1; done; \
+	done
 
 images: linux
 	for i in $(IMAGES); do docker build --platform linux/amd64 --build-arg BIN=$$i -t $(REGISTRY)/$$i:$(VERSION) . || exit 1; done
 
-push: images
+# Pushes to a registry of your own. Only the release workflow publishes to the public one.
+push:
+	@[ "$(REGISTRY)" != "$(PUBLIC_REGISTRY)" ] || { echo "only .github/workflows/release.yaml publishes to $(PUBLIC_REGISTRY); set REGISTRY to your own"; exit 1; }
 	@echo "log in to $(firstword $(subst /, ,$(REGISTRY))) first (docker login or aws ecr get-login-password)"
+	$(MAKE) images
 	for i in $(IMAGES); do docker push $(REGISTRY)/$$i:$(VERSION) || exit 1; done
+
+# mwctl for each of DIST_PLATFORMS, and their sha256 sums, for a GitHub release.
+dist:
+	@mkdir -p dist
+	for p in $(DIST_PLATFORMS); do \
+		CGO_ENABLED=0 GOOS=$${p%/*} GOARCH=$${p#*/} go build -p 2 -trimpath -ldflags "$(LDFLAGS)" -o dist/mwctl-$${p%/*}-$${p#*/} ./cmd/mwctl || exit 1; \
+	done
+	cd dist && shasum -a 256 $(foreach p,$(DIST_PLATFORMS),mwctl-$(subst /,-,$(p))) > sha256sums.txt
+
+# Fails unless TAG, such as v0.1.0, is v and then both the chart's version and its appVersion.
+release-check:
+	@[ -n "$(TAG)" ] || { echo "set TAG, such as TAG=v0.1.0"; exit 1; }
+	@want="$(patsubst v%,%,$(TAG))"; \
+	[ "v$$want" = "$(TAG)" ] || { echo "tag $(TAG) does not start with v"; exit 1; }; \
+	for field in version appVersion; do \
+		got=$$(awk -v f="$$field:" '$$1 == f {gsub(/"/, "", $$2); print $$2}' charts/modelwarm/Chart.yaml); \
+		[ "$$got" = "$$want" ] || { echo "tag $(TAG) needs chart $$field $$want, but Chart.yaml has \"$$got\""; exit 1; }; \
+	done; \
+	echo "tag $(TAG) matches the chart's version and appVersion"
 
 helm-lint:
 	helm lint charts/modelwarm
