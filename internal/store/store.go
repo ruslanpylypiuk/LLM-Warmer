@@ -329,6 +329,46 @@ func (s *Store) Usage() (capacity, free int64, err error) {
 	return int64(st.Blocks) * int64(st.Bsize), int64(st.Bavail) * int64(st.Bsize), nil
 }
 
+// Reserved returns the space partial downloads hold beyond their finished chunks: preallocated for chunks still to
+// fetch, or written by a fetch that has not finished them yet. Usage's free space already excludes it.
+func (s *Store) Reserved() (int64, error) {
+	tmp := filepath.Join(s.root, "tmp")
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		return 0, err
+	}
+	var n int64
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		// A fetch may commit or drop a partial download while this reads it.
+		dir := filepath.Join(tmp, e.Name())
+		chunkSize, doneIdx, err := readPartial(dir)
+		if errors.Is(err, fs.ErrNotExist) || err == nil && chunkSize == 0 {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		fi, err := os.Lstat(filepath.Join(dir, dataName(chunkSize)))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		held := fi.Sys().(*syscall.Stat_t).Blocks * 512
+		for _, i := range doneIdx {
+			if off := int64(i) * chunkSize; i >= 0 && off < fi.Size() {
+				held -= min(chunkSize, fi.Size()-off)
+			}
+		}
+		n += max(0, held)
+	}
+	return n, nil
+}
+
 // sweepTmp removes everything in tmp/ except partial downloads of blobs that are not yet committed.
 func (s *Store) sweepTmp() error {
 	tmp := filepath.Join(s.root, "tmp")

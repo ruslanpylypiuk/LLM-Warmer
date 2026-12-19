@@ -547,6 +547,46 @@ func TestDropPartialsKeepsWantedDownloads(t *testing.T) {
 	assertRevision(t, s, rev(t, "r1"), map[string][]byte{"keep": keepData})
 }
 
+func TestReservedIsWhatPartialDownloadsHoldBeyondTheirFinishedChunks(t *testing.T) {
+	src := t.TempDir()
+	data := randBytes(22, 4*testChunk)
+	m := writeSource(t, src, map[string][]byte{"w.bin": data})
+	s := open(t, t.TempDir())
+	failing := &countingSource{src: dir.New(src), fail: func(_ manifest.File, off int64) error {
+		if off >= 2*testChunk {
+			return errors.New("connection reset")
+		}
+		return nil
+	}}
+	o := opts()
+	o.Workers = 1
+	if err := s.Ensure(context.Background(), rev(t, "r1"), m, failing, o); err == nil {
+		t.Fatal("Ensure succeeded, want the third read to fail")
+	}
+	// Allocate the two unfinished chunks, as fallocate does on Linux, also where preallocation leaves a sparse file.
+	f, err := os.OpenFile(filepath.Join(s.tmpDir(m.Files()[0].Digest), dataName(testChunk)), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteAt(randBytes(23, 2*testChunk), 2*testChunk)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Reserved(); err != nil || got != 2*testChunk {
+		t.Errorf("Reserved = %d, %v; want %d, the two chunks not fetched yet", got, err, 2*testChunk)
+	}
+
+	if err := s.Ensure(context.Background(), rev(t, "r1"), m, dir.New(src), opts()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Reserved(); err != nil || got != 0 {
+		t.Errorf("Reserved = %d, %v once the blob is complete; want 0", got, err)
+	}
+}
+
 func TestUsage(t *testing.T) {
 	s := open(t, t.TempDir())
 	capacity, free, err := s.Usage()

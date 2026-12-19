@@ -137,6 +137,12 @@ func nodeCache(name string, free int64, revs ...held) v1alpha1.NodeCache {
 	return nc
 }
 
+// reserved has nc's agent report n bytes preallocated for chunks not fetched yet.
+func reserved(nc v1alpha1.NodeCache, n int64) v1alpha1.NodeCache {
+	nc.Status.ReservedBytes = n
+	return nc
+}
+
 // summary is Changes in a shape a table can spell out.
 type summary struct {
 	Specs    map[string]string // node: its revisions, comma-separated
@@ -225,6 +231,24 @@ func TestPlan(t *testing.T) {
 				Statuses: map[string]string{
 					"team-a/big":  "1/0/1/0 Ready=False/Warming",
 					"team-a/next": "0/0/0/0 Ready=False/NoNodes",
+				},
+			},
+		},
+		{
+			name: "space the agent preallocated for a fetch is not counted twice",
+			w: world{
+				nodes:  []corev1.Node{node("a", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "big", "r1", 4, gpu), cache("team-a", "next", "r2", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", 10*gb), revision("r2", 7*gb)},
+				// 20 GB free before r1, whose first 8 GB are preallocated and 4 GB fetched: 12 free and 4 reserved. r1
+				// needs 2 more, so r2 (7 GB) fits in the 10 left after it.
+				ncs: []v1alpha1.NodeCache{reserved(nodeCache("a", 12*gb, held{name: "r1", phase: v1alpha1.PhaseFetching, bytes: 4 * gb}), 4*gb)},
+			},
+			want: summary{
+				Specs: map[string]string{"a": "r1,r2"},
+				Statuses: map[string]string{
+					"team-a/big":  "1/0/1/0 Ready=False/Warming",
+					"team-a/next": "1/0/0/0 Ready=False/Warming",
 				},
 			},
 		},

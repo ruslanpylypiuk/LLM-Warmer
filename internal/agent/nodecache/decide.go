@@ -48,6 +48,8 @@ type observed struct {
 	// inUse is how many pods mount each revision.
 	inUse          map[manifest.RevisionName]int32
 	capacity, free int64
+	// reserved is the space partial downloads hold beyond their fetched chunks.
+	reserved int64
 	// io is what was measured so far, nil if nothing was.
 	io           *v1alpha1.NodeIO
 	mirrorProbed bool
@@ -243,6 +245,7 @@ func decide(o observed) plan {
 	p.status = v1alpha1.NodeCacheStatus{
 		CapacityBytes: o.capacity,
 		FreeBytes:     o.free,
+		ReservedBytes: o.reserved,
 		IO:            o.io.DeepCopy(),
 		Revisions:     statuses,
 		Conditions:    o.prev.Conditions,

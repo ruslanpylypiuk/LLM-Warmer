@@ -134,6 +134,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if o.capacity, o.free, err = r.store.Usage(); err != nil {
 		return ctrl.Result{}, err
 	}
+	if o.reserved, err = r.store.Reserved(); err != nil {
+		return ctrl.Result{}, err
+	}
 	for _, d := range o.disk {
 		if !d.Complete() {
 			continue

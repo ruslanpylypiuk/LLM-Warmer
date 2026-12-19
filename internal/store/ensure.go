@@ -222,30 +222,12 @@ func (s *Store) inspectBlob(f manifest.File) (blobState, error) {
 		return blobState{}, err
 	}
 	dir := s.tmpDir(f.Digest)
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
+	chunkSize, doneIdx, err := readPartial(dir)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && chunkSize == 0 {
 		return blobState{phase: blobAbsent}, nil
 	}
 	if err != nil {
 		return blobState{}, err
-	}
-	var chunkSize int64
-	var doneIdx []int
-	for _, e := range entries {
-		if v, ok := strings.CutPrefix(e.Name(), "data-"); ok {
-			n, err := strconv.ParseInt(v, 10, 64)
-			if err != nil || n <= 0 || chunkSize != 0 {
-				return blobState{phase: blobAbsent}, nil
-			}
-			chunkSize = n
-		} else if v, ok := strings.CutSuffix(e.Name(), ".done"); ok {
-			if i, err := strconv.Atoi(v); err == nil {
-				doneIdx = append(doneIdx, i)
-			}
-		}
-	}
-	if chunkSize == 0 {
-		return blobState{phase: blobAbsent}, nil
 	}
 	if fi, err := os.Lstat(filepath.Join(dir, dataName(chunkSize))); err != nil || fi.Size() != f.Size {
 		return blobState{phase: blobAbsent}, nil
@@ -257,6 +239,29 @@ func (s *Store) inspectBlob(f manifest.File) (blobState, error) {
 		}
 	}
 	return blobState{phase: blobPartial, chunkSize: chunkSize, done: done}, nil
+}
+
+// readPartial reads the partial download in dir: the chunk size its data file was started with, and the indexes of
+// its finished chunks. chunkSize is 0 when dir does not hold exactly one data file.
+func readPartial(dir string) (chunkSize int64, doneIdx []int, err error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, nil, err
+	}
+	for _, e := range entries {
+		if v, ok := strings.CutPrefix(e.Name(), "data-"); ok {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || n <= 0 || chunkSize != 0 {
+				return 0, nil, nil
+			}
+			chunkSize = n
+		} else if v, ok := strings.CutSuffix(e.Name(), ".done"); ok {
+			if i, err := strconv.Atoi(v); err == nil {
+				doneIdx = append(doneIdx, i)
+			}
+		}
+	}
+	return chunkSize, doneIdx, nil
 }
 
 // ensureFile makes f's blob present and links it into revDir. It holds the digest lock throughout, so concurrent
