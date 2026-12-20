@@ -173,7 +173,8 @@ func (n *nodeState) progressing(rev string, proven bool, c *clock) bool {
 // source's (a Hub rate limit, a bad token), and the wave keeps bounding the source's load. Only the targets that can
 // take the revision count in status.nodes: Ready, uncordoned nodes whose agent reports, Failed ones included. A node's
 // NodeCache lists every revision some cache placed there, and a revision leaves it once no cache does. The NodeCache
-// stays when its list empties, so the agent deletes the files.
+// stays when its list empties, so the agent deletes the files. While a cache's ModelRevision is missing, as until the
+// resolver recreates it, the nodes that list the revision keep their entry for it as it is, and no other node gets it.
 func Plan(src v1alpha1.FetchSource, reservePercent int, nodes []corev1.Node, caches []v1alpha1.ModelCache, revisions []v1alpha1.ModelRevision, nodeCaches []v1alpha1.NodeCache, now time.Time) Changes {
 	revs := map[string]*v1alpha1.ModelRevision{}
 	size := map[string]int64{}
@@ -248,6 +249,18 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, nodes []corev1.Node, cac
 		if !c.DeletionTimestamp.IsZero() {
 			continue
 		}
+		var matches []*nodeState
+		sel := labels.SelectorFromSet(c.Spec.Placement.NodeSelector)
+		for _, n := range ns {
+			if n.obj.DeletionTimestamp.IsZero() && sel.Matches(labels.Set(n.obj.Labels)) {
+				matches = append(matches, n)
+				// A node keeps what it holds, whatever its free space says now, while its source is not ready, and
+				// while its ModelRevision is missing.
+				if n.have[c.Status.ResolvedRevision] {
+					n.want[c.Status.ResolvedRevision] = true
+				}
+			}
+		}
 		rev := revs[c.Status.ResolvedRevision]
 		if why := unbound(c, rev); why != "" {
 			if s, changed := status(c, v1alpha1.NodeCounts{}, metav1.ConditionFalse, ReasonPending, why, nil, now); changed {
@@ -255,18 +268,7 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, nodes []corev1.Node, cac
 			}
 			continue
 		}
-		sel := labels.SelectorFromSet(c.Spec.Placement.NodeSelector)
-		p := placed{cache: c, rev: rev.Name, wait: unfetchable(src, rev)}
-		for _, n := range ns {
-			if n.obj.DeletionTimestamp.IsZero() && sel.Matches(labels.Set(n.obj.Labels)) {
-				p.matches = append(p.matches, n)
-				// A node keeps what it holds, whatever its free space says now and while its source is not ready.
-				if n.have[p.rev] {
-					n.want[p.rev] = true
-				}
-			}
-		}
-		all = append(all, p)
+		all = append(all, placed{cache: c, rev: rev.Name, wait: unfetchable(src, rev), matches: matches})
 	}
 	bound := make([]*v1alpha1.ModelCache, len(all))
 	for i, p := range all {
@@ -533,11 +535,17 @@ func compileCondition(c *v1alpha1.ModelCache, rev *v1alpha1.ModelRevision, kept 
 func wantedRevisions(src v1alpha1.FetchSource, n *nodeState, revs map[string]*v1alpha1.ModelRevision, compile map[string][]string) []v1alpha1.NodeRevision {
 	out := make([]v1alpha1.NodeRevision, 0, len(n.want))
 	for _, name := range slices.Sorted(maps.Keys(n.want)) {
+		rev := revs[name]
+		if rev == nil {
+			// Its ModelRevision is missing, as until the resolver recreates it, so the node keeps its entry as it is.
+			have := normalized(n.nc.Spec.Revisions)
+			out = append(out, have[slices.IndexFunc(have, func(r v1alpha1.NodeRevision) bool { return r.Name == name })])
+			continue
+		}
 		r := v1alpha1.NodeRevision{Name: name, Warm: v1alpha1.WarmNone, Source: src}
 		if n.warm[name] {
 			r.Warm = v1alpha1.WarmOnMount
 		}
-		rev := revs[name]
 		if len(rev.Status.AuthorizedNamespaces) > 0 {
 			r.AuthorizedNamespaces = slices.Sorted(slices.Values(rev.Status.AuthorizedNamespaces))
 		}

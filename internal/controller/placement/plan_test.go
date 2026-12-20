@@ -761,6 +761,47 @@ func TestNodeCacheSpecCarriesOwnerAndAuthorizedNamespaces(t *testing.T) {
 	}
 }
 
+// While a bound cache's ModelRevision is missing, as between its deletion and the resolver recreating it, the nodes
+// that hold the revision keep their entry for it as it is, and no other node gets it.
+func TestAMissingRevisionStaysOnTheNodesThatHoldIt(t *testing.T) {
+	r1 := v1alpha1.NodeRevision{Name: "r1", AuthorizedNamespaces: []string{"team-a"}, CompileNamespaces: []string{"team-a"},
+		Warm: v1alpha1.WarmNone, Source: v1alpha1.SourceMirror}
+	r2 := v1alpha1.NodeRevision{Name: "r2", AuthorizedNamespaces: []string{"team-b"}, Warm: v1alpha1.WarmOnMount, Source: v1alpha1.SourceMirror}
+	a := nodeCache("a", 100*gb, ready("r1"), ready("r2"))
+	a.Spec.Revisions = []v1alpha1.NodeRevision{r1, r2}
+	b := nodeCache("b", 100*gb, ready("r2"))
+	b.Spec.Revisions = []v1alpha1.NodeRevision{r2}
+	w := world{
+		nodes:  []corev1.Node{node("a", labelled(gpu, "r1", "r2")), node("b", labelled(gpu, "r2"))},
+		caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu), cache("team-b", "llama", "r2", 4, gpu)},
+		revs:   []v1alpha1.ModelRevision{revision("r2", gb, "team-b")},
+		ncs:    []v1alpha1.NodeCache{a, b},
+	}
+	ch := w.plan()
+	want := summary{
+		Specs:  map[string]string{},
+		Labels: map[string]string{},
+		Statuses: map[string]string{
+			"team-a/qwen":  "0/0/0/0 Ready=False/Pending",
+			"team-b/llama": "2/2/0/0 Ready=True/Ready",
+		},
+	}
+	if got := summarize(ch); !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+
+	// A write for another revision carries r1's entry over unchanged, and still adds r1 to no other node.
+	w.revs[0].Status.AuthorizedNamespaces = []string{"team-b", "team-c"}
+	r2.AuthorizedNamespaces = []string{"team-b", "team-c"}
+	wantSpecs := []NodeCacheSpec{
+		{Node: "a", NodeUID: "uid-a", Revisions: []v1alpha1.NodeRevision{r1, r2}},
+		{Node: "b", NodeUID: "uid-b", Revisions: []v1alpha1.NodeRevision{r2}},
+	}
+	if ch := w.plan(); !reflect.DeepEqual(ch.NodeCaches, wantSpecs) {
+		t.Errorf("NodeCaches = %+v\nwant %+v", ch.NodeCaches, wantSpecs)
+	}
+}
+
 // For a while after the origin refuses a cache, the resolver keeps the cache's revision but takes it away from the
 // namespace. The node keeps the files, and the spec stops listing the namespace, so the CSI driver refuses new mounts.
 func TestANamespaceThatLostAccessKeepsTheFilesButCannotMount(t *testing.T) {
