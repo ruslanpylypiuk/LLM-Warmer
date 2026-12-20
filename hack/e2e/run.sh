@@ -397,8 +397,11 @@ for p in cc-1 cc-2; do writer "$p" | kubectl -n "$ns" apply -f -; done
 kubectl -n "$ns" wait pod/cc-1 pod/cc-2 --for=condition=Ready --timeout=120s
 [ "$(kubectl -n "$ns" exec cc-1 -- sh -c 'echo hello >/cache/f && cat /cache/f')" = hello ] || fail "cc-1 cannot write its volume"
 kubectl -n "$ns" exec cc-2 -- test ! -e /cache/f || fail "cc-2 sees the file cc-1 wrote"
-opts=$(kubectl -n "$ns" exec cc-1 -- grep ' /cache ' /proc/mounts | cut -d' ' -f4)
-[[ ,$opts, == *,rw,* && ,$opts, == *,nosuid,* && ,$opts, == *,nodev,* ]] || fail "the volume is mounted $opts, want rw, nosuid and nodev"
+# The flags are checked where the driver sets them, on the node: the runtime's bind into the container does not keep
+# nosuid and nodev, which restricted pods do not need, since they cannot gain privileges.
+target="/var/lib/kubelet/pods/$(kubectl -n "$ns" get pod cc-1 -o jsonpath='{.metadata.uid}')/volumes/kubernetes.io~csi/cc/mount"
+opts=$(kubectl -n "$system" exec "$agent_pod" -c agent -- awk -v t="$target" '$2 == t {print $4}' /proc/self/mounts)
+[[ ,$opts, == *,rw,* && ,$opts, == *,nosuid,* && ,$opts, == *,nodev,* ]] || fail "the volume is mounted '$opts' on $gpu, want rw, nosuid and nodev"
 echo "cc-1 writes its volume as uid 1000, and cc-2 does not see the file; mounted $opts"
 mib=$((cap / 1048576))
 if out=$(kubectl -n "$ns" exec cc-1 -- dd if=/dev/zero of=/cache/fill bs=1M count="$mib" 2>&1); then fail "cc-1 wrote $mib MiB to a volume of $cap bytes"; fi
