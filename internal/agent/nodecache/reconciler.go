@@ -22,6 +22,8 @@ import (
 	ctrlsource "sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/compile"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/compilekey"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/hf"
@@ -50,6 +52,11 @@ type Config struct {
 	// GPU reads the node's GPUs for status.gpu, on every pass. It returns nil and no error on a node without an NVIDIA
 	// driver, and only values status.gpu's bounds admit. Nil reports no GPU.
 	GPU func() (*v1alpha1.NodeGPU, error)
+	// Trees are the node's compile cache trees. The agent deletes every one that no entry or request names. Nil keeps
+	// none and deletes none.
+	Trees *compile.Store
+	// Capture answers a compile cache capture request, with the node's class. Nil fails every request.
+	Capture func(v1alpha1.NodeCapture, compilekey.NodeClass) v1alpha1.NodeCaptureStatus
 }
 
 var errInUse = errors.New("a pod mounts the revision")
@@ -152,7 +159,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
-	o.gpu = r.readGPU(ctx)
+	o.gpu, o.gpuFailed = r.readGPU(ctx)
+	o.captures, o.entries = nc.Spec.Captures, nc.Spec.CompileCaches
+	if o.trees, err = r.scanTrees(); err != nil {
+		return ctrl.Result{}, err
+	}
 	o.io, o.mirrorProbed, o.lastWrite, o.now = r.io, r.mirrorProbed, r.lastWrite, r.now()
 	o.diskProbing = r.diskProbe != nil
 
@@ -160,6 +171,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if p.probe != nil {
 		r.probeMirror(ctx, *p.probe)
 		o.io, o.mirrorProbed, o.now = r.io, r.mirrorProbed, r.now()
+		p = decide(o)
+	}
+	if len(p.capture) > 0 {
+		o.answers = r.capture(ctx, p.capture, compilekey.NodeClassOf(o.gpu))
+		if o.trees, err = r.scanTrees(); err != nil {
+			return ctrl.Result{}, err
+		}
+		o.now = r.now()
 		p = decide(o)
 	}
 
@@ -185,6 +204,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		errs = append(errs, err)
 		if n > 0 {
 			logger.Info("dropped partial downloads no wanted revision needs", "blobs", n)
+		}
+	}
+	if r.cfg.Trees != nil {
+		removed, err := r.cfg.Trees.Prune(func(name string) bool { return p.keepTrees[name] })
+		errs = append(errs, err)
+		for _, name := range removed {
+			logger.Info("removed compile cache tree", "tree", name)
 		}
 	}
 	for _, j := range p.start {
@@ -248,12 +274,37 @@ func (r *Reconciler) readRevisions(ctx context.Context, spec []v1alpha1.NodeRevi
 	return revs, nil
 }
 
-// readGPU returns the node's GPUs, or nil when it has none or they did not read. A read that fails leaves status.gpu
-// out and fails nothing else, as status.gpu only keys compile caches. It logs only when what it reads changes, since it
-// reads on every pass, so a driver reloaded under a running agent shows within idleInterval.
-func (r *Reconciler) readGPU(ctx context.Context) *v1alpha1.NodeGPU {
+func (r *Reconciler) scanTrees() ([]compile.Tree, error) {
+	if r.cfg.Trees == nil {
+		return nil, nil
+	}
+	return r.cfg.Trees.Scan()
+}
+
+// capture answers each request, one after another, with the node's class.
+func (r *Reconciler) capture(ctx context.Context, reqs []v1alpha1.NodeCapture, node compilekey.NodeClass) map[types.UID]v1alpha1.NodeCaptureStatus {
+	out := make(map[types.UID]v1alpha1.NodeCaptureStatus, len(reqs))
+	for _, c := range reqs {
+		start := time.Now()
+		a := v1alpha1.NodeCaptureStatus{PodUID: c.PodUID, Phase: v1alpha1.CaptureFailed, Message: "this agent does not capture compile caches"}
+		if r.cfg.Capture != nil {
+			a = r.cfg.Capture(c, node)
+		}
+		out[c.PodUID] = a
+		log.FromContext(ctx).Info("answered compile cache capture request", "pod", c.Namespace+"/"+string(c.PodUID),
+			"phase", a.Phase, "tree", a.Name, "seed", a.Seed, "files", a.Files, "newFiles", a.NewFiles, "message", a.Message,
+			"seconds", time.Since(start).Seconds())
+	}
+	return out
+}
+
+// readGPU returns the node's GPUs, or nil when it has none or they did not read, and whether the read failed. A read
+// that fails leaves status.gpu out and fails nothing else, as status.gpu only keys compile caches. It logs only when
+// what it reads changes, since it reads on every pass, so a driver reloaded under a running agent shows within
+// idleInterval.
+func (r *Reconciler) readGPU(ctx context.Context) (gpu *v1alpha1.NodeGPU, failed bool) {
 	if r.cfg.GPU == nil {
-		return nil
+		return nil, false
 	}
 	gpu, err := r.cfg.GPU()
 	read := fmt.Sprintf("%v", err)
@@ -273,9 +324,9 @@ func (r *Reconciler) readGPU(ctx context.Context) *v1alpha1.NodeGPU {
 		}
 	}
 	if err != nil {
-		return nil
+		return nil, true
 	}
-	return gpu
+	return gpu, false
 }
 
 func (r *Reconciler) unused(name manifest.RevisionName) error {

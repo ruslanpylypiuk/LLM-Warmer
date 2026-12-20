@@ -160,6 +160,14 @@ type NodeClass struct {
 	DriverMajor string
 }
 
+// NodeClassOf is the class that status.gpu reports. A node without an NVIDIA driver has no gpu, and the zero class.
+func NodeClassOf(gpu *v1alpha1.NodeGPU) NodeClass {
+	if gpu == nil {
+		return NodeClass{}
+	}
+	return NodeClass{GPUModels: gpu.Models, DriverMajor: gpu.DriverMajor}
+}
+
 // Tree is what a tree's name hashes. The engine is in it through the Key.
 type Tree struct {
 	Namespace      string

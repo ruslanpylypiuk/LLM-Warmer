@@ -27,6 +27,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/compile"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/compilekey"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/hf"
@@ -103,6 +105,9 @@ type env struct {
 	gpu func() (*v1alpha1.NodeGPU, error)
 	// revisionReads are the reconciler's reads of ModelRevisions: "get <name>", or "list".
 	revisionReads []string
+	trees         *compile.Store
+	// capture answers the reconciler's capture requests; nil fails them.
+	capture func(v1alpha1.NodeCapture, compilekey.NodeClass) v1alpha1.NodeCaptureStatus
 }
 
 // disk is the store disk as the agent finds it at startup.
@@ -167,8 +172,18 @@ func newEnvOn(t *testing.T, d disk, objs ...client.Object) *env {
 		}
 		return e.gpu()
 	}
+	if e.trees, err = compile.Open(e.root); err != nil {
+		t.Fatal(err)
+	}
+	capture := func(c v1alpha1.NodeCapture, n compilekey.NodeClass) v1alpha1.NodeCaptureStatus {
+		if e.capture == nil {
+			return v1alpha1.NodeCaptureStatus{PodUID: c.PodUID, Phase: v1alpha1.CaptureFailed, Message: "no capture in this test"}
+		}
+		return e.capture(c, n)
+	}
 	e.r = New(t.Context(), api, api, st, mirror, Config{NodeName: node, Workers: 2, ProbeDisk: d.probe, DiskProbed: d.probed,
-		InUse: inUse, Namespace: agentNS, HF: hf.Client{BaseURL: e.hub.URL}, GPU: gpu}, func() time.Time { return e.now })
+		InUse: inUse, Namespace: agentNS, HF: hf.Client{BaseURL: e.hub.URL}, GPU: gpu, Trees: e.trees, Capture: capture},
+		func() time.Time { return e.now })
 	t.Cleanup(func() {
 		e.r.fetcher.wait()
 		st.Close()

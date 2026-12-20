@@ -1,6 +1,6 @@
 # 0003: The compile cache is a private volume per pod, captured by the agent before traffic, and kept to one namespace, service account and node
 
-Status: proposed, 19 Dec 2026. Revised the same day after an adversarial review. [What the review changed](#what-the-review-changed) lists the changes. Amended on 20 Dec by the CC0 probe, whose results are in [baseline.md](../baseline.md#compile-cache-probe-cc0-20-dec). [What CC0 settled](#what-cc0-settled) lists them. Amended again on 20 Dec by CC2. The pod key leaves volume names out, as [Fields](#fields) says. Amended by CC3: the copy of a tree into a pod's volume, with its shared lock and the `seed` file, moves to CC5a, because no tree exists before CC5a writes one. Builds on [0001](0001-warm-the-start-path.md), which named the compile cache as the next part of the start path to warm. Version 1 departs from 0001 in one way. A compile cache stays on the node that captured it. Evidence is in [baseline.md](../baseline.md), in the logs under `hack/baseline/results`, and in the vLLM v0.35.0 and PyTorch 2.14.0 sources listed in [Sources](#sources). Nothing here is built yet. Claims that no GPU run has checked are listed in [Unconfirmed](#unconfirmed).
+Status: proposed, 19 Dec 2026. Revised the same day after an adversarial review. [What the review changed](#what-the-review-changed) lists the changes. Amended on 20 Dec by the CC0 probe, whose results are in [baseline.md](../baseline.md#compile-cache-probe-cc0-20-dec). [What CC0 settled](#what-cc0-settled) lists them. Amended again on 20 Dec by CC2. The pod key leaves volume names out, as [Fields](#fields) says. Amended by CC3: the copy of a tree into a pod's volume, with its shared lock and the `seed` file, moves to CC5a, because no tree exists before CC5a writes one. Amended by CC5a where the agent's side differs from this text: [What CC5a changed](#what-cc5a-changed) lists the changes. Builds on [0001](0001-warm-the-start-path.md), which named the compile cache as the next part of the start path to warm. Version 1 departs from 0001 in one way. A compile cache stays on the node that captured it. Evidence is in [baseline.md](../baseline.md), in the logs under `hack/baseline/results`, and in the vLLM v0.35.0 and PyTorch 2.14.0 sources listed in [Sources](#sources). Nothing here is built yet. Claims that no GPU run has checked are listed in [Unconfirmed](#unconfirmed).
 
 ## The question
 
@@ -188,8 +188,8 @@ The agent captures the pod's volume when all of these hold.
 1. The request's namespace, service account, revision and pod key equal what the agent recorded from the kubelet when it mounted the volume.
 2. The pod started empty. A pod that started from a tree gets the stale check instead.
 3. The volume holds only directories and regular files. One symlink, device, socket, FIFO or setuid file refuses the whole capture.
-4. The volume holds at least one non-empty file and at most 4096 files. The volume's cap bounds the bytes.
-5. No file changed while the agent copied it.
+4. The volume holds at least one non-empty file other than `*.lock`, at most 4096 files and 4096 directories, and no path longer than 1024 bytes. Its files' sizes add up to no more than its filesystem holds, which a sparse file could otherwise exceed.
+5. No file changed while the agent copied it, and no directory changed while the agent listed it.
 
 The controller adds the entry when the agent answers `Done`. If another pod's tree for the same scope and key was listed first, the controller keeps the first, and the agent deletes the second.
 
@@ -207,10 +207,10 @@ The controller writes the result into the pod's `modelwarm.io/coldstart` annotat
 
 ### How the agent reads the volume
 
-- **The agent takes two subtrees.** They are `vllm/torch_compile_cache` and `triton`. The table that names them per engine is the same one that names the engine's variables. The stale check looks at the same two.
-- **The agent trusts no path.** The pod is still running and may write during the capture. The agent opens every path with `openat2` and `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`, relative to a descriptor of the volume's root. It then checks the file type on the open descriptor. The agent already needs Linux 5.12 for its mounts, and `openat2` exists since 5.6.
+- **The agent takes two subtrees.** They are `vllm/torch_compile_cache` and `triton`, one list in the agent for every volume, because the agent cannot tell a volume's engine and vLLM is the only engine the webhook knows. A second engine brings its own list, and its volumes need the engine in their attributes. The stale check looks at the same two.
+- **The agent trusts no path.** The pod is still running and may write during the capture. The agent opens every path one name at a time, with `openat` and `O_NOFOLLOW` relative to a descriptor of the directory above, from the volume's root down. It then checks the file type on the open descriptor. For a name read from a directory, which holds no slash, this resolves as `openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS` would, and it builds on every system, so the walk's tests run off Linux. Nothing stops the walk at a mount point, as `RESOLVE_NO_XDEV` would: a mount the pod makes in its volume stays in the pod's mount namespace unless the pod is privileged.
 - **The agent hashes each file while it copies it.** It compares the file's size and modification time before and after. A file that the pod changed in between refuses the capture.
-- **A capture is never resumed.** Its source may be gone. A tree without its completion marker is deleted when the agent starts.
+- **A capture is never resumed.** Its source may be gone. On every pass, the agent deletes a tree without its completion marker and the temporary directory of a capture that a crash cut short.
 
 ## Trust and security
 
@@ -311,6 +311,7 @@ status:
 /var/lib/modelwarm/
   blobs/ revisions/ tmp/           the store, unchanged
   compile/cc-<32 hex>/tree/...     a captured tree, plain files, never mounted
+  compile/cc-<32 hex>/manifest     the canonical file list, which the stale check reads
   compile/cc-<32 hex>/.complete    the manifest digest, written last
   scratch/<pod UID>/volume.img     a sparse 1 GiB file that holds the pod's filesystem
   scratch/<pod UID>/pod            the scope, revision, key and mount target, as the kubelet gave them
@@ -343,7 +344,7 @@ The agent publishes the volume in this order.
 1. **It looks at the mount table first.** If the target already holds this pod's volume, the call succeeds and changes nothing. The kubelet repeats a publish after a timeout and after an agent restart, and an engine may already be writing.
 2. **It checks the opt-in.** The pod's namespace must be in `compileNamespaces` for the revision.
 3. **It makes the volume.** It removes what an earlier attempt left in `scratch/<pod UID>`, and writes `pod`.
-4. **It copies a tree in, if one matches.** The match is the name check in [Rules](#rules). The agent holds a shared lock on the tree while it copies, so several pods can copy one tree and a removal waits for them. It then writes `seed`.
+4. **It copies a tree in, if one matches.** The match is the name check in [Rules](#rules). The agent holds a shared lock on the tree while it copies, so several pods can copy one tree and a removal waits for them. It then writes `seed`. A tree that fails to copy loses its marker, so this publish fails, and the kubelet's retry starts empty.
 5. **It mounts the volume** at the target, `nosuid` and `nodev`.
 
 A miss is not an error. The pod gets an empty volume and compiles as it does today.
@@ -464,6 +465,19 @@ CC0 ran on 20 Dec on one g5.2xlarge, with `vllm/vllm-openai:v0.35.0`, Qwen2.5-7B
 - **What the 7.5 s outside the compile phase is.** Settled. Triton compiling 27 of vLLM's own kernels on first use, which a kept tree holds. See [What the kept cache saved](#what-the-kept-cache-saved-in-the-baseline).
 - **Triton's default directory in the image.** Settled. `/root/.triton/cache`, from Triton 3.8.0 in the image.
 - **That vLLM overwrote `TORCHINDUCTOR_CACHE_DIR` in arm f.** Settled. A pod that set it got the directory created and left empty, and every Inductor file under `rank_0_0/inductor_cache`.
+
+## What CC5a changed
+
+The agent's side of capture, as built, differs from the text above in these ways. The text above is amended to match.
+
+- **`openat` per name, not `openat2`.** Each name read from a directory is opened with `O_NOFOLLOW` relative to its parent, and its type checked on the descriptor. For such names this resolves as `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS` would. It needs no Linux-only call, so the walk is tested on any system. There is no `RESOLVE_NO_XDEV` check.
+- **One list of subtrees in the agent.** The agent cannot tell a volume's engine, so `vllm/torch_compile_cache` and `triton` are one list in `internal/agent/compile`, not a row of the webhook's engine table.
+- **A tree also holds its `manifest`.** The canonical file list, whose digest the marker holds. The stale check reads it, and a tree whose list does not hash to its marker counts as unmarked.
+- **Unmarked trees are deleted on every pass,** with the temporary directories of cut-short captures, not only at start. A tree is renamed to a temporary name before it is deleted, so a crash during a removal never leaves a marked tree with missing files.
+- **A tree that fails to copy loses its marker.** Its entry turns `Missing`, the publish fails once, and the retry starts empty.
+- **More refusals.** A directory that changes during the walk, files whose sizes add up to more than the volume's filesystem holds, more than 4096 directories, and a path longer than 1024 bytes. A volume whose only non-empty files are `*.lock` is refused, as the stale check ignores them.
+- **A GPU that does not read.** The tree's name needs the node's GPU models and driver major version. While `/proc/driver/nvidia` does not read, the agent answers a new request `Failed` and keeps each entry's last phase, so a passing read error removes no tree.
+- **A seeded pod whose tree is gone gets `Failed`.** Without the tree's file list the agent cannot count new files.
 
 ## Unconfirmed
 
