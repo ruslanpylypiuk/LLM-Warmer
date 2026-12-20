@@ -143,6 +143,10 @@ spec:
             - --store-host-dir={{ .Values.agent.storeHostPath }}
             # Reader pods go in this namespace, and the token Secrets the controller copies for nodes are there.
             - --namespace={{ include "modelwarm.nodeNamespace" . }}
+            {{- if .Values.compileCache.enabled }}
+            # The size of each pod's compile cache volume. Without the flag the agent refuses every one.
+            - --compile-volume-bytes={{ int64 .Values.compileCache.volumeBytes }}
+            {{- end }}
           env:
             - name: NODE_NAME
               valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
@@ -153,6 +157,9 @@ spec:
           # runtime's default seccomp and AppArmor profiles deny it, and Kubernetes allows the Bidirectional
           # propagation that carries the mount back to the kubelet only for privileged containers. UID 0 because the
           # kubelet creates the hostPath dirs root-owned. The root filesystem stays read-only.
+          # The compile cache volumes need nothing more. A privileged container has /dev/loop-control and the loop
+          # devices the node had when it started, and the agent makes the node of a newer one itself (CAP_MKNOD) in
+          # its own /dev, from /sys/block. Their files are in the store.
           securityContext:
             privileged: true
             runAsUser: 0

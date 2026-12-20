@@ -364,8 +364,9 @@ func agentPolicy(t *testing.T, objs rendered, name, group, resource string, op a
 	return b.Spec, cel.String()
 }
 
-// The compile cache is off by default, and the chart refuses to turn it on while the agent cannot mount its writable
-// volume. The webhook is called again after another webhook changes a pod, so the pod key it writes stays current.
+// The compile cache is off by default. compileCache.enabled turns it on in the webhook and in the agent, which takes the
+// volume's size in bytes. The webhook is called again after another webhook changes a pod, so the pod key it writes
+// stays current.
 func TestCompileCache(t *testing.T) {
 	objs := render(t)
 	hooks := each[admissionv1.MutatingWebhookConfiguration](t, objs, "MutatingWebhookConfiguration")
@@ -375,12 +376,34 @@ func TestCompileCache(t *testing.T) {
 	if p := hooks[0].Webhooks[0].ReinvocationPolicy; p == nil || *p != admissionv1.IfNeededReinvocationPolicy {
 		t.Errorf("reinvocationPolicy %v, want IfNeeded", p)
 	}
-	for _, d := range each[appsv1.Deployment](t, objs, "Deployment") {
-		if d.Name == "modelwarm-controller" && !slices.Contains(d.Spec.Template.Spec.Containers[0].Args, "--compile-cache=false") {
-			t.Errorf("controller args %q, want --compile-cache=false", d.Spec.Template.Spec.Containers[0].Args)
+	for _, tc := range []struct {
+		sets       []string
+		controller string
+		// agent is the agent's --compile-volume-bytes argument, "" for none.
+		agent string
+	}{
+		{nil, "--compile-cache=false", ""},
+		{[]string{"compileCache.enabled=true"}, "--compile-cache=true", "--compile-volume-bytes=1073741824"},
+		{[]string{"compileCache.enabled=true", "compileCache.volumeBytes=67108864"}, "--compile-cache=true", "--compile-volume-bytes=67108864"},
+	} {
+		objs := render(t, tc.sets...)
+		for _, d := range each[appsv1.Deployment](t, objs, "Deployment") {
+			if d.Name == "modelwarm-controller" && !slices.Contains(d.Spec.Template.Spec.Containers[0].Args, tc.controller) {
+				t.Errorf("%v: controller args %q, want %s", tc.sets, d.Spec.Template.Spec.Containers[0].Args, tc.controller)
+			}
 		}
-	}
-	if _, err := helmTemplate(t, "compileCache.enabled=true"); err == nil || !strings.Contains(err.Error(), "CC3") {
-		t.Errorf("compileCache.enabled=true: %v, want it refused until CC3", err)
+		ds := each[appsv1.DaemonSet](t, objs, "DaemonSet")
+		if len(ds) != 1 {
+			t.Fatalf("%d DaemonSets, want the agent's", len(ds))
+		}
+		var got string
+		for _, a := range ds[0].Spec.Template.Spec.Containers[0].Args {
+			if strings.HasPrefix(a, "--compile-volume-bytes") {
+				got = a
+			}
+		}
+		if got != tc.agent {
+			t.Errorf("%v: the agent's --compile-volume-bytes argument is %q, want %q", tc.sets, got, tc.agent)
+		}
 	}
 }
