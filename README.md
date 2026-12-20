@@ -15,6 +15,7 @@
 ---
 
 [![CI](https://github.com/ruslanpylypiuk/LLM-Warmer/actions/workflows/ci.yaml/badge.svg)](https://github.com/ruslanpylypiuk/LLM-Warmer/actions/workflows/ci.yaml)
+[![Coverage](https://codecov.io/gh/ruslanpylypiuk/LLM-Warmer/graph/badge.svg)](https://codecov.io/gh/ruslanpylypiuk/LLM-Warmer)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 ![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)
 ![Kubernetes](https://img.shields.io/badge/Kubernetes-1.37-326CE5?logo=kubernetes&logoColor=white)

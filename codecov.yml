@@ -1,0 +1,14 @@
+# Coverage is reported on PRs, never required: both statuses are informational.
+coverage:
+  status:
+    project:
+      default:
+        informational: true
+    patch:
+      default:
+        informational: true
+# Generated code, test helpers and dev scripts.
+ignore:
+  - api/v1alpha1/zz_generated.deepcopy.go
+  - internal/source/s3/s3test
+  - hack

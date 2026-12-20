@@ -16,6 +16,9 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # Codecov's OIDC upload.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,9 +35,18 @@ jobs:
           key: go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: go-${{ github.job }}-${{ runner.os }}-
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-      - run: make check P="$(nproc)"
+      - run: make check P="$(nproc)" COVERPROFILE=cover.out
         env:
           GOFLAGS: -count=1
+      # Reports coverage without gating on it: an upload that fails, such as before the Codecov app is installed or
+      # where GitHub gives the run no OIDC token, leaves the job green.
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        continue-on-error: true
+        with:
+          files: cover.out
+          disable_search: true
+          use_oidc: true
+          fail_ci_if_error: false
 
   race:
     runs-on: ubuntu-latest
