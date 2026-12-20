@@ -58,6 +58,15 @@ coldstart:
   # right to read the log of every pod in the cluster. Off removes that right, and leaves the Kubernetes phases.
   readLogs: true
 
+# The compile cache (decision 0003): a namespace whose ModelCache says compileCache: Capture gets a private writable
+# volume in each engine pod, for the engine's compile caches. Off, the webhook adds no such volume and refuses every
+# writable modelwarm.io volume. The chart refuses to turn it on until the agent can mount that volume.
+compileCache:
+  enabled: false
+  # The size of each pod's volume, a hard cap the kernel enforces. The agent will take it when it can mount the volume
+  # (CC3); until then nothing reads it.
+  volumeBytes: 1073741824
+
 # The controller and the agent serve Prometheus metrics on port 8080 at /metrics, over plain HTTP.
 metrics:
   # Needs the Prometheus operator.
