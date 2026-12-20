@@ -3,18 +3,22 @@
 // kernel's mount table, so nothing is counted in memory and an agent restart loses nothing.
 //
 // It also hands a pod whose namespace opted in a private compile cache volume (docs/decisions/0003-compile-cache.md):
-// a read-write ext4 filesystem in a sparse file of a fixed size, the cap, mounted through a loop device. On disk:
+// a read-write ext4 filesystem in a sparse file of a fixed size, the cap, mounted through a loop device, and seeded
+// with the tree that the node's NodeCache lists for the pod's key, if one is on disk. On disk:
 //
 //	scratch/<pod UID>/pod          the pod, the revision, the key and the target, as the kubelet gave them
 //	scratch/<pod UID>/volume.img   the filesystem
+//	scratch/<pod UID>/seed         the name of the tree copied in, empty when the volume started empty
 //
-// The mount table says whether a volume is published, and the pod file which target it is for.
+// The mount table says whether a volume is published, and the pod file which target it is for. Capture answers a
+// request to store a published volume as a tree.
 package csi
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"os"
@@ -34,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/compile"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/compilekey"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/store"
@@ -55,9 +60,10 @@ const (
 type Mounter interface {
 	// BindReadOnly bind-mounts source onto target, read-only, nosuid and nodev.
 	BindReadOnly(source, target string) error
-	// MountNewVolume formats image, an empty sparse file, as ext4 and mounts it on target, nosuid and nodev, with its
-	// root writable by every user. The loop device it goes through is released at the last unmount.
-	MountNewVolume(image, target string) error
+	// MountNewVolume formats image, an empty sparse file, as ext4, opens its root to every user, calls fill with the
+	// root open, and only then mounts it on target, nosuid and nodev. An error from fill mounts nothing. The loop
+	// device it goes through is released at the last unmount.
+	MountNewVolume(image, target string, fill func(root *os.File) error) error
 	Unmount(target string) error
 	// MountInfo returns /proc/self/mountinfo.
 	MountInfo() ([]byte, error)
@@ -95,7 +101,12 @@ type Config struct {
 	KubeletDir string
 	// CompileVolumeBytes is the size of each compile cache volume. 0 refuses every read-write volume.
 	CompileVolumeBytes int64
-	Version            string
+	// Trees are the node's compile cache trees, which new compile cache volumes are seeded from.
+	Trees *compile.Store
+	// GPU reads the node's GPUs, the node's part of a tree's name. Nil reads none, as on a node without an NVIDIA
+	// driver.
+	GPU     func() (*v1alpha1.NodeGPU, error)
+	Version string
 }
 
 // Server is the Identity and Node service. Publishing a revision holds the store's lock on it, and so does removing
@@ -257,30 +268,34 @@ func (s *Server) mountLocked(ctx context.Context, rev manifest.RevisionName, ns,
 }
 
 func (s *Server) authorize(ctx context.Context, rev manifest.RevisionName, ns string) error {
-	r, err := s.nodeRevision(ctx, rev)
+	nc, err := s.nodeCache(ctx)
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(r.AuthorizedNamespaces, ns) {
+	if !slices.Contains(revisionOf(nc, rev).AuthorizedNamespaces, ns) {
 		return status.Errorf(codes.PermissionDenied, "namespace %s may not mount revision %s on node %s", ns, rev, s.cfg.NodeName)
 	}
 	return nil
 }
 
-// nodeRevision returns this node's NodeCache.spec entry for rev, or an empty one when the spec does not name rev.
-func (s *Server) nodeRevision(ctx context.Context, rev manifest.RevisionName) (v1alpha1.NodeRevision, error) {
+func (s *Server) nodeCache(ctx context.Context) (*v1alpha1.NodeCache, error) {
 	var nc v1alpha1.NodeCache
 	if err := s.nodes.Get(ctx, client.ObjectKey{Name: s.cfg.NodeName}, &nc); err != nil {
 		if apierrors.IsNotFound(err) {
-			return v1alpha1.NodeRevision{}, status.Errorf(codes.PermissionDenied, "node %s has no NodeCache", s.cfg.NodeName)
+			return nil, status.Errorf(codes.PermissionDenied, "node %s has no NodeCache", s.cfg.NodeName)
 		}
-		return v1alpha1.NodeRevision{}, status.Errorf(codes.Unavailable, "read NodeCache %s: %v", s.cfg.NodeName, err)
+		return nil, status.Errorf(codes.Unavailable, "read NodeCache %s: %v", s.cfg.NodeName, err)
 	}
+	return &nc, nil
+}
+
+// revisionOf returns the spec entry for rev, or an empty one when the spec does not name rev.
+func revisionOf(nc *v1alpha1.NodeCache, rev manifest.RevisionName) v1alpha1.NodeRevision {
 	i := slices.IndexFunc(nc.Spec.Revisions, func(r v1alpha1.NodeRevision) bool { return r.Name == rev.String() })
 	if i < 0 {
-		return v1alpha1.NodeRevision{}, nil
+		return v1alpha1.NodeRevision{}
 	}
-	return nc.Spec.Revisions[i], nil
+	return nc.Spec.Revisions[i]
 }
 
 // bind mounts dir on target unless it is there already. The caller holds the revision's lock.
@@ -366,14 +381,15 @@ type volumeRecord struct {
 }
 
 // publishCompile gives a pod its compile cache volume, in the order of 0003: the mount table first, so that a repeated
-// call changes nothing under an engine that may already write, then the opt-in, then a new volume. Nothing is copied
-// in yet, as no tree exists before CC5a, so every volume starts empty.
+// call changes nothing under an engine that may already write, then the opt-in, then a new volume with the tree that
+// matches, if any, copied in.
 func (s *Server) publishCompile(ctx context.Context, req *csi.NodePublishVolumeRequest, rev manifest.RevisionName, pod PodInfo) error {
 	key, ok := req.GetVolumeContext()[compilekey.Attribute]
 	if !ok {
 		return status.Errorf(codes.InvalidArgument, "model volumes are read-only: set readOnly: true on the csi volume, or the %q attribute on a compile cache volume", compilekey.Attribute)
 	}
-	if _, err := compilekey.ParseKey(key); err != nil {
+	parsed, err := compilekey.ParseKey(key)
+	if err != nil {
 		return status.Errorf(codes.InvalidArgument, "volume attribute %q: %v", compilekey.Attribute, err)
 	}
 	switch {
@@ -399,11 +415,11 @@ func (s *Server) publishCompile(ctx context.Context, req *csi.NodePublishVolumeR
 		}
 		return status.Errorf(codes.AlreadyExists, "%s already holds another mount", target)
 	}
-	r, err := s.nodeRevision(ctx, rev)
+	nc, err := s.nodeCache(ctx)
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(r.CompileNamespaces, pod.Namespace) {
+	if !slices.Contains(revisionOf(nc, rev).CompileNamespaces, pod.Namespace) {
 		return status.Errorf(codes.PermissionDenied, "namespace %s has not opted in to the compile cache of revision %s on node %s: no ModelCache of the revision there says compileCache: Capture",
 			pod.Namespace, rev, s.cfg.NodeName)
 	}
@@ -417,7 +433,8 @@ func (s *Server) publishCompile(ctx context.Context, req *csi.NodePublishVolumeR
 	if err := os.RemoveAll(dir); err != nil {
 		return status.Error(codes.Internal, err.Error())
 	}
-	if err := s.newVolume(dir, volumeRecord{PodInfo: pod, Revision: rev.String(), CompileKey: key, Target: target}); err != nil {
+	rec := volumeRecord{PodInfo: pod, Revision: rev.String(), CompileKey: key, Target: target}
+	if err := s.newVolume(dir, rec, s.seed(nc, rec, parsed)); err != nil {
 		if rmErr := os.RemoveAll(dir); rmErr != nil {
 			s.log.Error(rmErr, "remove the scratch of a volume that was not mounted", "dir", dir)
 		}
@@ -429,12 +446,46 @@ func (s *Server) publishCompile(ctx context.Context, req *csi.NodePublishVolumeR
 const (
 	recordName = "pod"
 	volumeName = "volume.img"
+	seedName   = "seed"
 )
 
-// newVolume writes the record, then a sparse file of the cap's size, and mounts a new filesystem in that file on the
-// record's target. Neither file is synced: a crash loses only a volume that no engine has written to, and the next
-// publish starts over.
-func (s *Server) newVolume(dir string, rec volumeRecord) error {
+// seed returns the entry whose tree a new volume of rec starts from, or nil. The agent computes the tree's name again,
+// from the scope the kubelet gave, the volume's revision and key, its own node class and the entry's digest, and takes
+// the entry only under that name. An entry that lies about any of them names no tree.
+func (s *Server) seed(nc *v1alpha1.NodeCache, rec volumeRecord, key compilekey.Key) *v1alpha1.NodeCompileCache {
+	i := slices.IndexFunc(nc.Spec.CompileCaches, func(e v1alpha1.NodeCompileCache) bool {
+		return e.Namespace == rec.Namespace && e.ServiceAccount == rec.ServiceAccount && e.Revision == rec.Revision && e.PodKey == rec.CompileKey
+	})
+	if i < 0 {
+		return nil
+	}
+	e := &nc.Spec.CompileCaches[i]
+	log := s.log.WithValues("tree", e.Name, "pod", rec.Namespace+"/"+rec.Name)
+	digest, err := manifest.ParseDigest(e.ManifestDigest)
+	if err != nil {
+		log.Info("compile cache entry has a bad manifest digest; the volume starts empty", "err", err.Error())
+		return nil
+	}
+	var gpu *v1alpha1.NodeGPU
+	if s.cfg.GPU != nil {
+		if gpu, err = s.cfg.GPU(); err != nil {
+			log.Info("cannot read the node's GPUs; the volume starts empty", "err", err.Error())
+			return nil
+		}
+	}
+	t := compilekey.Tree{Namespace: rec.Namespace, ServiceAccount: rec.ServiceAccount, Revision: rec.Revision, Key: key, Node: compilekey.NodeClassOf(gpu), Manifest: digest}
+	if t.Name() != e.Name {
+		log.Info("compile cache entry names a tree this node does not compute for the pod; the volume starts empty", "computed", t.Name())
+		return nil
+	}
+	return e
+}
+
+// newVolume writes the record, then a sparse file of the cap's size, makes a new filesystem in that file, copies the
+// seed's tree into it if there is one, writes the seed file, and only then mounts it on the record's target, so a
+// mounted volume always has its seed file. Nothing is synced: a crash loses only a volume that no engine has written
+// to, and the next publish starts over.
+func (s *Server) newVolume(dir string, rec volumeRecord, seed *v1alpha1.NodeCompileCache) error {
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -459,7 +510,35 @@ func (s *Server) newVolume(dir string, rec volumeRecord) error {
 	if err := os.MkdirAll(rec.Target, 0o750); err != nil {
 		return err
 	}
-	return s.mounter.MountNewVolume(filepath.Join(dir, volumeName), rec.Target)
+	return s.mounter.MountNewVolume(filepath.Join(dir, volumeName), rec.Target, func(root *os.File) error {
+		name, err := s.fill(root, seed)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, seedName), []byte(name), 0o600)
+	})
+}
+
+// fill copies the seed's tree into the volume open as root, and returns its name, or "" when the tree is not on disk.
+// A tree that does not copy, as one larger than the volume, is no use to any pod here: it loses its marker, so the
+// kubelet's next try starts empty and the agent deletes the tree.
+func (s *Server) fill(root *os.File, seed *v1alpha1.NodeCompileCache) (string, error) {
+	if seed == nil {
+		return "", nil
+	}
+	digest, _ := manifest.ParseDigest(seed.ManifestDigest)
+	switch err := s.cfg.Trees.Copy(seed.Name, digest, root); {
+	case errors.Is(err, compile.ErrNotFound):
+		s.log.Info("compile cache tree is not on disk; the volume starts empty", "tree", seed.Name)
+		return "", nil
+	case err != nil:
+		if dErr := s.cfg.Trees.Discard(seed.Name); dErr != nil {
+			s.log.Error(dErr, "discard a compile cache tree that does not copy", "tree", seed.Name)
+		}
+		return "", fmt.Errorf("copy compile cache tree %s: %w", seed.Name, err)
+	}
+	s.log.Info("seeded compile cache volume", "tree", seed.Name, "files", seed.Files, "bytes", seed.Bytes)
+	return seed.Name, nil
 }
 
 func readRecord(dir string) (volumeRecord, error) {

@@ -8,14 +8,19 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	csi "github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/compilekey"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 )
 
 const podKey = "sha256:5d0c1e7a9b3f4a21c08e7f6a5b4d3c2e5d0c1e7a9b3f4a21c08e7f6a5b4d3c2e"
@@ -285,4 +290,267 @@ func TestAbandonedCompileVolumePublishMakesNothing(t *testing.T) {
 		t.Errorf("%d volumes, want 0", e.kernel.volumes)
 	}
 	e.wantNoScratch("pod-1")
+}
+
+// engineFiles is what an engine leaves in its volume before its probe passes.
+var engineFiles = map[string]string{
+	"vllm/torch_compile_cache/4b32bde3a8/rank_0_0/inductor_cache/fxgraph/ab/fxabcdef": "compiled graph",
+	"triton/QWERTY/triton_poi_fused_0.cubin":                                          "cubin",
+	"vllm/modelinfos/Qwen2ForCausalLM.json":                                           "{}",
+}
+
+func (e *env) writeVolume(pod string, files map[string]string) {
+	e.t.Helper()
+	for p, c := range files {
+		f := filepath.Join(e.compileTarget(pod, "modelwarm-compile-cache"), filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			e.t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(c), 0o644); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+}
+
+// readVolume returns the files in the pod's volume, by slash-separated path.
+func (e *env) readVolume(pod string) map[string]string {
+	e.t.Helper()
+	root := e.compileTarget(pod, "modelwarm-compile-cache")
+	out := map[string]string{}
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		rel, _ := filepath.Rel(root, p)
+		out[filepath.ToSlash(rel)] = string(b)
+		return err
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return out
+}
+
+// request is the capture request the controller writes for a pod of compileReq.
+func request(pod, ns string) v1alpha1.NodeCapture {
+	return v1alpha1.NodeCapture{PodUID: types.UID(pod), CompileKey: v1alpha1.CompileKey{Namespace: ns, ServiceAccount: "default", Revision: "hf-a", PodKey: podKey}}
+}
+
+// list adds the tree an answer names to the NodeCache's entries, as the controller does.
+func (e *env) list(a v1alpha1.NodeCaptureStatus, req v1alpha1.NodeCapture) {
+	e.t.Helper()
+	var nc v1alpha1.NodeCache
+	if err := e.nodes.Get(e.t.Context(), client.ObjectKey{Name: node}, &nc); err != nil {
+		e.t.Fatal(err)
+	}
+	nc.Spec.CompileCaches = append(nc.Spec.CompileCaches, v1alpha1.NodeCompileCache{
+		Name: a.Name, CompileKey: req.CompileKey, ManifestDigest: a.ManifestDigest, Files: a.Files, Bytes: a.Bytes,
+		CapturedFrom: v1alpha1.CaptureOrigin{Pod: "vllm-" + string(req.PodUID), At: metav1.Now()},
+	})
+	if err := e.nodes.Update(e.t.Context(), &nc); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *env) seedOf(pod string) string {
+	e.t.Helper()
+	b, err := os.ReadFile(filepath.Join(e.scratch(pod), "seed"))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return string(b)
+}
+
+func (e *env) nodeClass() compilekey.NodeClass { return compilekey.NodeClassOf(e.gpu) }
+
+// captured publishes pod-1, lets its engine write engineFiles, captures the volume and lists its tree.
+func (e *env) captured() v1alpha1.NodeCaptureStatus {
+	e.t.Helper()
+	e.publish(e.compileReq("team-a", "pod-1"))
+	e.writeVolume("pod-1", engineFiles)
+	req := request("pod-1", "team-a")
+	a := e.srv.Capture(req, e.nodeClass())
+	if a.Phase != v1alpha1.CaptureDone || a.Name == "" {
+		e.t.Fatalf("capture of pod-1 = %+v, want Done with a tree", a)
+	}
+	e.list(a, req)
+	return a
+}
+
+func TestCaptureStoresAVolumeThatStartedEmpty(t *testing.T) {
+	e := newEnv(t)
+	e.publish(e.compileReq("team-a", "pod-1"))
+	if s := e.seedOf("pod-1"); s != "" {
+		t.Errorf("seed of a volume with no entry = %q, want empty", s)
+	}
+	e.writeVolume("pod-1", engineFiles)
+	a := e.srv.Capture(request("pod-1", "team-a"), e.nodeClass())
+	digest, err := manifest.ParseDigest(a.ManifestDigest)
+	if err != nil {
+		t.Fatalf("answer %+v: %v", a, err)
+	}
+	key, _ := compilekey.ParseKey(podKey)
+	name := compilekey.Tree{Namespace: "team-a", ServiceAccount: "default", Revision: "hf-a", Key: key, Node: e.nodeClass(), Manifest: digest}.Name()
+	want := v1alpha1.NodeCaptureStatus{PodUID: "pod-1", Phase: v1alpha1.CaptureDone, NewFiles: 2, Name: name, ManifestDigest: a.ManifestDigest, Files: 2, Bytes: int64(len("compiled graphcubin"))}
+	if a != want {
+		t.Errorf("answer = %+v, want %+v", a, want)
+	}
+	if trees, _ := e.trees.Scan(); len(trees) != 1 || trees[0].Name != name || trees[0].Manifest != digest {
+		t.Errorf("trees on disk = %+v, want %s with its marker", trees, name)
+	}
+}
+
+func TestNewVolumeIsSeededFromTheListedTree(t *testing.T) {
+	e := newEnv(t)
+	a := e.captured()
+
+	e.publish(e.compileReq("team-a", "pod-2"))
+	want := map[string]string{}
+	for p, c := range engineFiles {
+		if !strings.HasPrefix(p, "vllm/modelinfos/") {
+			want[p] = c
+		}
+	}
+	if got := e.readVolume("pod-2"); !maps.Equal(got, want) {
+		t.Errorf("pod-2's volume holds %v, want the tree %v", got, want)
+	}
+	if s := e.seedOf("pod-2"); s != a.Name {
+		t.Errorf("seed = %q, want %s", s, a.Name)
+	}
+
+	hit := e.srv.Capture(request("pod-2", "team-a"), e.nodeClass())
+	if want := (v1alpha1.NodeCaptureStatus{PodUID: "pod-2", Phase: v1alpha1.CaptureDone, Seed: a.Name}); hit != want {
+		t.Errorf("answer for a pod that wrote nothing new = %+v, want %+v", hit, want)
+	}
+	e.writeVolume("pod-2", map[string]string{"triton/NEW/k.cubin": "recompiled"})
+	stale := e.srv.Capture(request("pod-2", "team-a"), e.nodeClass())
+	if want := (v1alpha1.NodeCaptureStatus{PodUID: "pod-2", Phase: v1alpha1.CaptureDone, Seed: a.Name, NewFiles: 1}); stale != want {
+		t.Errorf("answer for a pod that compiled again = %+v, want %+v", stale, want)
+	}
+}
+
+// The agent computes the tree's name from what the kubelet and the volume say and its own node class, so an entry
+// copies only into a pod of its own scope and key, on a node of its own class.
+func TestNewVolumeStartsEmptyUnlessTheEntryIsThePods(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(e *env, req *csi.NodePublishVolumeRequest)
+	}{
+		{"another service account", func(e *env, r *csi.NodePublishVolumeRequest) { r.VolumeContext[attrServiceAccount] = "other" }},
+		{"another key", func(e *env, r *csi.NodePublishVolumeRequest) {
+			r.VolumeContext["compileKey"] = "sha256:" + strings.Repeat("1", 64)
+		}},
+		{"another driver major version", func(e *env, r *csi.NodePublishVolumeRequest) {
+			e.gpu = &v1alpha1.NodeGPU{Models: e.gpu.Models, DriverMajor: "580"}
+		}},
+		{"a GPU read that fails", func(e *env, r *csi.NodePublishVolumeRequest) { e.gpuErr = errors.New("unreadable") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.captured()
+			req := e.compileReq("team-a", "pod-2")
+			tc.change(e, req)
+			e.publish(req)
+			if got := e.readVolume("pod-2"); len(got) != 0 {
+				t.Errorf("pod-2's volume holds %v, want nothing", got)
+			}
+			if s := e.seedOf("pod-2"); s != "" {
+				t.Errorf("seed = %q, want empty", s)
+			}
+		})
+	}
+}
+
+// An entry that lies about its scope names a tree that is not on disk, since the name holds the scope.
+func TestEntryThatLiesAboutItsScopeSeedsNothing(t *testing.T) {
+	e := newEnv(t)
+	a := e.captured()
+	var nc v1alpha1.NodeCache
+	if err := e.nodes.Get(t.Context(), client.ObjectKey{Name: node}, &nc); err != nil {
+		t.Fatal(err)
+	}
+	forged := nc.Spec.CompileCaches[0]
+	forged.ServiceAccount = "other"
+	nc.Spec.CompileCaches = []v1alpha1.NodeCompileCache{forged}
+	if err := e.nodes.Update(t.Context(), &nc); err != nil {
+		t.Fatal(err)
+	}
+	req := e.compileReq("team-a", "pod-2")
+	req.VolumeContext[attrServiceAccount] = "other"
+	e.publish(req)
+	if got := e.readVolume("pod-2"); len(got) != 0 {
+		t.Errorf("a pod of service account other got %v from %s, captured for default", got, a.Name)
+	}
+}
+
+func TestCaptureRefusesARequestTheVolumeDoesNotMatch(t *testing.T) {
+	e := newEnv(t)
+	e.publish(e.compileReq("team-a", "pod-1"))
+	e.writeVolume("pod-1", engineFiles)
+	for _, tc := range []struct {
+		name   string
+		change func(r *v1alpha1.NodeCapture)
+	}{
+		{"another namespace", func(r *v1alpha1.NodeCapture) { r.Namespace = "team-c" }},
+		{"another service account", func(r *v1alpha1.NodeCapture) { r.ServiceAccount = "other" }},
+		{"another revision", func(r *v1alpha1.NodeCapture) { r.Revision = "hf-b" }},
+		{"another pod key", func(r *v1alpha1.NodeCapture) { r.PodKey = "sha256:" + strings.Repeat("1", 64) }},
+		{"a pod with no volume here", func(r *v1alpha1.NodeCapture) { r.PodUID = "pod-9" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := request("pod-1", "team-a")
+			tc.change(&req)
+			a := e.srv.Capture(req, e.nodeClass())
+			if a.Phase != v1alpha1.CaptureRefused || a.PodUID != req.PodUID || a.Name != "" || a.Message == "" {
+				t.Errorf("answer = %+v, want Refused with a message", a)
+			}
+			t.Log(a.Message)
+			if trees, _ := e.trees.Scan(); len(trees) != 0 {
+				t.Errorf("a refused request stored %+v", trees)
+			}
+		})
+	}
+}
+
+func TestCaptureRefusesAVolumeWithASymlink(t *testing.T) {
+	e := newEnv(t)
+	e.publish(e.compileReq("team-a", "pod-1"))
+	e.writeVolume("pod-1", engineFiles)
+	if err := os.Symlink("/etc/passwd", filepath.Join(e.compileTarget("pod-1", "modelwarm-compile-cache"), "triton", "QWERTY", "x")); err != nil {
+		t.Fatal(err)
+	}
+	if a := e.srv.Capture(request("pod-1", "team-a"), e.nodeClass()); a.Phase != v1alpha1.CaptureRefused {
+		t.Errorf("answer = %+v, want Refused", a)
+	}
+}
+
+func TestCaptureAfterUnpublishIsRefused(t *testing.T) {
+	e := newEnv(t)
+	e.publish(e.compileReq("team-a", "pod-1"))
+	e.writeVolume("pod-1", engineFiles)
+	e.unpublishTarget(e.compileTarget("pod-1", "modelwarm-compile-cache"))
+	if a := e.srv.Capture(request("pod-1", "team-a"), e.nodeClass()); a.Phase != v1alpha1.CaptureRefused {
+		t.Errorf("answer = %+v, want Refused", a)
+	}
+}
+
+// A tree that does not copy loses its marker, so the publish fails once, and the kubelet's next try starts empty.
+func TestTreeThatDoesNotCopyIsDiscarded(t *testing.T) {
+	e := newEnv(t)
+	a := e.captured()
+	if err := os.Remove(filepath.Join(e.root, "compile", a.Name, "tree", "triton", "QWERTY", "triton_poi_fused_0.cubin")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.srv.NodePublishVolume(t.Context(), e.compileReq("team-a", "pod-2")); status.Code(err) != codes.Internal {
+		t.Fatalf("publish from a broken tree: err = %v, want Internal", err)
+	}
+	e.wantNoScratch("pod-2")
+	e.publish(e.compileReq("team-a", "pod-2"))
+	if got := e.readVolume("pod-2"); len(got) != 0 {
+		t.Errorf("pod-2's volume holds %v after the broken tree was discarded, want nothing", got)
+	}
+	if trees, _ := e.trees.Scan(); len(trees) != 1 || !trees[0].Manifest.IsZero() {
+		t.Errorf("trees = %+v, want the broken one without its marker", trees)
+	}
 }

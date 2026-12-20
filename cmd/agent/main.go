@@ -32,6 +32,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/compile"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/csi"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/nodecache"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/nvidia"
@@ -106,6 +107,10 @@ func run(o options) error {
 		return err
 	}
 	defer st.Close()
+	trees, err := compile.Open(o.storeDir)
+	if err != nil {
+		return err
+	}
 	// Read before a probe writes its file there.
 	diskProbed := nodecache.DiskProbed(o.storeDir)
 
@@ -167,13 +172,15 @@ func run(o options) error {
 		}
 		warmer = w
 	}
+	gpu := func() (*v1alpha1.NodeGPU, error) { return nvidia.Read(nvidia.Dir) }
 	plugin := csi.New(st, mgr.GetClient(), csi.Kernel{}, warmer, func() { r.Wake() },
-		csi.Config{NodeName: o.nodeName, StoreDir: o.storeDir, KubeletDir: o.kubeletDir, CompileVolumeBytes: o.compileVolumeBytes, Version: version},
+		csi.Config{NodeName: o.nodeName, StoreDir: o.storeDir, KubeletDir: o.kubeletDir, CompileVolumeBytes: o.compileVolumeBytes,
+			Trees: trees, GPU: gpu, Version: version},
 		ctrl.Log.WithName("csi"))
 	r = nodecache.New(ctx, mgr.GetClient(), mgr.GetAPIReader(), st, mirror, nodecache.Config{
 		NodeName: o.nodeName, Workers: o.workers, InUse: plugin.InUse, Namespace: o.namespace, HF: origin,
 		ProbeDisk: func() (int64, error) { return nodecache.ProbeDisk(o.storeDir) }, DiskProbed: diskProbed,
-		GPU: func() (*v1alpha1.NodeGPU, error) { return nvidia.Read(nvidia.Dir) },
+		GPU: gpu,
 	}, time.Now)
 	metrics.Registry.MustRegister(r)
 	if err := r.SetupWithManager(mgr); err != nil {

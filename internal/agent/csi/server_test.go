@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/compile"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/dir"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/store"
@@ -53,26 +54,50 @@ func (k *fakeKernel) BindReadOnly(source, target string) error {
 	return nil
 }
 
-func (k *fakeKernel) MountNewVolume(image, target string) error {
+// MountNewVolume uses target itself as the new filesystem, which fill writes before it counts as mounted.
+func (k *fakeKernel) MountNewVolume(image, target string, fill func(*os.File) error) error {
 	if k.failVolume != nil {
 		return k.failVolume
 	}
 	if _, err := os.Stat(image); err != nil {
 		return err
 	}
+	root, err := os.Open(target)
+	if err != nil {
+		return err
+	}
+	err = fill(root)
+	root.Close()
+	if err != nil {
+		// The real filesystem goes with its descriptor.
+		return errors.Join(err, emptyDir(target))
+	}
 	k.volumes++
 	k.table = append(k.table, mountEntry{dev: fmt.Sprintf("7:%d", k.volumes), root: "/", mountPoint: target, source: fmt.Sprintf("/dev/loop%d", k.volumes)})
 	return nil
 }
 
+// Unmount leaves the empty directory that was under a compile cache volume.
 func (k *fakeKernel) Unmount(target string) error {
 	for i := len(k.table) - 1; i >= 0; i-- {
 		if k.table[i].mountPoint == target {
+			if k.table[i].isCompileVolume() {
+				if err := emptyDir(target); err != nil {
+					return err
+				}
+			}
 			k.table = append(k.table[:i], k.table[i+1:]...)
 			return nil
 		}
 	}
 	return fmt.Errorf("unmount %s: not mounted", target)
+}
+
+func emptyDir(dir string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	return os.Mkdir(dir, 0o750)
 }
 
 func (k *fakeKernel) MountInfo() ([]byte, error) {
@@ -114,6 +139,10 @@ type env struct {
 	nodes    client.Client
 	kubelet  string
 	rev      manifest.RevisionName
+	trees    *compile.Store
+	// gpu and gpuErr are what the node's GPU read gives.
+	gpu    *v1alpha1.NodeGPU
+	gpuErr error
 }
 
 // volumeBytes is the size of the compile cache volumes in the tests.
@@ -143,7 +172,12 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, root: root, st: st, kernel: newFakeKernel(), warmer: &recordingWarmer{}, kubelet: filepath.Join(t.TempDir(), "kubelet")}
+	trees, err := compile.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &env{t: t, root: root, st: st, kernel: newFakeKernel(), warmer: &recordingWarmer{}, kubelet: filepath.Join(t.TempDir(), "kubelet"),
+		trees: trees, gpu: &v1alpha1.NodeGPU{Models: []string{"NVIDIA A10G"}, DriverMajor: "570"}}
 	e.rev, _ = manifest.ParseRevisionName("hf-a")
 	if err := st.Ensure(t.Context(), e.rev, m, dir.New(src), store.EnsureOptions{Workers: 1}); err != nil {
 		t.Fatal(err)
@@ -167,7 +201,8 @@ func newEnv(t *testing.T) *env {
 // newServer is a Server over the env's store, kernel and NodeCache: a second one is the agent after a restart.
 func (e *env) newServer() *Server {
 	return New(e.st, e.nodes, e.kernel, e.warmer, func() { e.notified++ },
-		Config{NodeName: node, StoreDir: e.root, KubeletDir: e.kubelet, CompileVolumeBytes: volumeBytes, Version: "test"}, logr.Discard())
+		Config{NodeName: node, StoreDir: e.root, KubeletDir: e.kubelet, CompileVolumeBytes: volumeBytes, Trees: e.trees,
+			GPU: func() (*v1alpha1.NodeGPU, error) { return e.gpu, e.gpuErr }, Version: "test"}, logr.Discard())
 }
 
 func (e *env) target(pod string) string {

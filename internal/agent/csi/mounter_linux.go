@@ -38,8 +38,9 @@ func (Kernel) BindReadOnly(source, target string) error {
 // MountNewVolume makes the filesystem with mke2fs, without a journal, since a crash loses the volume anyway, and with no
 // blocks reserved for root, so the cap is the same for every user. orphan_file is off because Linux mounts it
 // read-write only from 5.15, and the agent supports 5.12. Like BindReadOnly, it attaches the mount only once its root is
-// open to every user, so neither the kubelet nor the pod ever sees it otherwise.
-func (Kernel) MountNewVolume(image, target string) error {
+// open to every user and fill has written it, so neither the kubelet nor the pod ever sees it otherwise. A mount that is
+// never attached goes when its descriptor is closed.
+func (Kernel) MountNewVolume(image, target string, fill func(root *os.File) error) error {
 	out, err := exec.Command("mke2fs", "-q", "-F", "-t", "ext4", "-O", "^has_journal,^orphan_file", "-m", "0", image).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("mke2fs %s: %w: %s", image, err, bytes.TrimSpace(out))
@@ -66,14 +67,20 @@ func (Kernel) MountNewVolume(image, target string) error {
 		return fmt.Errorf("mount %s: %w", loop.Name(), err)
 	}
 	defer unix.Close(mfd)
-	root, err := unix.Openat(mfd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	fd, err := unix.Openat(mfd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("open the root of %s: %w", loop.Name(), err)
 	}
-	err = unix.Fchmod(root, 0o777)
-	unix.Close(root)
+	root := os.NewFile(uintptr(fd), loop.Name())
+	err = root.Chmod(0o777)
 	if err != nil {
+		root.Close()
 		return fmt.Errorf("open the root of %s to every user: %w", loop.Name(), err)
+	}
+	err = fill(root)
+	root.Close()
+	if err != nil {
+		return err
 	}
 	if err := unix.MoveMount(mfd, "", unix.AT_FDCWD, target, unix.MOVE_MOUNT_F_EMPTY_PATH); err != nil {
 		return fmt.Errorf("attach %s at %s: %w", loop.Name(), target, err)
