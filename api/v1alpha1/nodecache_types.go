@@ -32,9 +32,13 @@ type NodeRevision struct {
 	// +required
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`
 	Name string `json:"name"`
-	// AuthorizedNamespaces may mount this revision. The CSI driver checks it at mount time.
+	// AuthorizedNamespaces may mount this revision. The CSI driver checks it at mount time. Placement copies it from
+	// the revision's status, so it has the same bound, 128 (MaxAuthorizedNamespaces).
 	// +optional
 	// +listType=set
+	// +kubebuilder:validation:MaxItems=128
+	// +kubebuilder:validation:items:MaxLength=63
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`
 	AuthorizedNamespaces []string `json:"authorizedNamespaces,omitempty"`
 	// Warm is OnMount when some ModelCache that placed the revision on this node asks for OnMount. The agent then
 	// reads the files into the page cache when a pod mounts them.

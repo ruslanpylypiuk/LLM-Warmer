@@ -766,3 +766,100 @@ func (e *env) revoke(secret string) {
 		e.t.Fatal(err)
 	}
 }
+
+// full binds a qwen cache in each of n namespaces and returns the revision they share. Its reconciler's status patches
+// of a revision are refused, as the API server refuses them, when they carry more than MaxAuthorizedNamespaces; refused
+// counts them.
+func (e *env) full(n int) (rev string, refused *int) {
+	e.t.Helper()
+	refused = new(int)
+	e.r.Client = interceptor.NewClient(e.c.(client.WithWatch), interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
+			if r, ok := obj.(*v1alpha1.ModelRevision); ok && len(r.Status.AuthorizedNamespaces) > v1alpha1.MaxAuthorizedNamespaces {
+				*refused++
+				return apierrors.NewInvalid(schema.GroupKind{Group: v1alpha1.GroupVersion.Group, Kind: "ModelRevision"}, r.Name, field.ErrorList{
+					field.TooMany(field.NewPath("status", "authorizedNamespaces"), len(r.Status.AuthorizedNamespaces), v1alpha1.MaxAuthorizedNamespaces),
+				})
+			}
+			return c.SubResource(sub).Patch(ctx, obj, p, opts...)
+		},
+	})
+	for i := range n {
+		ns := fmt.Sprintf("team-%03d", i)
+		e.apply(newCache(ns, "qwen", qwen, ""))
+		e.mustReconcile(ns, "qwen")
+	}
+	return e.cache("team-000", "qwen").Status.ResolvedRevision, refused
+}
+
+// A revision holds at most MaxAuthorizedNamespaces namespaces. A cache in one more namespace says so in its status and
+// waits, without a write the API server would refuse, while the namespaces already in keep the revision. It binds once
+// one of them leaves.
+func TestACacheWaitsWhileItsRevisionHasNoRoomForItsNamespace(t *testing.T) {
+	e := newEnv(t)
+	rev, refused := e.full(v1alpha1.MaxAuthorizedNamespaces)
+	before := e.revision(rev).Status.AuthorizedNamespaces
+
+	e.apply(newCache("team-late", "qwen", qwen, ""))
+	for range 2 {
+		if res, err := e.reconcile("team-late", "qwen"); err != nil || res.RequeueAfter != AccessRetryInterval {
+			t.Fatalf("result %+v, err %v; want a quiet requeue after %v", res, err, AccessRetryInterval)
+		}
+	}
+	c := e.cache("team-late", "qwen")
+	if cond := resolved(t, c); cond.Status != metav1.ConditionFalse || cond.Reason != ReasonTooManyNamespaces || !strings.Contains(cond.Message, fmt.Sprint(v1alpha1.MaxAuthorizedNamespaces)) {
+		t.Errorf("Resolved = %s/%s: %q, want False/%s naming the limit", cond.Status, cond.Reason, cond.Message, ReasonTooManyNamespaces)
+	}
+	if c.Status.ResolvedRevision != "" {
+		t.Errorf("resolvedRevision = %q, want none while its namespace cannot use it", c.Status.ResolvedRevision)
+	}
+	if *refused != 0 {
+		t.Errorf("%d writes refused, want none attempted", *refused)
+	}
+	if got := e.revision(rev).Status.AuthorizedNamespaces; !slices.Equal(got, before) {
+		t.Errorf("authorizedNamespaces changed to %d entries, want the %d already in kept", len(got), len(before))
+	}
+
+	if err := e.c.Delete(e.ctx, e.cache("team-000", "qwen")); err != nil {
+		t.Fatal(err)
+	}
+	e.sweep(rev)
+	e.mustReconcile("team-late", "qwen")
+	if c := e.cache("team-late", "qwen"); c.Status.ResolvedRevision != rev || resolved(t, c).Status != metav1.ConditionTrue {
+		t.Errorf("after team-000 left: resolvedRevision %q, Resolved %s; want %s and True", c.Status.ResolvedRevision, resolved(t, c).Status, rev)
+	}
+	if got := e.revision(rev).Status.AuthorizedNamespaces; len(got) != v1alpha1.MaxAuthorizedNamespaces || !slices.Contains(got, "team-late") {
+		t.Errorf("authorizedNamespaces has %d entries, team-late in it: %v; want %d with team-late", len(got), slices.Contains(got, "team-late"), v1alpha1.MaxAuthorizedNamespaces)
+	}
+}
+
+// The last free place goes to another namespace between the read that found it and the write that would take it. The
+// API server refuses the write once, and the next reconcile settles on TooManyNamespaces without writing again.
+func TestACacheThatLosesTheLastPlaceStopsWriting(t *testing.T) {
+	e := newEnv(t)
+	rev, refused := e.full(v1alpha1.MaxAuthorizedNamespaces - 1)
+	e.apply(newCache("team-late", "qwen", qwen, ""), newCache("team-rival", "qwen", qwen, ""))
+	rival := true
+	e.afterWrite = func() {
+		if rival {
+			rival = false
+			e.mustReconcile("team-rival", "qwen")
+		}
+	}
+	if _, err := e.reconcile("team-late", "qwen"); err == nil {
+		t.Fatal("reconcile succeeded, want the refusal back")
+	}
+	e.afterWrite = nil
+	if res, err := e.reconcile("team-late", "qwen"); err != nil || res.RequeueAfter != AccessRetryInterval {
+		t.Fatalf("next reconcile: result %+v, err %v; want a quiet requeue after %v", res, err, AccessRetryInterval)
+	}
+	if c := e.cache("team-late", "qwen"); c.Status.ResolvedRevision != "" || resolved(t, c).Reason != ReasonTooManyNamespaces {
+		t.Errorf("resolvedRevision %q, Resolved reason %s; want none and %s", c.Status.ResolvedRevision, resolved(t, c).Reason, ReasonTooManyNamespaces)
+	}
+	if *refused != 1 {
+		t.Errorf("%d writes refused, want 1", *refused)
+	}
+	if got := e.revision(rev).Status.AuthorizedNamespaces; len(got) != v1alpha1.MaxAuthorizedNamespaces || !slices.Contains(got, "team-rival") {
+		t.Errorf("authorizedNamespaces has %d entries; want %d with team-rival", len(got), v1alpha1.MaxAuthorizedNamespaces)
+	}
+}

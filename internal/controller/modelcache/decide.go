@@ -24,13 +24,17 @@ const (
 	ReasonNotFound     = "NotFound"
 	ReasonRateLimited  = "RateLimited"
 	ReasonError        = "Error"
+	// ReasonTooManyNamespaces says the revision is already authorized for v1alpha1.MaxAuthorizedNamespaces other
+	// namespaces, so this one cannot be added.
+	ReasonTooManyNamespaces = "TooManyNamespaces"
 )
 
 // RecheckInterval is how often a resolved cache proves its access to the origin again.
 const RecheckInterval = 24 * time.Hour
 
-// AccessRetryInterval paces retries after Unauthorized or NotFound. Only the user can fix those (a token, a repo
-// name), and Secrets are deliberately not watched, so a fast back-off would just hammer the origin.
+// AccessRetryInterval paces retries after Unauthorized, NotFound or TooManyNamespaces. Only the user can fix those (a
+// token, a repo name, a cache in another namespace), and Secrets are deliberately not watched, so a fast back-off would
+// just hammer the origin.
 const AccessRetryInterval = 10 * time.Minute
 
 // resolution is what the origin said about one cache, asked with that cache's own token.
@@ -155,6 +159,15 @@ func decide(o observed) plan {
 		return fail(fmt.Errorf("ModelRevision %s exists with a different source or manifest", name))
 	}
 	if o.existing == nil || !slices.Contains(o.existing.Status.AuthorizedNamespaces, c.Namespace) {
+		// The API server refuses a namespace past the bound, so the cache does not bind to a full revision: adding its
+		// namespace would fail on every retry, and its pods could not mount the revision anyway.
+		if o.existing != nil && len(o.existing.Status.AuthorizedNamespaces) >= v1alpha1.MaxAuthorizedNamespaces {
+			setResolved(metav1.ConditionFalse, ReasonTooManyNamespaces, fmt.Sprintf(
+				"ModelRevision %s is already authorized for %d namespaces, the most one revision allows; this cache can use it once one of them stops using it",
+				name, v1alpha1.MaxAuthorizedNamespaces))
+			st.ResolvedRevision, st.TotalBytes = "", 0
+			return plan{status: st, requeueAfter: AccessRetryInterval}
+		}
 		p.authorize = name
 	}
 	st.ResolvedRevision, st.Commit, st.TotalBytes = name, o.res.commit, m.Size()

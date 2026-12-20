@@ -77,10 +77,19 @@ type RevisionFile struct {
 	Digest string `json:"digest"`
 }
 
+// MaxAuthorizedNamespaces is the most namespaces one revision may be authorized for. The CRDs bound both
+// ModelRevision.status.authorizedNamespaces and NodeCache.spec.revisions[].authorizedNamespaces at it, so that the
+// largest NodeCache, 64 revisions each authorized for this many namespaces, fits in etcd's 1.5 MiB limit on an object.
+const MaxAuthorizedNamespaces = 128
+
 type ModelRevisionStatus struct {
-	// AuthorizedNamespaces lists the namespaces that proved origin access with their own token.
+	// AuthorizedNamespaces lists the namespaces that proved origin access with their own token, at most 128
+	// (MaxAuthorizedNamespaces).
 	// +optional
 	// +listType=set
+	// +kubebuilder:validation:MaxItems=128
+	// +kubebuilder:validation:items:MaxLength=63
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`
 	AuthorizedNamespaces []string `json:"authorizedNamespaces,omitempty"`
 	// +optional
 	Mirror *Mirror `json:"mirror,omitempty"`

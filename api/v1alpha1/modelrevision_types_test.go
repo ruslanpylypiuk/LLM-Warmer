@@ -2,6 +2,7 @@ package v1alpha1
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
+	"sigs.k8s.io/structured-merge-diff/v6/value"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 )
@@ -86,9 +88,12 @@ func TestManifestRejects(t *testing.T) {
 const (
 	// etcdLimit is the largest request etcd takes by default (--max-request-bytes), so the largest object it stores.
 	etcdLimit = 1536 << 10
-	// statusRoom is left for what the API server and the controller add later: metadata, and the status, which holds a
-	// few conditions, the mirror's URI, and one entry per authorized namespace.
+	// statusRoom is left for what the controller adds to a revision besides its authorized namespaces: the Mirrored
+	// condition, the mirror's URI, the origin's Secret, and the annotation GC sets.
 	statusRoom = 64 << 10
+	// namespaceName is the longest namespace name, a DNS-1123 label.
+	namespaceName = 63
+	dnsLabel      = `^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`
 )
 
 // expanding are characters that JSON writes as a 6-byte escape, \u00XX, and a managedFields key, which escapes that
@@ -99,14 +104,15 @@ var expanding = []rune("\x01\x02\x03\x04\x05\x06\x07\x0b\x0e\x0f\x10\x11\x12\x13
 type bounds struct {
 	MaxItems   int               `json:"maxItems"`
 	MaxLength  int               `json:"maxLength"`
+	Pattern    string            `json:"pattern"`
 	Items      *bounds           `json:"items"`
 	Properties map[string]bounds `json:"properties"`
 }
 
-// The largest ModelRevision the CRD admits, stored with the managedFields the API server records when the controller
-// creates it, fits in etcd with room left for its status.
-func TestLargestRevisionFitsInEtcd(t *testing.T) {
-	b, err := os.ReadFile("../../charts/modelwarm/crds/modelwarm.io_modelrevisions.yaml")
+// schemaOf reads the bounds of the generated CRD in file.
+func schemaOf(t *testing.T, file string) bounds {
+	t.Helper()
+	b, err := os.ReadFile("../../charts/modelwarm/crds/" + file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +128,53 @@ func TestLargestRevisionFitsInEtcd(t *testing.T) {
 	if err := yaml.Unmarshal(b, &crd); err != nil {
 		t.Fatal(err)
 	}
-	spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+	return crd.Spec.Versions[0].Schema.OpenAPIV3Schema
+}
+
+// namespaces returns n distinct namespace names of the longest length.
+func namespaces(n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf("%0*d", namespaceName, i)
+	}
+	return out
+}
+
+// namespaceBound checks the CRD's bounds on an authorizedNamespaces list and returns its maxItems, which must be
+// MaxAuthorizedNamespaces, where the controller stops adding namespaces. Without one, it fails with how few namespaces
+// already make size, the stored object's bytes with n namespaces in each such list, go past etcd's limit with room left.
+func namespaceBound(t *testing.T, list bounds, room int, size func(n int) int) int {
+	t.Helper()
+	if list.MaxItems == 0 {
+		n := 1
+		for size(n)+room <= etcdLimit {
+			n *= 2
+		}
+		t.Fatalf("the CRD does not bound authorizedNamespaces, and %d namespaces already make %d bytes with %d left for the rest, over etcd's %d",
+			n, size(n), room, etcdLimit)
+	}
+	if list.MaxItems != MaxAuthorizedNamespaces {
+		t.Errorf("the CRD bounds authorizedNamespaces at %d, the controller at MaxAuthorizedNamespaces, %d", list.MaxItems, MaxAuthorizedNamespaces)
+	}
+	if list.Items == nil || list.Items.MaxLength != namespaceName || list.Items.Pattern != dnsLabel {
+		t.Fatalf("authorizedNamespaces items are not DNS-1123 labels of at most %d characters, so one could take 6 bytes a character", namespaceName)
+	}
+	return list.MaxItems
+}
+
+// fitsInEtcd fails unless an object stored as size bytes leaves room in etcd.
+func fitsInEtcd(t *testing.T, size, room int) {
+	t.Helper()
+	if n := size + room; n > etcdLimit {
+		t.Errorf("with %d bytes left for the rest that makes %d, over etcd's %d", room, n, etcdLimit)
+	}
+}
+
+// The largest ModelRevision the CRD admits, stored with the managedFields the API server records when the controller
+// creates it and authorizes namespaces on it, fits in etcd with room left for the rest of its status.
+func TestLargestRevisionFitsInEtcd(t *testing.T) {
+	schema := schemaOf(t, "modelwarm.io_modelrevisions.yaml")
+	spec := schema.Properties["spec"]
 	files := spec.Properties["files"]
 	maxPath, maxRepo := files.Items.Properties["path"].MaxLength, spec.Properties["source"].Properties["huggingFace"].Properties["repo"].MaxLength
 	if files.MaxItems == 0 || maxPath == 0 || maxRepo == 0 {
@@ -157,21 +209,42 @@ func TestLargestRevisionFitsInEtcd(t *testing.T) {
 			managed.Insert(fieldpath.MakePathOrDie("spec", "files", key, f))
 		}
 	}
-	fields, err := managed.ToJSON()
+	specFields := managedEntry(t, managed, "")
+	size := func(n int) int {
+		rev.Status.AuthorizedNamespaces = namespaces(n)
+		authorized := fieldpath.NewSet(fieldpath.MakePathOrDie("status", "authorizedNamespaces"))
+		for _, ns := range rev.Status.AuthorizedNamespaces {
+			authorized.Insert(fieldpath.MakePathOrDie("status", "authorizedNamespaces", value.NewValueInterface(ns)))
+		}
+		rev.ManagedFields = []metav1.ManagedFieldsEntry{specFields, managedEntry(t, authorized, "status")}
+		return stored(t, rev)
+	}
+	n := namespaceBound(t, schema.Properties["status"].Properties["authorizedNamespaces"], statusRoom, size)
+	got := size(n)
+	t.Logf("%d files with %d-character paths and %d authorized namespaces take %d bytes", files.MaxItems, maxPath, n, got)
+	fitsInEtcd(t, got, statusRoom)
+}
+
+// managedEntry is the managedFields entry the API server records for the controller's update of fields, through
+// subresource when it is not empty.
+func managedEntry(t *testing.T, fields *fieldpath.Set, subresource string) metav1.ManagedFieldsEntry {
+	t.Helper()
+	b, err := fields.ToJSON()
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := metav1.Now()
-	rev.ManagedFields = []metav1.ManagedFieldsEntry{{
+	return metav1.ManagedFieldsEntry{
 		Manager: "modelwarm-controller", Operation: metav1.ManagedFieldsOperationUpdate, APIVersion: GroupVersion.String(),
-		Time: &now, FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(string(fields)),
-	}}
-	stored, err := json.Marshal(rev)
+		Time: &now, FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(string(b)), Subresource: subresource,
+	}
+}
+
+func stored(t *testing.T, obj any) int {
+	t.Helper()
+	b, err := json.Marshal(obj)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("%d files with %d-character paths take %d bytes", files.MaxItems, maxPath, len(stored))
-	if n := len(stored) + statusRoom; n > etcdLimit {
-		t.Errorf("with %d bytes for the status that makes %d, over etcd's %d", statusRoom, n, etcdLimit)
-	}
+	return len(b)
 }
