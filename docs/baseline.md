@@ -1,6 +1,6 @@
 # Phase 0 baseline: where vLLM cold-start time goes
 
-Measured on 14 Dec 2026 (arms a–h), 15 Dec 2026 (arms i and i0, ModelWarm itself) and 16 Dec 2026 (arms j and b2), using `hack/baseline/run.sh` and `mwctl coldstart`. Rerun with `hack/baseline/run.sh <arm> 5`, then summarize with `hack/baseline/summarize.py`.
+Measured on 14 Dec 2026 (arms a–h), 15 Dec 2026 (arms i and i0, ModelWarm itself) 16 Dec 2026 (arms j and b2) and 20 Dec 2026 (arms j3 and b3, the compile cache probe and the two-node test), using `hack/baseline/run.sh` and `mwctl coldstart`. Rerun with `hack/baseline/run.sh <arm> 5`, then summarize with `hack/baseline/summarize.py`.
 
 ## Setup
 
@@ -26,6 +26,8 @@ Measured on 14 Dec 2026 (arms a–h), 15 Dec 2026 (arms i and i0, ModelWarm itse
 | i0 | Arm i with `warm: None` | 3 | **147 s** (147–148) | — | 45.3 s | 102 s |
 | j | Arm i as a user writes it: only the annotation `modelwarm.io/cache` | 5 | **104 s** (104–105) | — | 1.7 s | 102 s |
 | b2 | Arm b again, right after arm j (`run.sh b 3`, results renamed) | 3 | **119 s** (118–119) | — | 14.3 s | 105 s |
+| j3 | Arm j again on 20 Dec, ModelWarm from `main` at `d22d962` (`SAVE_AS=j3 run.sh j 5`) | 5 | **105 s** (105–106) | — | 1.7 s | 103 s |
+| b3 | Arm b again, right after arm j3 (`SAVE_AS=b3 run.sh b 3`) | 3 | **120 s** (119–120) | — | 14.3 s | 106 s |
 
 \* In arm a the download leaves the files in page cache, so loading them reads from RAM.
 
@@ -73,6 +75,17 @@ Arm j is the pod a user would write. Compared with arm i, its manifest has no mo
 **It meets both halves of the MVP pass mark, with nothing to spare.** The median is 104 s (the mark is 104 s or less), with 104, 104, 104, 105 and 105 s. It is 15 s faster than S3 streaming measured the same day, and 16 s faster than arm b on 14 Dec (the mark is 15 s). Kubernetes timestamps have a resolution of one second, so read "15 s" as 14 to 16: by the timestamps in vLLM's own logs, the difference is 14.7 s. The arms did not alternate: the 3 runs of b2 followed the 5 of arm j. Weight loading, the part ModelWarm controls, went from 14.3 s to 1.7 s; nearly all of what is left is imports, compile and engine start.
 
 Checked live on the same node, not a timed run: a pod created while the node was still downloading waited in `ContainerCreating` and started when the download finished.
+
+## Arms j and b again (20 Dec)
+
+Arm j3 is arm j on gpu1 with ModelWarm from `main` at `d22d962`, and arm b3 is arm b right after it, in PR10's order: 5 runs of j3, then 3 of b3, not alternated, so that the two days compare. The page cache was dropped before every run, and in every j3 run the agent's reader read the 15.24 GB in 45.0 s before vLLM asked for it.
+
+**Nothing measurable changed since 16 Dec, and there is still no margin.** Arm j3's median is 105 s (105–106 s), and arm b3's is 120 s (119–120 s). Against PR10's mark, 105 s misses 104 s or less by 1 s, and the lead of 15 s meets 15 s or more with nothing to spare.
+
+- **The second is not in vLLM.** From container start to vLLM's last engine marker, by vLLM's own timestamps, arm j3 took 100.70 s (median, 100.59–101.22 s) and arm j 100.85 s (100.64–101.44 s). Every phase is within 0.2 s of 16 Dec.
+- **It is in the two Kubernetes ends.** Pod creation and the Ready condition have timestamps truncated to the second. The readiness probe, every 1 s, passed 0.59 s (median, 0.03–0.96 s) after vLLM logged `Application startup complete.`, against 0.33 s (0.18–0.60 s) on 16 Dec. `summarize.py` prints this probe lag per arm. A difference of 1 s is the resolution of the measurement, so arm j sits on the mark and falls on either side of it by chance.
+- **By vLLM's timestamps the lead over arm b is 14.6 s** (115.29 s against 100.70 s), and 14.0 s on 16 Dec by the same measure. 12.6 s of it is the weight load. The rest is the streamer's own setup, in `engine-other`.
+- **What limits arm j is vLLM's own start.** ModelWarm's part, the weight load, is 1.7 s: 15.24 GB from page cache. The other 103 s are imports (24.7 s), compile (22.2 s), engine init (23.4 s) and the rest of vLLM's start (28.7 s). No placement of weights shortens them. A margin needs the next parts of the start path. The compile cache took 15 s off this start in CC0 (105 s to 90 s, one run each).
 
 ## Compile cache probe (CC0, 20 Dec)
 
