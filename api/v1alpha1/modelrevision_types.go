@@ -77,6 +77,10 @@ type RevisionFile struct {
 	Digest string `json:"digest"`
 }
 
+// MaxAuthorizedNamespaces is the most namespaces one revision may be authorized for, so that the largest NodeCache, 64
+// revisions each authorized for this many namespaces, fits in etcd's 1.5 MiB limit on an object.
+const MaxAuthorizedNamespaces = 128
+
 type ModelRevisionStatus struct {
 	// AuthorizedNamespaces lists the namespaces that proved origin access with their own token.
 	// +optional
