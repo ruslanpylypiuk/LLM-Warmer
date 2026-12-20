@@ -22,7 +22,6 @@ const (
 	secretName = 253
 
 	dnsSubdomain = `^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`
-	gpuModel     = `^[!-~]([ -~]{0,94}[!-~])?$`
 )
 
 // The largest NodeCache the CRD admits, stored with the managedFields its three writers' requests record, fits in etcd
@@ -55,10 +54,14 @@ func TestLargestNodeCacheFitsInEtcd(t *testing.T) {
 	pod := textBound(t, "spec.compileCaches[].capturedFrom.pod", entry["capturedFrom"].Properties["pod"], dnsSubdomain)
 	message := textBound(t, "status.captures[].message", status.Properties["captures"].Items.Properties["message"], "")
 	gpu := status.Properties["gpu"].Properties["models"]
-	if gpu.MaxItems == 0 {
-		t.Fatal("the CRD does not bound status.gpu.models")
+	listBound(t, "status.gpu.models", gpu, MaxGPUModels)
+	model := textBound(t, "status.gpu.models[]", *gpu.Items, GPUModelPattern)
+	if model != MaxGPUModelLength {
+		t.Fatalf("the CRD bounds status.gpu.models[] at %d characters, MaxGPUModelLength at %d", model, MaxGPUModelLength)
 	}
-	model := textBound(t, "status.gpu.models[]", *gpu.Items, gpuModel)
+	if got := status.Properties["gpu"].Properties["driverMajor"].Pattern; got != DriverMajorPattern {
+		t.Fatalf("status.gpu.driverMajor has pattern %q, DriverMajorPattern is %q", got, DriverMajorPattern)
+	}
 
 	node := strings.Repeat("n", nodeName)
 	nodeUID := types.UID("8e0a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8")

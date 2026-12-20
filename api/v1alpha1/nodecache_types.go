@@ -222,6 +222,16 @@ type NodeCacheStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
+// The bounds on NodeCache.status.gpu. The agent checks what it read against them before it writes, because the API
+// server refuses a status patch that breaks one, and with it every other field of the patch.
+const (
+	MaxGPUModels      = 8
+	MaxGPUModelLength = 96
+	// GPUModelPattern is printable ASCII with no space at either end.
+	GPUModelPattern    = `^[!-~]([ -~]{0,94}[!-~])?$`
+	DriverMajorPattern = `^[1-9][0-9]{0,3}$`
+)
+
 // NodeGPU is what the agent reads from /proc/driver/nvidia.
 type NodeGPU struct {
 	// Models is the sorted set of the node's GPU model names, such as "NVIDIA A10G".

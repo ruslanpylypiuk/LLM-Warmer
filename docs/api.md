@@ -132,8 +132,9 @@ The agent writes status at most once every 5 seconds while any fetch runs. Other
 | `revisions[].fetchSeconds` | How long the last fetch took. After an agent restart, this covers only the resumed part. |
 | `revisions[].inUse` | How many pods mount the revision, counting the reader that warms it while it runs. The agent reads the mounts from the node's mount table and the readers from its watch on them, on every pass, so it survives an agent restart. |
 | `revisions[].message` | A human-readable reason for `Pending` and `Failed`. |
-| `gpu.models` | The sorted set of the node's GPU model names, at most 8 of 96 printable ASCII characters, from `/proc/driver/nvidia/gpus/*/information`. The node's part of a compile cache's key. Absent without an NVIDIA driver. |
-| `gpu.driverMajor` | The NVIDIA driver's major version, from `/proc/driver/nvidia/version`: `570` for driver 570.86.15. No leading zero. |
+| `gpu` | The node's part of a compile cache's key. The agent reads it from `/proc/driver/nvidia` on every pass, so a driver reloaded under a running agent shows within 30 seconds. Absent on a node without an NVIDIA driver, and on one whose files do not read or break the bounds below. The agent then logs why, and writes the rest of the status. |
+| `gpu.models` | The sorted set of the node's GPU model names, at most 8 of 96 printable ASCII characters, from the `Model` line of each `/proc/driver/nvidia/gpus/*/information`. A node with eight A10Gs reports one model. MIG instances are not listed there, so a node in MIG mode reports the model of its physical GPUs. |
+| `gpu.driverMajor` | The NVIDIA driver's major version, from the `NVRM version` line of `/proc/driver/nvidia/version`: `570` for driver 570.86.15. No leading zero. |
 | `compileCaches[]` | One entry per `spec.compileCaches[]`, keyed by `name`. |
 | `compileCaches[].phase` | `Ready`: the tree is on disk with its completion marker, and its name is the one this node computes for it. `Missing` otherwise, as after a wiped disk or a new driver major version. |
 | `compileCaches[].bytes` | The size of a `Ready` tree's files. |
@@ -147,7 +148,7 @@ The agent writes status at most once every 5 seconds while any fetch runs. Other
 
 ### Compile cache
 
-[Decision 0003](decisions/0003-compile-cache.md) designs the compile cache. In this version the API has its fields, and nothing reads or writes them yet. A namespace opts in with `ModelCache.spec.compileCache: Capture`. Each of its engine pods then gets a private writable volume, seeded with a tree that an earlier pod of the same namespace, service account and key left on that node. Before the pod takes traffic, the controller asks the node's agent, in `spec.captures`, to store the volume as a tree, and lists the tree in `spec.compileCaches` once the agent answers in `status.captures`. A tree never leaves its node, its namespace or its service account.
+[Decision 0003](decisions/0003-compile-cache.md) designs the compile cache. In this version the agent reports `status.gpu`, and nothing reads or writes the other fields yet. A namespace opts in with `ModelCache.spec.compileCache: Capture`. Each of its engine pods then gets a private writable volume, seeded with a tree that an earlier pod of the same namespace, service account and key left on that node. Before the pod takes traffic, the controller asks the node's agent, in `spec.captures`, to store the volume as a tree, and lists the tree in `spec.compileCaches` once the agent answers in `status.captures`. A tree never leaves its node, its namespace or its service account.
 
 The API server checks the shapes and these rules: `compileNamespaces` is a subset of `authorizedNamespaces`; a namespace holds at most 8 entries on a node; one entry per namespace, service account, revision and pod key; entries, requests and answers never change; an answer's fields match its phase; and `gpu.models` is sorted. It does not check that a name is the hash it claims to be.
 
