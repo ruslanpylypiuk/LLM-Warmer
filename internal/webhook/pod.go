@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path"
 	"slices"
+	"strings"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -25,6 +26,7 @@ import (
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/compilekey"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/modelcache"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/placement"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 )
 
 const (
@@ -111,6 +113,9 @@ func (p *Pods) admit(ctx context.Context, pod *corev1.Pod) error {
 			return err
 		}
 	}
+	if err := checkWritable(pod); err != nil {
+		return err
+	}
 	for _, v := range pod.Spec.Volumes {
 		if !isModelVolume(v) {
 			continue
@@ -123,6 +128,30 @@ func (p *Pods) admit(ctx context.Context, pod *corev1.Pod) error {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// checkWritable refuses the writable model volumes that the CSI driver refuses at mount whatever the cluster holds. A
+// pod with one would wait in ContainerCreating for good, and with two the driver would make the first volume for it.
+func checkWritable(pod *corev1.Pod) error {
+	var names []string
+	for _, v := range pod.Spec.Volumes {
+		if !isModelVolume(v) || ptr.Deref(v.CSI.ReadOnly, false) {
+			continue
+		}
+		rev := v.CSI.VolumeAttributes[v1alpha1.CSIRevisionAttribute]
+		if _, err := manifest.ParseRevisionName(rev); err != nil {
+			return fmt.Errorf("volume %s: volume attribute %q: %w", v.Name, v1alpha1.CSIRevisionAttribute, err)
+		}
+		if _, err := compilekey.VolumeKey(v.CSI.VolumeAttributes); err != nil {
+			return fmt.Errorf("volume %s: %w", v.Name, err)
+		}
+		names = append(names, v.Name)
+	}
+	if len(names) > 1 {
+		return fmt.Errorf("volumes %s and %s are read-write, and a pod has at most one compile cache volume",
+			strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
 	}
 	return nil
 }

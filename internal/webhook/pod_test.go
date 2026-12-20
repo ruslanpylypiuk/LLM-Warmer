@@ -386,8 +386,12 @@ func TestDenied(t *testing.T) {
 	volume := func(v corev1.Volume) func(*corev1.Pod) {
 		return func(p *corev1.Pod) { p.Spec.Volumes = append(p.Spec.Volumes, v) }
 	}
-	unset := modelVolume("m", revA)
+	unset := writable("m", revA)
 	unset.CSI.ReadOnly = nil
+	keyless := writable("m", revC)
+	delete(keyless.CSI.VolumeAttributes, "compileKey")
+	badKey := writable("m", revC)
+	badKey.CSI.VolumeAttributes["compileKey"] = "../../etc"
 	for _, tc := range []struct {
 		name string
 		pod  *corev1.Pod
@@ -426,6 +430,19 @@ func TestDenied(t *testing.T) {
 			`no ModelCache of revision "` + revE + `" with compileCache: Capture and CompileCache=True`},
 		{"hand-written read-write volume of a cache being deleted", annotated(nil, volume(writable("m", revF))),
 			`no ModelCache of revision "` + revF + `" with compileCache: Capture and CompileCache=True`},
+		// The CSI driver refuses these whatever the cluster holds, so the pod would wait in ContainerCreating for good.
+		{"hand-written read-write volume without a compile key", annotated(nil, volume(keyless)),
+			`volume m: model volumes are read-only: set readOnly: true on the csi volume, or the "compileKey" attribute on a compile cache volume`},
+		{"hand-written read-write volume with a malformed compile key", annotated(nil, volume(badKey)),
+			`volume m: volume attribute "compileKey": compilekey: "../../etc" is not a pod key`},
+		{"hand-written read-write volume without a revision", annotated(nil, volume(writable("m", ""))),
+			`volume m: volume attribute "revision": manifest: invalid revision name ""`},
+		{"hand-written read-write volume of a malformed revision", annotated(nil, volume(writable("m", "../hf-a"))),
+			`volume m: volume attribute "revision": manifest: invalid revision name "../hf-a"`},
+		{"two hand-written read-write volumes", annotated(nil, volume(writable("m", revC)), volume(writable("n", revC))),
+			"volumes m and n are read-write, and a pod has at most one compile cache volume"},
+		{"a hand-written read-write volume beside the webhook's", annotated(cache("qwen-cc"), volume(writable("m", revC))),
+			"volumes m and modelwarm-compile-cache are read-write, and a pod has at most one compile cache volume"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resp, _ := admit(t, cluster(t), "team-a", mustJSON(t, tc.pod))
@@ -439,9 +456,11 @@ func TestDenied(t *testing.T) {
 	}
 }
 
+// writable is a compile cache volume as a pod's author could write it, with a well-formed key.
 func writable(name, rev string) corev1.Volume {
 	v := modelVolume(name, rev)
 	v.CSI.ReadOnly = ptr.To(false)
+	v.CSI.VolumeAttributes["compileKey"] = "sha256:" + strings.Repeat("0", 64)
 	return v
 }
 

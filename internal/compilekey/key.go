@@ -45,6 +45,20 @@ func ParseKey(s string) (Key, error) {
 	return Key{}, fmt.Errorf("compilekey: %q is not a pod key, which is sha256:<64 lowercase hex>", s)
 }
 
+// VolumeKey returns the Key in the attributes of a writable model volume, which only a compile cache volume may be.
+// The webhook refuses at admission what the agent refuses at mount, with the same words.
+func VolumeKey(attributes map[string]string) (Key, error) {
+	s, ok := attributes[Attribute]
+	if !ok {
+		return Key{}, fmt.Errorf("model volumes are read-only: set readOnly: true on the csi volume, or the %q attribute on a compile cache volume", Attribute)
+	}
+	k, err := ParseKey(s)
+	if err != nil {
+		return Key{}, fmt.Errorf("volume attribute %q: %w", Attribute, err)
+	}
+	return k, nil
+}
+
 // document is what a Key hashes. Mounts carry the definition of their volume in place of its name, because the
 // ServiceAccount admission plugin names the token volume kube-api-access-<random> in each pod.
 type document struct {
