@@ -1,0 +1,44 @@
+# Weekly updates, with minor and patch bumps grouped into one PR per ecosystem and major bumps one PR each; the two
+# base images always share one PR. Actions are pinned by commit SHA and base images by digest, and Dependabot moves the
+# pin and its version comment together. A release must be a week old before it is proposed, so a hijacked tag or a
+# malicious publish has time to be caught first; security updates skip the wait.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      go:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: chore
+      include: scope
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: ci
+      include: scope
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      images:
+        patterns: ['*']
+    commit-message:
+      prefix: chore
+      include: scope
