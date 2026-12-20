@@ -55,8 +55,10 @@ type observed struct {
 	mirrorProbed bool
 	// diskProbing holds back new fetches, so the disk probe reads an idle disk.
 	diskProbing bool
-	lastWrite   time.Time
-	now         time.Time
+	// gpu is the node's GPUs as read this pass, nil on a node without an NVIDIA driver or whose files did not read.
+	gpu       *v1alpha1.NodeGPU
+	lastWrite time.Time
+	now       time.Time
 }
 
 // fetchState is a snapshot of one revision's latest fetch.
@@ -248,6 +250,7 @@ func decide(o observed) plan {
 		ReservedBytes: o.reserved,
 		IO:            o.io.DeepCopy(),
 		Revisions:     statuses,
+		GPU:           o.gpu,
 		Conditions:    o.prev.Conditions,
 	}
 	if running {

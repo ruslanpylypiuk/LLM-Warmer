@@ -27,9 +27,10 @@ import (
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 )
 
-// FieldManager owns, through server-side apply, every NodeCache spec, the ready labels on each Node, and
-// status.nodes, status.readyAt and the Ready condition of each ModelCache. The modelcache reconciler applies the rest of that
-// status under its own manager, so neither writer can overwrite the other's fields.
+// FieldManager owns, through server-side apply, every NodeCache spec's revisions, the ready labels on each Node, and
+// status.nodes, status.readyAt and the Ready and CompileCache conditions of each ModelCache. The modelcache
+// reconciler applies the rest of that status under its own manager, so neither writer can overwrite the other's
+// fields.
 const FieldManager = "modelwarm-placement"
 
 // everything is the one request every event maps to: Plan reads the whole cluster, so a burst of events collapses
@@ -151,6 +152,9 @@ func nodeCacheApply(s NodeCacheSpec) runtime.ApplyConfiguration {
 		if len(rev.AuthorizedNamespaces) > 0 {
 			m["authorizedNamespaces"] = toAny(rev.AuthorizedNamespaces)
 		}
+		if len(rev.CompileNamespaces) > 0 {
+			m["compileNamespaces"] = toAny(rev.CompileNamespaces)
+		}
 		if rev.CredentialsSecret != "" {
 			m["credentialsSecret"] = rev.CredentialsSecret
 		}
@@ -161,11 +165,19 @@ func nodeCacheApply(s NodeCacheSpec) runtime.ApplyConfiguration {
 	return client.ApplyConfigurationFromUnstructured(u)
 }
 
-// statusApply carries only the status fields placement owns.
+// statusApply carries only the status fields placement owns. A CompileCache condition left out is removed.
 func statusApply(s CacheStatus) (runtime.ApplyConfiguration, error) {
-	cond, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&s.Ready)
+	ready, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&s.Ready)
 	if err != nil {
 		return nil, err
+	}
+	conds := []any{ready}
+	if s.CompileCache != nil {
+		compile, err := runtime.DefaultUnstructuredConverter.ToUnstructured(s.CompileCache)
+		if err != nil {
+			return nil, err
+		}
+		conds = append(conds, compile)
 	}
 	u := &unstructured.Unstructured{}
 	u.SetAPIVersion(v1alpha1.GroupVersion.String())
@@ -179,7 +191,7 @@ func statusApply(s CacheStatus) (runtime.ApplyConfiguration, error) {
 			"fetching": int64(s.Nodes.Fetching),
 			"failed":   int64(s.Nodes.Failed),
 		},
-		"conditions": []any{cond},
+		"conditions": conds,
 	}
 	if s.ReadyAt != nil {
 		st["readyAt"] = s.ReadyAt.ToUnstructured()

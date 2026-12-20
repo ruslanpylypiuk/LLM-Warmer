@@ -47,6 +47,9 @@ type Config struct {
 	Namespace string
 	// HF reads revisions from Hugging Face. Its Token is set for each fetch, from the revision's credentials Secret.
 	HF hf.Client
+	// GPU reads the node's GPUs for status.gpu, on every pass. It returns nil and no error on a node without an NVIDIA
+	// driver, and only values status.gpu's bounds admit. Nil reports no GPU.
+	GPU func() (*v1alpha1.NodeGPU, error)
 }
 
 var errInUse = errors.New("a pod mounts the revision")
@@ -74,6 +77,8 @@ type Reconciler struct {
 	diskChecked bool
 	// diskProbe receives the disk probe's result, zero if it failed. It is nil when no probe runs.
 	diskProbe chan int64
+	// gpuRead is what the last GPU read gave, as logged.
+	gpuRead string
 }
 
 // New returns a Reconciler whose fetches run until ctx ends. mirror builds the source for a mirror location, and api
@@ -147,6 +152,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
+	o.gpu = r.readGPU(ctx)
 	o.io, o.mirrorProbed, o.lastWrite, o.now = r.io, r.mirrorProbed, r.lastWrite, r.now()
 	o.diskProbing = r.diskProbe != nil
 
@@ -240,6 +246,36 @@ func (r *Reconciler) readRevisions(ctx context.Context, spec []v1alpha1.NodeRevi
 	}
 	r.revisions = revs
 	return revs, nil
+}
+
+// readGPU returns the node's GPUs, or nil when it has none or they did not read. A read that fails leaves status.gpu
+// out and fails nothing else, as status.gpu only keys compile caches. It logs only when what it reads changes, since it
+// reads on every pass, so a driver reloaded under a running agent shows within idleInterval.
+func (r *Reconciler) readGPU(ctx context.Context) *v1alpha1.NodeGPU {
+	if r.cfg.GPU == nil {
+		return nil
+	}
+	gpu, err := r.cfg.GPU()
+	read := fmt.Sprintf("%v", err)
+	if gpu != nil {
+		read = fmt.Sprintf("%q %s", gpu.Models, gpu.DriverMajor)
+	}
+	if read != r.gpuRead {
+		r.gpuRead = read
+		logger := log.FromContext(ctx)
+		switch {
+		case err != nil:
+			logger.Error(err, "cannot read the node's GPUs; status.gpu is left out")
+		case gpu == nil:
+			logger.Info("no NVIDIA driver; status.gpu is left out")
+		default:
+			logger.Info("read the node's GPUs", "models", gpu.Models, "driverMajor", gpu.DriverMajor)
+		}
+	}
+	if err != nil {
+		return nil
+	}
+	return gpu
 }
 
 func (r *Reconciler) unused(name manifest.RevisionName) error {
