@@ -68,15 +68,16 @@ func TestDecide(t *testing.T) {
 	bound := func(c *v1alpha1.ModelCache) {
 		c.Status = v1alpha1.ModelCacheStatus{ResolvedRevision: "hf-old", Commit: qwenCommit, TotalBytes: 5}
 	}
-	// refusedFor is bound, with access refused since d ago.
-	refusedFor := func(d time.Duration) func(*v1alpha1.ModelCache) {
+	// falseFor is bound, with the Resolved condition False with reason since d ago.
+	falseFor := func(reason string, d time.Duration) func(*v1alpha1.ModelCache) {
 		return func(c *v1alpha1.ModelCache) {
 			bound(c)
-			c.Status.Conditions = []metav1.Condition{{Type: ConditionResolved, Status: metav1.ConditionFalse, Reason: ReasonUnauthorized,
+			c.Status.Conditions = []metav1.Condition{{Type: ConditionResolved, Status: metav1.ConditionFalse, Reason: reason,
 				LastTransitionTime: metav1.NewTime(t0.Add(-d))}}
 		}
 	}
 	unauthorized := fmt.Errorf("%w: HTTP 401", source.ErrUnauthorized)
+	notFound := fmt.Errorf("%w: HTTP 404", source.ErrNotFound)
 
 	type want struct {
 		create                 bool
@@ -109,12 +110,19 @@ func TestDecide(t *testing.T) {
 			want: want{deauthorize: "hf-old", resolved: "hf-old", totalBytes: 5, reason: ReasonUnauthorized, requeueAfter: AccessRetryInterval}},
 		{name: "unauthorized keeps a revision another cache here still holds", prior: bound, res: resolution{err: unauthorized}, shared: true,
 			want: want{resolved: "hf-old", totalBytes: 5, reason: ReasonUnauthorized, requeueAfter: AccessRetryInterval}},
-		{name: "not found revokes the namespace and keeps the binding", prior: bound, res: resolution{err: fmt.Errorf("%w: HTTP 404", source.ErrNotFound)},
+		{name: "not found revokes the namespace and keeps the binding", prior: bound, res: resolution{err: notFound},
 			want: want{deauthorize: "hf-old", resolved: "hf-old", totalBytes: 5, reason: ReasonNotFound, requeueAfter: AccessRetryInterval}},
-		{name: "unauthorized for less than the recheck interval keeps the binding", prior: refusedFor(RecheckInterval - time.Second), res: resolution{err: unauthorized},
+		{name: "unauthorized for less than the recheck interval keeps the binding", prior: falseFor(ReasonUnauthorized, RecheckInterval-time.Second), res: resolution{err: unauthorized},
 			want: want{deauthorize: "hf-old", resolved: "hf-old", totalBytes: 5, reason: ReasonUnauthorized, requeueAfter: AccessRetryInterval}},
-		{name: "unauthorized for the recheck interval drops the binding", prior: refusedFor(RecheckInterval), res: resolution{err: unauthorized},
+		{name: "unauthorized for the recheck interval drops the binding", prior: falseFor(ReasonUnauthorized, RecheckInterval), res: resolution{err: unauthorized},
 			want: want{deauthorize: "hf-old", reason: ReasonUnauthorized, requeueAfter: AccessRetryInterval}},
+		// The grace runs from the first refusal. An outage before it is not a refusal.
+		{name: "unauthorized after a day of errors keeps the binding", prior: falseFor(ReasonError, 25*time.Hour), res: resolution{err: unauthorized},
+			want: want{deauthorize: "hf-old", resolved: "hf-old", totalBytes: 5, reason: ReasonUnauthorized, requeueAfter: AccessRetryInterval}},
+		{name: "not found after a day of rate limits keeps the binding", prior: falseFor(ReasonRateLimited, 25*time.Hour), res: resolution{err: notFound},
+			want: want{deauthorize: "hf-old", resolved: "hf-old", totalBytes: 5, reason: ReasonNotFound, requeueAfter: AccessRetryInterval}},
+		{name: "not found after a day of unauthorized drops the binding", prior: falseFor(ReasonUnauthorized, RecheckInterval), res: resolution{err: notFound},
+			want: want{deauthorize: "hf-old", reason: ReasonNotFound, requeueAfter: AccessRetryInterval}},
 		{name: "include matching nothing is not found", res: resolution{commit: qwenCommit},
 			want: want{reason: ReasonNotFound, requeueAfter: AccessRetryInterval}},
 		{name: "rate limit with Retry-After keeps the binding and waits", prior: bound,
@@ -163,6 +171,29 @@ func TestDecide(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Each resolve starts from the status the one before wrote: a day of errors, then the origin refuses for a day.
+func TestUnbindGraceRunsFromTheFirstRefusal(t *testing.T) {
+	c := newCache("team-a", "qwen", qwen, "")
+	c.Status = v1alpha1.ModelCacheStatus{ResolvedRevision: "hf-old", Commit: qwenCommit, TotalBytes: 5, Conditions: []metav1.Condition{{
+		Type: ConditionResolved, Status: metav1.ConditionFalse, Reason: ReasonError, LastTransitionTime: metav1.NewTime(t0.Add(-25 * time.Hour)),
+	}}}
+	unauthorized := resolution{err: fmt.Errorf("%w: HTTP 401", source.ErrUnauthorized)}
+	for _, step := range []struct {
+		at       time.Time
+		resolved string
+	}{
+		{t0, "hf-old"},
+		{t0.Add(RecheckInterval - time.Second), "hf-old"},
+		{t0.Add(RecheckInterval), ""},
+	} {
+		p := decide(observed{cache: c, res: unauthorized, now: step.at})
+		if p.status.ResolvedRevision != step.resolved {
+			t.Fatalf("at %s, resolvedRevision = %q, want %q", step.at.Sub(t0), p.status.ResolvedRevision, step.resolved)
+		}
+		c.Status = p.status
 	}
 }
 

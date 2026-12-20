@@ -118,14 +118,20 @@ func decide(o observed) plan {
 		}
 		// Unauthorized and NotFound mean this namespace no longer proves access, so it loses the revision at once:
 		// the webhook and the CSI driver refuse new mounts. The cache keeps its binding, and with it the files on its
-		// nodes, until access has been failing for RecheckInterval, so one bad answer from the origin does not delete
-		// the model from every node. Transient failures keep the binding for good.
+		// nodes, until the origin has refused access for RecheckInterval, so one bad answer from the origin does not
+		// delete the model from every node. Transient failures keep the binding for good.
 		if LostAccess(&st) {
 			p = plan{requeueAfter: AccessRetryInterval}
 			if !o.shared {
 				p.deauthorize = st.ResolvedRevision
 			}
-			if since := meta.FindStatusCondition(st.Conditions, ConditionResolved).LastTransitionTime; !o.now.Before(since.Add(RecheckInterval)) {
+			cond := meta.FindStatusCondition(st.Conditions, ConditionResolved)
+			// The grace starts at the refusal. SetStatusCondition would keep the time of an Error or RateLimited
+			// before it, since the status stays False.
+			if !LostAccess(&c.Status) {
+				cond.LastTransitionTime = metav1.NewTime(o.now)
+			}
+			if !o.now.Before(cond.LastTransitionTime.Add(RecheckInterval)) {
 				st.ResolvedRevision, st.TotalBytes = "", 0
 			}
 		}
