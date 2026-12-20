@@ -147,7 +147,7 @@ The agent writes status at most once every 5 seconds while any fetch runs. Other
 
 ### Compile cache
 
-[Decision 0003](decisions/0003-compile-cache.md) designs the compile cache. In this version the API has its fields, and nothing reads or writes them yet. A namespace opts in with `ModelCache.spec.compileCache: Capture`. Each of its engine pods then gets a private writable volume, seeded with a tree that an earlier pod of the same namespace, service account and key left on that node. Before the pod takes traffic, the controller asks the node's agent, in `spec.captures`, to store the volume as a tree, and lists the tree in `spec.compileCaches` once the agent answers in `status.captures`. A tree never leaves its node, its namespace or its service account.
+[Decision 0003](decisions/0003-compile-cache.md) designs the compile cache. In this version the API has its fields, and the webhook can add the volume, but the chart refuses `compileCache.enabled: true` until the agent can mount it, so no pod gets one yet. A namespace opts in with `ModelCache.spec.compileCache: Capture`. Each of its engine pods then gets a private writable volume, seeded with a tree that an earlier pod of the same namespace, service account and key left on that node. Before the pod takes traffic, the controller asks the node's agent, in `spec.captures`, to store the volume as a tree, and lists the tree in `spec.compileCaches` once the agent answers in `status.captures`. A tree never leaves its node, its namespace or its service account.
 
 The API server checks the shapes and these rules: `compileNamespaces` is a subset of `authorizedNamespaces`; a namespace holds at most 8 entries on a node; one entry per namespace, service account, revision and pod key; entries, requests and answers never change; an answer's fields match its phase; and `gpu.models` is sorted. It does not check that a name is the hash it claims to be.
 
@@ -175,8 +175,9 @@ When no node is ready, the pod starts anyway and waits in `ContainerCreating` un
 The pod is refused, with the reason in the event of its ReplicaSet or Job, when:
 
 - the namespace has no such `ModelCache`, or the cache has no resolved revision yet. A ReplicaSet or Job tries again by itself, so a cache and a Deployment can be applied together;
-- the pod's `nodeSelector` contradicts the cache's, the mount path is taken or not absolute, or the pod has another volume named `modelwarm-model`;
+- the pod's `nodeSelector` contradicts the cache's, the mount path is taken or not absolute, or the pod has another volume named `modelwarm-model` or `modelwarm-compile-cache`;
 - it has a `modelwarm.io` volume, written by hand, of a revision its namespace may not use;
+- it has a `modelwarm.io` volume without `readOnly: true`, and the compile cache is off in the cluster or the namespace has no `ModelCache` of that revision with `compileCache: Capture`;
 - no controller replica answers. Pods that use no model never reach the webhook.
 
 Changing the source of a `ModelCache` that pods use is not supported yet: pods of one Deployment would mix revisions, and one created just before the change may never start. Create a new cache and point the Deployment at it.
