@@ -1,3 +1,4 @@
-# A public model file's checksum, and a name in a recorded Hugging Face API response.
+# A public model file's checksum, a name in a recorded Hugging Face API response, and a fixture pod key (sha256 of "test").
 0ce7a054c3a0af4976971c22264dc59405e902ac:internal/source/hf/hf_test.go:generic-api-key:118
 0ce7a054c3a0af4976971c22264dc59405e902ac:internal/source/hf/testdata/qwen2.5-0.5b-main.json:generic-api-key:1
+7cddc34d1227d347cef02d86db93f1f021fbcfa5:hack/crdcheck/invalid/nodecache-bad-pod-key.yaml:generic-api-key:12

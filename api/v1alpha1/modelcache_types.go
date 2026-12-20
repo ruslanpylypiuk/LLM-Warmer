@@ -42,6 +42,9 @@ type ModelCacheSpec struct {
 
 	// +kubebuilder:default=OnMount
 	Warm WarmPolicy `json:"warm,omitempty"`
+
+	// +kubebuilder:default=None
+	CompileCache CompileCachePolicy `json:"compileCache,omitempty"`
 }
 
 // ModelSource names where the model comes from. Exactly one member is set.
@@ -135,6 +138,17 @@ type WarmPolicy string
 const (
 	WarmNone    WarmPolicy = "None"
 	WarmOnMount WarmPolicy = "OnMount"
+)
+
+// CompileCachePolicy says whether the namespace's pods keep the engine's compile cache between starts. Capture gives
+// each pod a private writable volume, seeded with a tree that an earlier pod of the same namespace, service account
+// and key left on that node.
+// +kubebuilder:validation:Enum=None;Capture
+type CompileCachePolicy string
+
+const (
+	CompileCacheNone    CompileCachePolicy = "None"
+	CompileCacheCapture CompileCachePolicy = "Capture"
 )
 
 type ModelCacheStatus struct {

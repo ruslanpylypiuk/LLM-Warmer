@@ -1,0 +1,10 @@
+# expect: spec.compileCache: Unsupported value: "Always"
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelCache
+metadata:
+  name: crdcheck-bad-compile-cache
+spec:
+  source:
+    huggingFace: {repo: Qwen/Qwen2.5-0.5B}
+  placement: {nodeSelector: {}}
+  compileCache: Always

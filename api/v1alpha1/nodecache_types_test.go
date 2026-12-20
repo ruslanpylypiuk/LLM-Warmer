@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -13,21 +14,52 @@ import (
 )
 
 const (
-	// nodeStatusRoom is left for the status the agent writes: one entry per revision, each with a message of up to a
-	// kilobyte, and their managedFields.
+	// nodeStatusRoom is left for the status the agent writes besides its compile cache fields: one entry per revision,
+	// each with a message of up to a kilobyte, and their managedFields.
 	nodeStatusRoom = 128 << 10
 	// The longest node name, a DNS-1123 subdomain, and the longest credentialsSecret its pattern admits.
 	nodeName   = 253
 	secretName = 253
+
+	dnsSubdomain = `^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`
+	gpuModel     = `^[!-~]([ -~]{0,94}[!-~])?$`
 )
 
-// The largest NodeCache the CRD admits, stored with the managedFields placement's apply records, fits in etcd with room
-// left for the agent's status.
+// The largest NodeCache the CRD admits, stored with the managedFields its three writers' requests record, fits in etcd
+// with room left for the rest of the agent's status.
 func TestLargestNodeCacheFitsInEtcd(t *testing.T) {
-	revisions := schemaOf(t, "modelwarm.io_nodecaches.yaml").Properties["spec"].Properties["revisions"]
+	schema := schemaOf(t, "modelwarm.io_nodecaches.yaml")
+	spec, status := schema.Properties["spec"], schema.Properties["status"]
+	revisions := spec.Properties["revisions"]
 	if revisions.MaxItems == 0 {
 		t.Fatal("the CRD does not bound spec.revisions")
 	}
+	compileNamespaces := listBound(t, "spec.revisions[].compileNamespaces", revisions.Items.Properties["compileNamespaces"], MaxCompileNamespaces)
+	if items := revisions.Items.Properties["compileNamespaces"].Items; items.MaxLength != namespaceName || items.Pattern != dnsLabel {
+		t.Fatalf("compileNamespaces items are not DNS-1123 labels of at most %d characters", namespaceName)
+	}
+	captures := listBound(t, "spec.captures", spec.Properties["captures"], MaxCaptures)
+	listBound(t, "status.captures", status.Properties["captures"], MaxCaptures)
+	trees := listBound(t, "spec.compileCaches", spec.Properties["compileCaches"], MaxCompileCaches)
+	listBound(t, "status.compileCaches", status.Properties["compileCaches"], MaxCompileCaches)
+	if got := spec.Properties["compileCaches"].Items.Properties["files"].Maximum; got != MaxCompileCacheFiles {
+		t.Errorf("the CRD bounds spec.compileCaches[].files at %d, MaxCompileCacheFiles at %d", got, MaxCompileCacheFiles)
+	}
+	perNamespace := fmt.Sprintf("<= %d)", MaxCompileCachesPerNamespace)
+	if !strings.Contains(fmt.Sprint(spec.Properties["compileCaches"].XValidations), perNamespace) {
+		t.Errorf("no rule on spec.compileCaches holds %q, MaxCompileCachesPerNamespace", perNamespace)
+	}
+
+	entry := spec.Properties["compileCaches"].Items.Properties
+	serviceAccount := textBound(t, "spec.compileCaches[].serviceAccount", entry["serviceAccount"], dnsSubdomain)
+	pod := textBound(t, "spec.compileCaches[].capturedFrom.pod", entry["capturedFrom"].Properties["pod"], dnsSubdomain)
+	message := textBound(t, "status.captures[].message", status.Properties["captures"].Items.Properties["message"], "")
+	gpu := status.Properties["gpu"].Properties["models"]
+	if gpu.MaxItems == 0 {
+		t.Fatal("the CRD does not bound status.gpu.models")
+	}
+	model := textBound(t, "status.gpu.models[]", *gpu.Items, gpuModel)
+
 	node := strings.Repeat("n", nodeName)
 	nodeUID := types.UID("8e0a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8")
 	nc := NodeCache{
@@ -37,32 +69,149 @@ func TestLargestNodeCacheFitsInEtcd(t *testing.T) {
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: node, UID: nodeUID}},
 		},
 	}
+
+	// The compile reconciler applies spec.captures and spec.compileCaches as modelwarm-compile.
+	compile := fieldpath.NewSet()
+	treeNamespaces := namespaces(trees / MaxCompileCachesPerNamespace)
+	for i := range captures {
+		c := NodeCapture{PodUID: podUID(i), CompileKey: largestKey(treeNamespaces[0], serviceAccount, i)}
+		nc.Spec.Captures = append(nc.Spec.Captures, c)
+		addObject(t, compile, fieldpath.MakePathOrDie("spec", "captures", fieldpath.KeyByFields("podUID", string(c.PodUID))), c)
+	}
+	for i := range trees {
+		c := NodeCompileCache{
+			Name: treeName(i), CompileKey: largestKey(treeNamespaces[i%len(treeNamespaces)], serviceAccount, i),
+			ManifestDigest: digest(i), Files: MaxCompileCacheFiles, Bytes: math.MaxInt64,
+			CapturedFrom: CaptureOrigin{Pod: strings.Repeat("p", pod), At: metav1.Now()},
+		}
+		nc.Spec.CompileCaches = append(nc.Spec.CompileCaches, c)
+		addObject(t, compile, fieldpath.MakePathOrDie("spec", "compileCaches", fieldpath.KeyByFields("name", c.Name)), c)
+	}
+	compileEntry := managedEntry(t, compile, "")
+	compileEntry.Manager, compileEntry.Operation = "modelwarm-compile", metav1.ManagedFieldsOperationApply
+
+	// The agent's status update. A Refused answer with a seed is the largest the CRD admits.
+	agent := fieldpath.NewSet()
+	nc.Status.GPU = &NodeGPU{DriverMajor: "9999"}
+	for i := range gpu.MaxItems {
+		nc.Status.GPU.Models = append(nc.Status.GPU.Models, gpuName(i, model))
+	}
+	addObject(t, agent, fieldpath.MakePathOrDie("status", "gpu"), nc.Status.GPU)
+	for _, c := range nc.Spec.CompileCaches {
+		s := NodeCompileCacheStatus{Name: c.Name, Phase: TreeReady, Bytes: math.MaxInt64}
+		nc.Status.CompileCaches = append(nc.Status.CompileCaches, s)
+		addObject(t, agent, fieldpath.MakePathOrDie("status", "compileCaches", fieldpath.KeyByFields("name", s.Name)), s)
+	}
+	for i, c := range nc.Spec.Captures {
+		s := NodeCaptureStatus{PodUID: c.PodUID, Phase: CaptureRefused, Seed: treeName(i), Message: expandingText(message)}
+		nc.Status.Captures = append(nc.Status.Captures, s)
+		addObject(t, agent, fieldpath.MakePathOrDie("status", "captures", fieldpath.KeyByFields("podUID", string(s.PodUID))), s)
+	}
+	agentEntry := managedEntry(t, agent, "status")
+	agentEntry.Manager = "modelwarm-agent"
+
 	size := func(n int) int {
 		managed := fieldpath.NewSet(fieldpath.MakePathOrDie("metadata", "ownerReferences", fieldpath.KeyByFields("uid", string(nodeUID))))
 		nc.Spec.Revisions = nil
 		for i := range revisions.MaxItems {
+			authorized := namespaces(n)
 			rev := NodeRevision{
-				Name: fmt.Sprintf("hf-%060d", i), AuthorizedNamespaces: namespaces(n),
+				Name: fmt.Sprintf("hf-%060d", i), AuthorizedNamespaces: authorized, CompileNamespaces: authorized[:min(n, compileNamespaces)],
 				Warm: WarmOnMount, Source: SourceOrigin, CredentialsSecret: strings.Repeat("s", secretName),
 			}
 			nc.Spec.Revisions = append(nc.Spec.Revisions, rev)
-			key := fieldpath.KeyByFields("name", rev.Name)
-			managed.Insert(fieldpath.MakePathOrDie("spec", "revisions", key))
-			for _, f := range []string{"name", "warm", "source", "credentialsSecret", "authorizedNamespaces"} {
-				managed.Insert(fieldpath.MakePathOrDie("spec", "revisions", key, f))
-			}
-			for _, ns := range rev.AuthorizedNamespaces {
-				managed.Insert(fieldpath.MakePathOrDie("spec", "revisions", key, "authorizedNamespaces", value.NewValueInterface(ns)))
-			}
+			addObject(t, managed, fieldpath.MakePathOrDie("spec", "revisions", fieldpath.KeyByFields("name", rev.Name)), rev)
 		}
 		placement := managedEntry(t, managed, "")
 		placement.Manager, placement.Operation = "modelwarm-placement", metav1.ManagedFieldsOperationApply
-		nc.ManagedFields = []metav1.ManagedFieldsEntry{placement}
+		nc.ManagedFields = []metav1.ManagedFieldsEntry{placement, compileEntry, agentEntry}
 		return stored(t, nc)
 	}
 	list := revisions.Items.Properties["authorizedNamespaces"]
 	n := namespaceBound(t, list, nodeStatusRoom, size)
 	got := size(n)
-	t.Logf("%d revisions with %d authorized namespaces each take %d bytes", revisions.MaxItems, n, got)
+	t.Logf("%d revisions with %d authorized and %d compile namespaces each, %d capture requests and answers, and %d compile caches take %d bytes, leaving %d",
+		revisions.MaxItems, n, compileNamespaces, captures, trees, got, etcdLimit-nodeStatusRoom-got)
 	fitsInEtcd(t, got, nodeStatusRoom)
 }
+
+// listBound fails unless the CRD bounds list at want, the constant the controller keeps to, and returns the bound.
+func listBound(t *testing.T, path string, list bounds, want int) int {
+	t.Helper()
+	if list.MaxItems != want {
+		t.Fatalf("the CRD bounds %s at %d items, the Go constant at %d", path, list.MaxItems, want)
+	}
+	return list.MaxItems
+}
+
+// textBound returns a string field's maxLength, after checking that its pattern is the one this test builds the
+// field's worst case for.
+func textBound(t *testing.T, path string, s bounds, pattern string) int {
+	t.Helper()
+	if s.MaxLength == 0 {
+		t.Fatalf("the CRD does not bound %s", path)
+	}
+	if s.Pattern != pattern {
+		t.Fatalf("%s has pattern %q, and this test builds its longest value for %q", path, s.Pattern, pattern)
+	}
+	return s.MaxLength
+}
+
+func largestKey(namespace string, serviceAccount, i int) CompileKey {
+	return CompileKey{Namespace: namespace, ServiceAccount: strings.Repeat("s", serviceAccount), Revision: fmt.Sprintf("hf-%060d", i), PodKey: digest(i)}
+}
+
+func podUID(i int) types.UID { return types.UID(fmt.Sprintf("%08x-0000-4000-8000-%012x", i, i)) }
+func treeName(i int) string  { return fmt.Sprintf("cc-%032x", i) }
+func digest(i int) string    { return fmt.Sprintf("sha256:%064x", i) }
+
+// expandingText is n characters that JSON writes as 6 bytes each.
+func expandingText(n int) string {
+	out := make([]rune, n)
+	for i := range out {
+		out[i] = expanding[i%len(expanding)]
+	}
+	return string(out)
+}
+
+// gpuName is the i-th of a sorted set of n-character GPU model names, of the printable characters that JSON writes
+// longest: '&', '<' and '>', each 6 bytes, and in a managedFields key 7.
+func gpuName(i, n int) string {
+	const digits = "&<>"
+	out := []byte(strings.Repeat(digits[:1], n))
+	for j := n - 1; i > 0; j, i = j-1, i/len(digits) {
+		out[j] = digits[i%len(digits)]
+	}
+	return string(out)
+}
+
+// addObject adds to fields the path of obj at at, and of each of its members in turn, as the API server records the
+// fields of a request that sets obj there.
+func addObject(t *testing.T, fields *fieldpath.Set, at fieldpath.Path, obj any) {
+	t.Helper()
+	b, err := json.Marshal(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v any
+	if err := json.Unmarshal(b, &v); err != nil {
+		t.Fatal(err)
+	}
+	addValue(fields, at, v)
+}
+
+func addValue(fields *fieldpath.Set, at fieldpath.Path, v any) {
+	fields.Insert(at)
+	switch v := v.(type) {
+	case map[string]any:
+		for k, m := range v {
+			addValue(fields, append(at.Copy(), fieldpath.PathElement{FieldName: &k}), m)
+		}
+	case []any:
+		for _, s := range v {
+			fields.Insert(append(at.Copy(), fieldpath.PathElement{Value: ptr(value.NewValueInterface(s))}))
+		}
+	}
+}
+
+func ptr[T any](v T) *T { return &v }

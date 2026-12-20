@@ -21,6 +21,7 @@ Namespaced. A tenant's request to keep one model warm on a set of nodes. The use
 | `rollout.maxConcurrentNodes` | int32, at least 1 | 4 | How many of the cache's nodes may be making progress on its revision at once. The next nodes, in name order, are added as earlier ones stop: see [Waves](#placement) for when a node holds its slot. Without the mirror, each of these nodes downloads from Hugging Face, so this is also what keeps the cache under the Hub's rate limits. |
 | `integrity.verify` | `Checksum` | `Checksum` | Every fetched file is checked against its manifest digest. |
 | `warm` | `None` or `OnMount` | `OnMount` | `OnMount` reads the files into node RAM when a pod mounts the model (see [Warm-on-mount](#warm-on-mount)). `None` leaves them on disk only. Caches that share a revision on a node share its RAM, so the node warms it if any of them asks. |
+| `compileCache` | `None` or `Capture` | `None` | `Capture` opts the namespace in to the [compile cache](#compile-cache) for the cache's revision. `None` opts it out, and its trees of that revision leave every node. At most 8 namespaces may opt in for one revision, the bound of `NodeCache.spec.revisions[].compileNamespaces`. |
 
 ### status
 
@@ -87,7 +88,7 @@ Without `--mirror-bucket`, nodes fetch from the origin ([decision 0002](decision
 
 ## NodeCache
 
-Cluster-scoped, named after its node. The controller writes `spec` with the revisions the node should hold. Only that node's agent writes `status`. Short name `nc`.
+Cluster-scoped, named after its node. The controller writes `spec`: placement (field manager `modelwarm-placement`) the revisions the node should hold, and the compile reconciler (`modelwarm-compile`) `captures` and `compileCaches`. Only that node's agent writes `status`. Short name `nc`.
 
 Placement creates a node's NodeCache when it first places a revision there, with an ownerReference to the Node, so the NodeCache goes when the node does. Once nothing is placed on the node it keeps the NodeCache with an empty list, so the agent deletes the files.
 
@@ -101,6 +102,16 @@ Placement creates a node's NodeCache when it first places a revision there, with
 | `revisions[].warm` | `None` or `OnMount`, default `OnMount` | `OnMount` when any `ModelCache` that placed the revision on this node has `warm: OnMount`. The agent reads it on every mount. |
 | `revisions[].source` | `Origin` or `Mirror`, default `Origin` | Where the agent fetches the revision. Placement writes `Mirror` when the controller runs with `--mirror-bucket`, and `Origin` otherwise. A `Mirror` entry is never read from the origin: until the revision is mirrored it waits as `Pending`. When an entry's source changes, a running fetch of it is cancelled, and the next fetch reads the rest from the new source. |
 | `revisions[].credentialsSecret` | Secret name | For an `Origin` entry of a gated repo, the Secret in the node namespace (the agent's `--namespace`) that holds the token, key `token`: the revision's `status.origin.credentialsSecret`. The agent reads it each time it starts a fetch. Empty for a public repo and for `Mirror` entries. |
+| `revisions[].compileNamespaces` | set of at most 8 namespace names, each also in `authorizedNamespaces` | The namespaces whose `ModelCache` of this revision says `compileCache: Capture`. Only their pods may mount a writable compile cache volume for the revision on this node. |
+| `captures[]` | list, at most 16, keyed by `podUID` | One request per pod that waits at its compile cache readiness gate on this node: store the pod's volume as a tree. A request never changes. |
+| `captures[].podUID` | lowercase UUID, required | The pod whose volume to store. |
+| `captures[].namespace`, `.serviceAccount`, `.revision`, `.podKey` | required | The pod's key, as the controller read it from the stored pod: its namespace, its service account, the `ModelRevision` its model volume names, and `sha256:<64 hex>` over its engine container's spec. The agent refuses the request unless these are what the kubelet gave it when it mounted the volume. |
+| `compileCaches[]` | list, at most 64, keyed by `name` | The entries: the trees this node may copy into a pod's volume. At most 8 per namespace, and at most one per namespace, service account, revision and pod key. An entry never changes. A new capture is a new entry. |
+| `compileCaches[].name` | `cc-<32 hex>`, required | The tree's name, a hash of its key, the node's GPU models and driver major version, and its manifest digest. |
+| `compileCaches[].namespace`, `.serviceAccount`, `.revision`, `.podKey` | required | The key of the pod it was captured from, as in `captures[]`. The agent copies the tree only into a pod with the same key on a node whose GPU models and driver give the same name. |
+| `compileCaches[].manifestDigest` | `sha256:<64 hex>`, required | The digest of the tree's canonical file list. |
+| `compileCaches[].files`, `.bytes` | 1 to 4096 files, at least 1 byte, required | The tree's size. |
+| `compileCaches[].capturedFrom` | `{pod, at}`, required | The pod the tree was captured from, in the entry's namespace, and when the entry was listed. A ninth tree of a namespace replaces the one with the oldest `at`. |
 
 ### status
 
@@ -121,7 +132,26 @@ The agent writes status at most once every 5 seconds while any fetch runs. Other
 | `revisions[].fetchSeconds` | How long the last fetch took. After an agent restart, this covers only the resumed part. |
 | `revisions[].inUse` | How many pods mount the revision, counting the reader that warms it while it runs. The agent reads the mounts from the node's mount table and the readers from its watch on them, on every pass, so it survives an agent restart. |
 | `revisions[].message` | A human-readable reason for `Pending` and `Failed`. |
+| `gpu.models` | The sorted set of the node's GPU model names, at most 8 of 96 printable ASCII characters, from `/proc/driver/nvidia/gpus/*/information`. The node's part of a compile cache's key. Absent without an NVIDIA driver. |
+| `gpu.driverMajor` | The NVIDIA driver's major version, from `/proc/driver/nvidia/version`: `570` for driver 570.86.15. No leading zero. |
+| `compileCaches[]` | One entry per `spec.compileCaches[]`, keyed by `name`. |
+| `compileCaches[].phase` | `Ready`: the tree is on disk with its completion marker, and its name is the one this node computes for it. `Missing` otherwise, as after a wiped disk or a new driver major version. |
+| `compileCaches[].bytes` | The size of a `Ready` tree's files. |
+| `captures[]` | The answer to each `spec.captures[]` request, keyed by `podUID`. An answer never changes. |
+| `captures[].phase` | `Done`: the agent stored the tree, or checked the volume of a pod that started from one. `Refused`: the request or the volume broke a capture rule. `Failed`: an error on the node. |
+| `captures[].seed` | The tree the agent copied into the pod's volume at mount. Absent when the pod started empty. |
+| `captures[].newFiles` | For `Done`: the non-empty files, other than `*.lock`, in the volume's captured subtrees that the seed did not hold. Every file for a pod that started empty. For a seeded pod, none is a hit and any is stale. |
+| `captures[].name`, `.manifestDigest`, `.files`, `.bytes` | Set together, exactly when the answer is `Done` for a pod that started empty: the tree the agent stored. |
+| `captures[].message` | Why a `Refused` or `Failed` capture was not done, at most 256 characters. Set exactly on those answers. |
 | `conditions` | Standard conditions, keyed by `type`. |
+
+### Compile cache
+
+[Decision 0003](decisions/0003-compile-cache.md) designs the compile cache. In this version the API has its fields, and nothing reads or writes them yet. A namespace opts in with `ModelCache.spec.compileCache: Capture`. Each of its engine pods then gets a private writable volume, seeded with a tree that an earlier pod of the same namespace, service account and key left on that node. Before the pod takes traffic, the controller asks the node's agent, in `spec.captures`, to store the volume as a tree, and lists the tree in `spec.compileCaches` once the agent answers in `status.captures`. A tree never leaves its node, its namespace or its service account.
+
+The API server checks the shapes and these rules: `compileNamespaces` is a subset of `authorizedNamespaces`; a namespace holds at most 8 entries on a node; one entry per namespace, service account, revision and pod key; entries, requests and answers never change; an answer's fields match its phase; and `gpu.models` is sorted. It does not check that a name is the hash it claims to be.
+
+The bounds keep the largest NodeCache within etcd's 1.5 MiB limit on an object: 64 revisions with 128 authorized and 8 compile namespaces each, 16 requests and answers, and 64 entries with their status take 1,412,359 bytes with their managedFields. That leaves 128 KiB for the rest of the agent's status, and 29 KB spare.
 
 ## Using a model in a pod
 

@@ -1,0 +1,16 @@
+# expect: spec.compileCaches[0].name in body should match
+apiVersion: modelwarm.io/v1alpha1
+kind: NodeCache
+metadata:
+  name: crdcheck-bad-compile-cache-name
+spec:
+  compileCaches:
+    - name: cc-qwen
+      namespace: team-a
+      serviceAccount: default
+      revision: hf-3f9a1c7d2e44b0a1
+      podKey: sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
+      manifestDigest: sha256:fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9
+      files: 429
+      bytes: 14680064
+      capturedFrom: {pod: qwen-7d9f8b6c5-x2k4p, at: "2026-12-20T10:00:00Z"}

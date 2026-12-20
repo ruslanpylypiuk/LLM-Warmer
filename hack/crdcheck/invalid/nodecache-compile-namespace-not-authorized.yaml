@@ -1,0 +1,10 @@
+# expect: every compileNamespaces entry must be in authorizedNamespaces
+apiVersion: modelwarm.io/v1alpha1
+kind: NodeCache
+metadata:
+  name: crdcheck-compile-namespace-not-authorized
+spec:
+  revisions:
+    - name: hf-3f9a1c7d2e44b0a1
+      authorizedNamespaces: [team-a]
+      compileNamespaces: [team-a, team-b]

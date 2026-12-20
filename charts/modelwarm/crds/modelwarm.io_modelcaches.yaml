@@ -54,6 +54,16 @@ spec:
             type: object
           spec:
             properties:
+              compileCache:
+                default: None
+                description: |-
+                  CompileCachePolicy says whether the namespace's pods keep the engine's compile cache between starts. Capture gives
+                  each pod a private writable volume, seeded with a tree that an earlier pod of the same namespace, service account
+                  and key left on that node.
+                enum:
+                - None
+                - Capture
+                type: string
               integrity:
                 default: {}
                 properties:
