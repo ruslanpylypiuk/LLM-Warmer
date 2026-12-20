@@ -58,7 +58,7 @@ helm install modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm 
   --wait --timeout 5m
 ```
 
-Add `-f values.yaml` if you wrote one in step 2. On kind, use `--set agent.storeHostPath=/var/lib/modelwarm`. `helm show values oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version 0.1.0` lists every value.
+To check that the chart and images were built by this repository's release workflow, see [Verifying a release](../SECURITY.md#verifying-a-release). Add `-f values.yaml` if you wrote one in step 2. On kind, use `--set agent.storeHostPath=/var/lib/modelwarm`. `helm show values oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version 0.1.0` lists every value.
 
 ```bash
 kubectl -n modelwarm-system get deployment,daemonset

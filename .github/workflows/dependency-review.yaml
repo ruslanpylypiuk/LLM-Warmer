@@ -1,0 +1,22 @@
+name: dependency-review
+# Fails a PR that adds or upgrades to a dependency with a known high or critical vulnerability. The summary goes to the
+# job's page, not a PR comment, so the job needs no write permission.
+on:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: dependency-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  dependency-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          comment-summary-in-pr: never

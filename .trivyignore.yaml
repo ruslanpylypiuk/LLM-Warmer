@@ -1,0 +1,17 @@
+# Trivy findings the chart has by design, each scoped to the one template that needs it. The CI trivy job fails on any
+# other high or critical misconfiguration. docs/ARCHITECTURE.md explains each right.
+misconfigurations:
+  - id: KSV-0017
+    paths: [charts/modelwarm/templates/agent.yaml]
+    statement: >-
+      The agent is a CSI node plugin: it bind-mounts revisions into pods, which needs CAP_SYS_ADMIN and the
+      Bidirectional mount propagation Kubernetes allows only for privileged containers.
+  - id: KSV-0041
+    paths: [charts/modelwarm/templates/controller.yaml]
+    statement: >-
+      The controller reads each ModelCache's token Secret by name, with get only; it cannot list or watch Secrets.
+  - id: KSV-0114
+    paths: [charts/modelwarm/templates/controller.yaml]
+    statement: >-
+      The controller patches the caBundle of its own MutatingWebhookConfiguration, restricted by resourceNames to
+      modelwarm-webhook, which Trivy does not take into account.
