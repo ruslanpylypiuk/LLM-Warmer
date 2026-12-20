@@ -1,0 +1,37 @@
+00:20:01 cc0-qwen-implvllm created
+00:21:48 cc0-qwen-implvllm Running/True
+total 105.0s pod-setup=2.0 runtime-import=25.1 engine-init=2.8 weight-load=1.7 compile=22.2 engine-init=20.7 engine-other=28.9 ready-wait=1.6
+  log: 2026-12-20T00:21:14.875021178Z (EngineCore pid=108) INFO 12-20 00:21:14 [backends.py:1065] [backbone] Using cache directory: /var/cache/modelwarm/vllm/torch_compile_cache/605f6d5b0f/rank_0_0/backbone for vLLM's torch.compile
+  log: 2026-12-20T00:21:14.879000997Z (EngineCore pid=108) INFO 12-20 00:21:14 [backends.py:1122] [backbone] Dynamo bytecode transform time: 13.24 s
+  log: 2026-12-20T00:21:22.946310836Z (EngineCore pid=108) INFO 12-20 00:21:22 [backends.py:378] [backbone] Compiling a graph for compile range (1, 2048) takes 7.97 s
+  log: 2026-12-20T00:21:37.373952835Z (EngineCore pid=108) INFO 12-20 00:21:37 [model_runner.py:1247] Graph capturing finished in 8 secs, took 0.46 GiB
+  log: 2026-12-20T00:21:44.389003239Z (EngineCore pid=108) INFO 12-20 00:21:44 [core.py:445] init engine (profile, create kv cache, warmup model) took 42.88 s (compilation: 22.21 s)
+== (1) tree at Ready
+total: 513 entries, 429 files, 429 non-empty, 14695503 bytes (14.0 MiB), kinds {'dir': 84, 'file': 429}
+| subdirectory | files | bytes | types |
+|---|---|---|---|
+| `triton/*` | 393 | 9516231 | .json 98, .ttgir 49, .cubin 49, .ttir 49, .source 49, .llir 49, .ptx 49, .so 1 |
+| `vllm/modelinfos` | 1 | 1001 | .json 1 |
+| `vllm/torch_compile_cache/*/rank_0_0/backbone` | 2 | 672716 | .py 1, .json 1 |
+| `vllm/torch_compile_cache/*/rank_0_0/inductor_cache/*` | 27 | 227243 | .py 14, .best_config 10, .kernel_perf 3 |
+| `vllm/torch_compile_cache/*/rank_0_0/inductor_cache/aotautograd` | 3 | 303456 | (none) 3 |
+| `vllm/torch_compile_cache/*/rank_0_0/inductor_cache/fxgraph` | 3 | 3974856 | (none) 3 |
+== capture at Ready, a sync per file, as designed
+capture sync=file files=428 bytes=14694502 seconds=0.182
+total: 510 entries, 428 files, 428 non-empty, 14694502 bytes (14.0 MiB), kinds {'dir': 82, 'file': 428}
+files written outside the volumes since 2026-12-20T00:20:03Z (bytes, path):
+30656 /etc/ld.so.cache
+32 /etc/ld.so.conf.d/00-nvcr-3477432372.conf
+62 /etc/ld.so.conf.d/zz-nvcr-2253298418.conf
+127 /etc/nvidia/nvidia-application-profiles-rc.d/10-container.conf
+0 /root/.cache/flashinfer/0.7.6.post1/86/flashinfer_jit.log
+1498 /root/.config/vllm/usage_stats.json
+0 /root/.nv/ComputeCache/.gclock
+8 /root/.nv/ComputeCache/.metadata
+1220 /tmp/vllm_dist_853c4643a9234cd99dcfdbdd497369ef
+28762 /var/cache/ldconfig/aux-cache
+75 /var/lib/libuuid/clock.txt
+triton 3.8.0 cache dir without TRITON_CACHE_DIR: /root/.triton/cache
+== (3) one request
+request answered: ' Paris. Which of the following statements about Paris is true?\nA. It is'
+added 0 (stale rule ignores 0: dirs, empty files, *.lock; counts 0), content changed 0, mtime only 0, removed 0

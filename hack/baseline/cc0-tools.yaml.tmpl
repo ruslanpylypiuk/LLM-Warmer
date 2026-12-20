@@ -1,0 +1,23 @@
+# CC0: a privileged pod on the GPU node that inventories and copies compile cache trees and drops the page cache.
+# cc0.sh pipes cc0node.py into it. Trees live on the node under /mnt/nvme/scratch/cc0.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: cc0-tools-__POOL__
+  namespace: mw-bench
+  labels: {app: modelwarm-cc0-tools}
+spec:
+  nodeSelector: {playground/pool: __POOL__}
+  tolerations: [{operator: Exists}]
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: tools
+      image: python:3.12-slim
+      command: [sleep, infinity]
+      securityContext: {privileged: true}
+      volumeMounts:
+        - {name: cc0, mountPath: /cc0}
+        - {name: pods, mountPath: /pods}
+  volumes:
+    - {name: cc0, hostPath: {path: /mnt/nvme/scratch/cc0, type: DirectoryOrCreate}}
+    - {name: pods, hostPath: {path: /var/lib/kubelet/pods, type: Directory}}

@@ -1,0 +1,16 @@
+== /proc/driver/nvidia/version
+NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  620.70.10  Release Build  (dvs-builder@U22-A24-27-2)  Sat Nov 14 01:30:56 UTC 2026
+GCC version:  gcc version 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 
+== /proc/driver/nvidia/gpus/0000:00:1e.0/information
+Model: 		 NVIDIA A10G
+IRQ:   		 10
+GPU UUID: <redacted>
+Video BIOS: 	 94.02.75.00.01
+Bus Type: 	 PCIe
+DMA Size: 	 47 bits
+DMA Mask: 	 0x7fffffffffff
+Bus Location: 	 0000:00:1e.0
+Device Minor: 	 0
+GPU Firmware: 	 620.70.10
+GPU Excluded:	 No
+== env NVIDIA_VISIBLE_DEVICES of the agent: unset

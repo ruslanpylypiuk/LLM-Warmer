@@ -1,0 +1,17 @@
+capture sync=none files=428 bytes=14678054 seconds=0.059
+capture sync=file files=428 bytes=14678054 seconds=0.180
+capture sync=syncfs files=428 bytes=14678054 seconds=0.071
+capture sync=none files=428 bytes=14678054 seconds=0.059
+capture sync=file files=428 bytes=14678054 seconds=0.182
+capture sync=syncfs files=428 bytes=14678054 seconds=0.072
+capture sync=none files=428 bytes=14678054 seconds=0.058
+capture sync=file files=428 bytes=14678054 seconds=0.171
+capture sync=syncfs files=428 bytes=14678054 seconds=0.070
+capture sync=none files=428 bytes=14678054 seconds=0.059
+capture sync=file files=428 bytes=14678054 seconds=0.183
+capture sync=syncfs files=428 bytes=14678054 seconds=0.071
+capture sync=none files=428 bytes=14678054 seconds=0.059
+capture sync=file files=428 bytes=14678054 seconds=0.173
+capture sync=syncfs files=428 bytes=14678054 seconds=0.073
+cold page cache, a sync per file:
+capture sync=file files=428 bytes=14678054 seconds=0.254

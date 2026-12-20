@@ -1,0 +1,54 @@
+00:25:52 cc0-qwen-small created
+00:27:23 cc0-qwen-small Failed/False
+  log: 2026-12-20T00:27:05.844207953Z (EngineCore pid=109) INFO 12-20 00:27:05 [backends.py:1065] [backbone] Using cache directory: /var/cache/modelwarm/vllm/torch_compile_cache/4b32bde3a8/rank_0_0/backbone for vLLM's torch.compile
+  log: 2026-12-20T00:27:05.848159721Z (EngineCore pid=109) INFO 12-20 00:27:05 [backends.py:1122] [backbone] Dynamo bytecode transform time: 13.38 s
+  log: 2026-12-20T00:27:13.829025909Z (EngineCore pid=109) INFO 12-20 00:27:13 [backends.py:378] [backbone] Compiling a graph for compile range (1, 2048) takes 7.89 s
+  log: 2026-12-20T00:27:14.515058082Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808] Traceback (most recent call last):
+  log: 2026-12-20T00:27:14.515339955Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808] OSError: [Errno 28] No space left on device
+  log: 2026-12-20T00:27:14.517258313Z Traceback (most recent call last):
+  log: 2026-12-20T00:27:14.520073341Z OSError: [Errno 28] No space left on device
+  log: 2026-12-20T00:27:17.207583681Z Traceback (most recent call last):
+  log: 2026-12-20T00:27:17.210339668Z     raise RuntimeError(
+  log: 2026-12-20T00:27:17.210346628Z RuntimeError: Engine core initialization failed. See root cause above. Failed core proc(s): {}
+== (8) the start failed
+Failed {"terminated":{"containerID":"containerd://8711d4b40e49a18572b9a85d2a745cbbcac011e855555fefe09d66dc831ff94b","exitCode":1,"finishedAt":"2026-12-20T00:27:19Z","reason":"Error","startedAt":"2026-12-20T00:25:54Z"}}
+2026-12-20T00:27:17.210258477Z         *client_args,
+2026-12-20T00:27:17.210260517Z         renderer=renderer,
+2026-12-20T00:27:17.210264137Z     )
+2026-12-20T00:27:17.210266377Z   File "/usr/local/lib/python3.14/dist-packages/vllm/tracing/otel.py", line 175, in sync_wrapper
+2026-12-20T00:27:17.210268467Z     return func(*args, **kwargs)
+2026-12-20T00:27:17.210270537Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core_client.py", line 1205, in __init__
+2026-12-20T00:27:17.210272577Z     super().__init__(
+2026-12-20T00:27:17.210274747Z     ~~~~~~~~~~~~~~~~^
+2026-12-20T00:27:17.210276867Z         asyncio_mode=True,
+2026-12-20T00:27:17.210278997Z         ^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:17.210281177Z     ...<4 lines>...
+2026-12-20T00:27:17.210283397Z         renderer=renderer,
+2026-12-20T00:27:17.210285457Z         ^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:17.210287618Z     )
+2026-12-20T00:27:17.210289668Z     ^
+2026-12-20T00:27:17.210291878Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core_client.py", line 738, in __init__
+2026-12-20T00:27:17.210295518Z     with launch_core_engines(
+2026-12-20T00:27:17.210297788Z          ~~~~~~~~~~~~~~~~~~~^
+2026-12-20T00:27:17.210299928Z         vllm_config, executor_class, collect_stats, addresses
+2026-12-20T00:27:17.210302038Z         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:17.210304328Z     ) as engine_launch:
+2026-12-20T00:27:17.210306568Z     ^
+2026-12-20T00:27:17.210308908Z   File "/usr/lib/python3.14/contextlib.py", line 148, in __exit__
+2026-12-20T00:27:17.210311018Z     next(self.gen)
+2026-12-20T00:27:17.210313148Z     ~~~~^^^^^^^^^^
+2026-12-20T00:27:17.210315268Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/utils.py", line 1410, in launch_core_engines
+2026-12-20T00:27:17.210317488Z     wait_for_engine_startup(
+2026-12-20T00:27:17.210319648Z     ~~~~~~~~~~~~~~~~~~~~~~~^
+2026-12-20T00:27:17.210321868Z         handshake_socket,
+2026-12-20T00:27:17.210324058Z         ^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:17.210326268Z     ...<4 lines>...
+2026-12-20T00:27:17.210328498Z         launch,
+2026-12-20T00:27:17.210330658Z         ^^^^^^^
+2026-12-20T00:27:17.210332908Z     )
+2026-12-20T00:27:17.210335128Z     ^
+2026-12-20T00:27:17.210337398Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/utils.py", line 1494, in wait_for_engine_startup
+2026-12-20T00:27:17.210339668Z     raise RuntimeError(
+2026-12-20T00:27:17.210341948Z     ...<8 lines>...
+2026-12-20T00:27:17.210344268Z     )
+2026-12-20T00:27:17.210346628Z RuntimeError: Engine core initialization failed. See root cause above. Failed core proc(s): {}

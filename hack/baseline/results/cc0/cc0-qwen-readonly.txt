@@ -1,0 +1,39 @@
+copy sync=none files=428 bytes=14678054 seconds=0.059
+00:24:21 cc0-qwen-readonly created
+00:25:43 cc0-qwen-readonly Failed/False
+  log: 2026-12-20T00:25:00.363072430Z (APIServer pid=1) ERROR 12-20 00:25:00 [registry.py:1186] Error saving model info cache.
+  log: 2026-12-20T00:25:00.363089661Z (APIServer pid=1) ERROR 12-20 00:25:00 [registry.py:1186] Traceback (most recent call last):
+  log: 2026-12-20T00:25:00.363104741Z (APIServer pid=1) ERROR 12-20 00:25:00 [registry.py:1186] OSError: [Errno 30] Read-only file system: '/var/cache/modelwarm/vllm/modelinfos'
+  log: 2026-12-20T00:25:35.278005397Z (EngineCore pid=108) ERROR 12-20 00:25:35 [core.py:1808] Traceback (most recent call last):
+  log: 2026-12-20T00:25:35.278279580Z (EngineCore pid=108) ERROR 12-20 00:25:35 [core.py:1808] OSError: [Errno 30] Read-only file system: '/var/cache/modelwarm/vllm/torch_compile_cache/9b2a544b8f'
+  log: 2026-12-20T00:25:35.279958576Z Traceback (most recent call last):
+  log: 2026-12-20T00:25:35.282916025Z OSError: [Errno 30] Read-only file system: '/var/cache/modelwarm/vllm/torch_compile_cache/9b2a544b8f'
+  log: 2026-12-20T00:25:37.718703436Z Traceback (most recent call last):
+  log: 2026-12-20T00:25:37.721105839Z     raise RuntimeError(
+  log: 2026-12-20T00:25:37.721110999Z RuntimeError: Engine core initialization failed. See root cause above. Failed core proc(s): {}
+== (7) the start failed, as expected from the source
+2026-12-20T00:25:37.721064489Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core_client.py", line 738, in __init__
+2026-12-20T00:25:37.721066479Z     with launch_core_engines(
+2026-12-20T00:25:37.721068239Z          ~~~~~~~~~~~~~~~~~~~^
+2026-12-20T00:25:37.721070049Z         vllm_config, executor_class, collect_stats, addresses
+2026-12-20T00:25:37.721071799Z         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:25:37.721073539Z     ) as engine_launch:
+2026-12-20T00:25:37.721075259Z     ^
+2026-12-20T00:25:37.721077029Z   File "/usr/lib/python3.14/contextlib.py", line 148, in __exit__
+2026-12-20T00:25:37.721078759Z     next(self.gen)
+2026-12-20T00:25:37.721080489Z     ~~~~^^^^^^^^^^
+2026-12-20T00:25:37.721082249Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/utils.py", line 1410, in launch_core_engines
+2026-12-20T00:25:37.721083969Z     wait_for_engine_startup(
+2026-12-20T00:25:37.721085679Z     ~~~~~~~~~~~~~~~~~~~~~~~^
+2026-12-20T00:25:37.721087389Z         handshake_socket,
+2026-12-20T00:25:37.721093589Z         ^^^^^^^^^^^^^^^^^
+2026-12-20T00:25:37.721095429Z     ...<4 lines>...
+2026-12-20T00:25:37.721097179Z         launch,
+2026-12-20T00:25:37.721098919Z         ^^^^^^^
+2026-12-20T00:25:37.721100639Z     )
+2026-12-20T00:25:37.721102369Z     ^
+2026-12-20T00:25:37.721104109Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/utils.py", line 1494, in wait_for_engine_startup
+2026-12-20T00:25:37.721105839Z     raise RuntimeError(
+2026-12-20T00:25:37.721107539Z     ...<8 lines>...
+2026-12-20T00:25:37.721109259Z     )
+2026-12-20T00:25:37.721110999Z RuntimeError: Engine core initialization failed. See root cause above. Failed core proc(s): {}

@@ -1,0 +1,41 @@
+# Two-node test: the pod a user writes (annotation only, as arm j), as a Deployment of 2 replicas, with the compile
+# cache root of decision 0003 on a hostPath of each node so CC0 check (9) can compare the replicas' vLLM keys.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: twonode
+  namespace: mw-bench
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: modelwarm-twonode}}
+  template:
+    metadata:
+      labels: {app: modelwarm-twonode}
+      annotations: {modelwarm.io/cache: qwen}
+    spec:
+      tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.35.0
+          imagePullPolicy: IfNotPresent
+          args: ["$(MODELWARM_MODEL_PATH)", --served-model-name=qwen, --max-model-len=8192, --gpu-memory-utilization=0.90]
+          env:
+            - {name: HF_HOME, value: /hf}
+            - {name: VLLM_CACHE_ROOT, value: /var/cache/modelwarm/vllm}
+            - {name: TRITON_CACHE_DIR, value: /var/cache/modelwarm/triton}
+          ports: [{containerPort: 8000, name: http}]
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 1
+            failureThreshold: 1200
+          resources:
+            limits: {nvidia.com/gpu: 1}
+            requests: {cpu: "6", memory: 24Gi}
+          volumeMounts:
+            - {name: hf, mountPath: /hf}
+            - {name: shm, mountPath: /dev/shm}
+            - {name: compile, mountPath: /var/cache/modelwarm}
+      volumes:
+        - {name: hf, emptyDir: {}}
+        - {name: shm, emptyDir: {medium: Memory, sizeLimit: 4Gi}}
+        - {name: compile, hostPath: {path: /mnt/nvme/scratch/cc0/twonode, type: DirectoryOrCreate}}

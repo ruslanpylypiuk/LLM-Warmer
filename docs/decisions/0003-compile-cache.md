@@ -1,6 +1,6 @@
 # 0003: The compile cache is a private volume per pod, captured by the agent before traffic, and kept to one namespace, service account and node
 
-Status: proposed, 19 Dec 2026. Revised the same day after an adversarial review. [What the review changed](#what-the-review-changed) lists the changes. Builds on [0001](0001-warm-the-start-path.md), which named the compile cache as the next part of the start path to warm. Version 1 departs from 0001 in one way. A compile cache stays on the node that captured it. Evidence is in [baseline.md](../baseline.md), in the logs under `hack/baseline/results`, and in the vLLM v0.35.0 and PyTorch 2.14.0 sources listed in [Sources](#sources). Nothing here is built yet. Claims that no GPU run has checked are listed in [Unconfirmed](#unconfirmed).
+Status: proposed, 19 Dec 2026. Revised the same day after an adversarial review. [What the review changed](#what-the-review-changed) lists the changes. Amended on 20 Dec by the CC0 probe, whose results are in [baseline.md](../baseline.md#compile-cache-probe-cc0-20-dec). [What CC0 settled](#what-cc0-settled) lists them. Builds on [0001](0001-warm-the-start-path.md), which named the compile cache as the next part of the start path to warm. Version 1 departs from 0001 in one way. A compile cache stays on the node that captured it. Evidence is in [baseline.md](../baseline.md), in the logs under `hack/baseline/results`, and in the vLLM v0.35.0 and PyTorch 2.14.0 sources listed in [Sources](#sources). Nothing here is built yet. Claims that no GPU run has checked are listed in [Unconfirmed](#unconfirmed).
 
 ## The question
 
@@ -14,17 +14,19 @@ The baseline ran `vllm/vllm-openai:v0.35.0`, which pins `torch==2.14.0`.
 
 | Directory | Content | Who decides the path |
 |---|---|---|
-| `$VLLM_CACHE_ROOT/torch_compile_cache/<10 hex>/rank_<r>_<dp>/<prefix>/` | `computation_graph.py` and `cache_key_factors.json`. On the ahead-of-time path also `vllm_compile_cache.py`, the index of compiled graphs. | vLLM. `VLLM_CACHE_ROOT` defaults to `~/.cache/vllm`. |
+| `$VLLM_CACHE_ROOT/torch_compile_cache/<10 hex>/rank_<r>_<dp>/<prefix>/` | `computation_graph.py` and `cache_key_factors.json`. The source also names `vllm_compile_cache.py`, the index of compiled graphs, which CC0 found on neither path. | vLLM. `VLLM_CACHE_ROOT` defaults to `~/.cache/vllm`. |
 | `.../<10 hex>/rank_<r>_<dp>/inductor_cache/` | PyTorch Inductor's graph caches, its generated code, and its lock files, `locks/<key>.lock` | vLLM sets `TORCHINDUCTOR_CACHE_DIR` to this path itself, and overwrites a value the pod set. |
 | `.../<10 hex>/rank_<r>_<dp>/triton_cache/` | Triton kernels that Inductor compiled | vLLM, unless the pod sets `TRITON_CACHE_DIR`. An explicit value is kept. |
 | `$VLLM_CACHE_ROOT/torch_compile_cache/torch_aot_compile/<64 hex>/` | `rank_<r>_<dp>/model`, the whole compiled forward function in one file, and its own `inductor_cache/` | vLLM. This is the ahead-of-time path, on by default (`VLLM_USE_AOT_COMPILE`). A model class can opt out. |
 | `$VLLM_CACHE_ROOT/dummy_cache/` | Nothing. A load of the ahead-of-time file creates the empty directory. | vLLM |
+| `$VLLM_CACHE_ROOT/modelinfos/` | One JSON file of about 1 KB per model class, the result of inspecting it. Every start writes it again. | vLLM |
 | `$TRITON_CACHE_DIR`, by default `~/.triton/cache` | Triton kernels compiled outside the two paths above. The ahead-of-time path does not set this variable. | Triton |
 
 - **Two files that vLLM's comments name are not in the tree by default.** `transformed_code.py` is written only under `VLLM_DEBUG_DUMP_PATH`, into that path (`wrapper.py` line 250). `vllm_compile_cache.py` is neither read nor written when the model class turns the ahead-of-time path off (`backends.py` lines 157 to 161, 193 and 207).
-- **A start on a kept tree can still write.** A load of the ahead-of-time file creates `dummy_cache` (`caching.py` line 510). Inductor creates `locks/` and one lock file per key that it compiles or loads (`get_lock_dir` in `codecache.py`, line 471). Whether a kept start writes any other file is unconfirmed.
+- **A start on a kept tree can still write.** A load of the ahead-of-time file creates `dummy_cache` (`caching.py` line 510). Inductor can create `locks/` and one lock file per key that it compiles or loads (`get_lock_dir` in `codecache.py`, line 471). In CC0 a kept start wrote nothing under `torch_compile_cache` or `triton`, not even a lock. Outside them it wrote `dummy_cache` and the `modelinfos` file.
 - **CUDA graphs are not cached.** vLLM captures them into GPU memory on every start. The capture takes 8 s with and without a kept cache (`Graph capturing finished in 8 secs` in `b-1.log` and `f-2.log`).
-- **Two more caches sit under `VLLM_CACHE_ROOT`.** They are `startup_plan/`, which is opt-in (`VLLM_ENABLE_STARTUP_PLAN`), and the FlashInfer autotune cache. Neither was measured, so the first version does not capture them. Everything that vLLM writes under its cache root still lands in the pod's volume, captured or not.
+- **One more cache sits under `VLLM_CACHE_ROOT`.** It is `startup_plan/`, which is opt-in (`VLLM_ENABLE_STARTUP_PLAN`). It was not measured, so the first version does not capture it. Everything that vLLM writes under its cache root still lands in the pod's volume, captured or not.
+- **FlashInfer's cache is not under the root.** CC0 found its directory at `~/.cache/flashinfer/<version>/<arch>/`, holding only an empty JIT log for both models. The first version does not capture it.
 
 ### What vLLM hashes into the directory name
 
@@ -38,7 +40,7 @@ vLLM builds the 10 hex characters from four groups of factors (`backends.py`, `V
 vLLM does not hash the weights, the NVIDIA driver version, `--served-model-name`, or `--gpu-memory-utilization`.
 
 - **No key covers the image's native libraries.** vLLM hashes the text of the Python files of the trace (`caching.py` lines 38 to 61). PyTorch hashes its version string and the modules under its own package (`torch_key` in `codecache.py`, line 984). The CUDA libraries, vLLM's compiled extensions and the system libraries are in neither. An image rebuilt under the same tag with another native library keeps every key. Read from the source, not run.
-- **Three hashed variables name a rank or a host.** They are `VLLM_DP_RANK`, `VLLM_LOOPBACK_IP` and `VLLM_P2P_SIDE_CHANNEL_HOST`. Each is read from the process environment with a fixed default (0, empty and `localhost`), and nothing in vLLM v0.35.0 sets them. The pods of a plain Deployment therefore share one hash. They stop sharing it when the pod template sets one of the three from per-pod data, such as `status.podIP`, or when a launcher exports a rank. `VLLM_HOST_IP`, `VLLM_PORT` and `VLLM_DP_MASTER_IP` are on the ignore list. Read from the source. CC0 confirms it on two replicas.
+- **Three hashed variables name a rank or a host.** They are `VLLM_DP_RANK`, `VLLM_LOOPBACK_IP` and `VLLM_P2P_SIDE_CHANNEL_HOST`. Each is read from the process environment with a fixed default (0, empty and `localhost`), and nothing in vLLM v0.35.0 sets them. The pods of a plain Deployment therefore share one hash. They stop sharing it when the pod template sets one of the three from per-pod data, such as `status.podIP`, or when a launcher exports a rank. `VLLM_HOST_IP`, `VLLM_PORT` and `VLLM_DP_MASTER_IP` are on the ignore list. CC0 confirmed it: two replicas of one Deployment, on two nodes, had equal `cache_key_factors.json` files and one hash.
 
 The baseline logs show the model path string at work. The same model, GPU and image gave five hashes for five model paths. Arm d adds `--load-format runai_streamer` to arm c and has arm c's hash, so the path is what differs.
 
@@ -74,7 +76,8 @@ From `b-1.log` (cold) and `f-2.log` (kept), by vLLM's own log lines:
 | `init engine`, total | 43.00 s | 27.82 s | 15.2 s |
 
 - **The trace is not cached on this model.** vLLM v0.35.0 has no class of its own for Qwen2.5. Its registry sends `Qwen2ForCausalLM` to the Transformers backend (`registry.py` line 820), and that backend turns the ahead-of-time path off (`use_aot_compile=False` in `models/transformers/base.py`). Only the ahead-of-time file skips the 13.3 s trace. On this model the kept cache therefore helped through PyTorch's own graph caches in `inductor_cache/`.
-- **7.5 s of the saving is outside the compile phase.** The logs do not say what it is. Kernels compiled on first use are the likely cause (inferred).
+- **7.5 s of the saving is outside the compile phase.** CC0 attributed it by the modification times in the Triton cache. Triton compiles 27 of vLLM's own kernels on first use: 25 for sampling, penalties and input preparation between the profiling run and the CUDA graph capture, and `_topk_topp_kernel` and `_gumbel_sample_kernel` in the warm-up after it. They land in `TRITON_CACHE_DIR`, so a kept tree holds them.
+- **On a model that takes the ahead-of-time path, the kept cache saves more.** CC0 started Qwen3-8B, which vLLM implements itself, in 108 s cold and in 79 s twice on a kept tree. The kept starts load the ahead-of-time file, skip the 5.7 s trace, and spend 0.24 s in compilation instead of 20.97 s.
 - **Arm f kept the right directories.** It mounted `torch_compile_cache` from the node and put `TRITON_CACHE_DIR` inside it, which covers both layouts above.
 
 ## Decision
@@ -132,6 +135,7 @@ A field ModelWarm missed, or a value that changed behind a reference, shows up i
 
 When a pod that started from a tree has its containers ready, the agent lists the pod's volume. It looks for a file that the tree did not hold. It ignores empty files, empty directories and files named `*.lock`, which a start on a good tree also writes. If it finds one, the tree is stale. The controller removes the entry and the agent deletes the tree. The next pod of that key starts empty and is captured.
 
+- **The check looks at the two captured subtrees only.** A good start also writes `modelinfos/<class>.json`, and on the ahead-of-time path the empty `dummy_cache/`, both beside `torch_compile_cache`. A check of the whole root would call every hit stale.
 - **Nothing is merged.** A tree is written once and never grows.
 - **Only a pod whose two keys agree can make a tree stale.** A forged `compileKey` cannot.
 - **A key that changes on every start costs one capture for every two starts and gains nothing.** A pod template that sets a hashed vLLM variable from per-pod data does that. ModelWarm does not copy vLLM's ignore list, so it cannot see such a template at admission. Each of those starts is counted as `stale`. Marking such a key and leaving it alone is [not in this design](#not-in-this-design).
@@ -170,7 +174,7 @@ The controller sets the gate to True exactly once for each gated pod.
 
 Why 30 s:
 
-- **The expected wait is a few seconds.** A capture copies a tree of tens of megabytes and syncs each file once. That is a guess until CC0 times it. 30 s is ten times that.
+- **The copy is not the wait.** CC0 timed a capture, with a sha256 and a sync of each file and directory, at 0.18 s for Qwen2.5's 14 MiB in 428 files and 0.20 s for Qwen3's 30 MiB, on the node's NVMe. The rest of the wait is the controller's and the agent's round trips through the API server.
 - **A restart of the agent fits inside it.** The request is in the spec and the volume is on disk, so a new agent pod picks the request up.
 - **It is less than a third of the start it delays.** Only a start that found no tree is captured, and that start already takes 104 s.
 
@@ -225,7 +229,7 @@ This design depends on that policy. CC5a does not merge before it, and the table
 - **The agent takes the scope from the kubelet.** It records the namespace and service account of the mount call beside the volume. A request that names another scope is refused.
 - **The scope is part of the tree's name.** A tree is named `cc-<32 hex>`, the hash of its namespace, service account, revision, engine, pod key, GPU models, driver major version and manifest digest. At mount the agent computes the name again, from the kubelet's namespace and service account, the volume's attributes, its own GPU and driver, and the entry's digest. It copies the tree only if the computed name is the entry's name and the tree's marker holds that digest. An entry that lies about a scope therefore names a tree that does not exist.
 - **A read-write volume needs the namespace's opt-in.** The agent mounts one only if `NodeCache.spec` lists the pod's namespace for that revision. A namespace with a `ModelCache` and no opt-in gets `PermissionDenied`, as a namespace without the model does today.
-- **The volume has a hard cap.** It is a filesystem of 1 GiB that the kernel enforces. A write past it fails in that pod alone.
+- **The volume has a hard cap.** It is a filesystem of 1 GiB that the kernel enforces. A write past it fails in that pod alone. CC0 measured trees of 14 and 30 MiB. vLLM does not survive a full volume: `ENOSPC` during the compile fails the engine, so a cap must hold every tree the engine writes.
 - **No tree is writable by a pod.** A tree is never mounted. The pod gets a copy, in its own filesystem, so no link can reach the tree.
 - **The volume is `nosuid` and `nodev`.** It is not `noexec`, because the engine may load compiled libraries from it.
 
@@ -388,11 +392,12 @@ New arms in `hack/baseline/run.sh`, on the baseline's node class, model and flag
 
 | Arm | Setup | Pass mark |
 |---|---|---|
-| k0 | Arm j with `compileCache: Capture` and an image pinned by digest, no tree on the node. The pod that is captured. The tree is removed before each run. | `ContainersReady` within 1 s of arm j's Ready, so the volume does not slow the engine. Ready at most 5 s after `ContainersReady`, which is the capture. |
+| k0 | Arm j with `compileCache: Capture` and an image pinned by digest, no tree on the node. The pod that is captured. The tree is removed before each run. | `ContainersReady` within 1 s of arm j's Ready, so the volume does not slow the engine. Ready at most 2 s after `ContainersReady`, which is the capture. |
 | k | Arm k0 again, after the capture. | Median 91 s or less, and at least 13 s better than arm j. Ready at most 1 s after `ContainersReady`. |
 
 - **Where 91 s comes from.** Arm f against arm b saved 15.2 s of engine init and 16 s in total. Arm j is 104 s, so arm k should be about 89 s. Runs repeat within 1 to 3 s.
-- **Where 5 s and 1 s come from.** They are guesses. CC0 times the copy and the syncs, and this record takes its numbers.
+- **Where 2 s and 1 s come from.** CC0 timed the copy and its syncs at 0.18 s for this tree. The rest of the 2 s is the round trips of the request and the answer. 1 s is the resolution of Kubernetes timestamps.
+- **CC0 already ran arm k by hand, once.** On gpu1, with the copy made by a script, Qwen2.5 started in 90 s on the kept tree against 105 s cold.
 - **Arms j, k0 and k run in one session and alternate.** Arms j and b2 did not alternate in the MVP proof.
 - **An arm k run that is not a `hit` is void.**
 
@@ -441,25 +446,27 @@ CC1 and CC2 can run in parallel after CC0. CC3 needs both. CC5a needs CC3. CC5b 
 
 The review's source checks changed the vLLM section. `transformed_code.py` and `vllm_compile_cache.py` are not in the baseline's tree. A kept start can write lock files and an empty directory. The count of hashed variables and the three rank and host variables are stated. One check went further than the review: Qwen2.5 cannot reach the ahead-of-time path through `--model-impl vllm`, so CC0 uses another model for it.
 
+## What CC0 settled
+
+CC0 ran on 20 Dec on one g5.2xlarge, with `vllm/vllm-openai:v0.35.0`, Qwen2.5-7B-Instruct and Qwen3-8B. [baseline.md](../baseline.md#compile-cache-probe-cc0-20-dec) has the runs, and `hack/baseline/results/cc0` the logs and diffs. Each item that CC0 was to settle:
+
+- **The tree's size and file count, and what else vLLM writes under its cache root.** Settled. 429 files and 14.0 MiB for Qwen2.5, 420 files and 29.5 MiB for Qwen3, directories and regular files only. Triton holds 393 files of each. The 1 GiB cap is over 30 times the larger tree and the 4096 file limit nearly 10 times. Under the root vLLM also writes `modelinfos/`, which this record now lists. Amended: FlashInfer's cache is under `HOME`, not under the root.
+- **What a start on a kept tree writes.** Settled. Nothing under `torch_compile_cache` or `triton`, not even a lock file, as root and as uid 1000. Beside them, `modelinfos/<class>.json` and, on the ahead-of-time path, the empty `dummy_cache/`. Amended: the stale check stays on the two subtrees.
+- **Whether a request adds files after the probe passes.** Settled. One request changed no file on the cold or the kept pod of either model. vLLM compiles its sampler kernels before Ready.
+- **A read-only cache root fails a start.** Settled. A read-only root without the start's hash failed it with `EROFS` at `os.makedirs` after 82 s.
+- **What vLLM does when its volume is full.** Settled. `ENOSPC` during the compile failed the engine, and the container exited 1. Amended: a cap must hold every tree.
+- **The ahead-of-time path saves the trace.** Settled. On Qwen3-8B a kept tree skipped the 5.7 s trace and took the start from 108 s to 79 s, twice. `--model-impl=vllm` does not put Qwen2.5 on that path.
+- **The engine accepts a tree it does not own.** Settled. Uid 1000 in a PSA `restricted` namespace hit a tree owned by root with directories `0777` and files `0666`.
+- **The copy and sync times.** Settled. 0.18 s for Qwen2.5's tree with a sync per file and directory, 0.07 s with one `syncfs`, 0.06 s without a sync. Amended: arm k0's mark is 2 s, and the 30 s timeout is kept for an agent restart. A sync per file stays the design, because `syncfs` would also wait for a fetch's dirty pages on the same filesystem.
+- **Replicas of one Deployment share a vLLM hash.** Settled. The two replicas of one Deployment in the two-node test ran on gpu1 and gpu2, both hashed to `4b32bde3a8`, and their `cache_key_factors.json` files are equal in all 2006 values.
+- **The agent container can read `/proc/driver/nvidia`.** Settled. The privileged agent, with no GPU request, read `620.70.10` and `NVIDIA A10G` from the two files.
+- **What the 7.5 s outside the compile phase is.** Settled. Triton compiling 27 of vLLM's own kernels on first use, which a kept tree holds. See [What the kept cache saved](#what-the-kept-cache-saved-in-the-baseline).
+- **Triton's default directory in the image.** Settled. `/root/.triton/cache`, from Triton 3.8.0 in the image.
+- **That vLLM overwrote `TORCHINDUCTOR_CACHE_DIR` in arm f.** Settled. A pod that set it got the directory created and left empty, and every Inductor file under `rank_0_0/inductor_cache`.
+
 ## Unconfirmed
 
 No GPU run has checked these.
-
-CC0 settles:
-
-- **The tree's size and file count, and what else vLLM writes under its cache root.** The 1 GiB cap, the 4096 file limit, the copy and the example sizes assume tens of megabytes. Everything under the root counts against the cap. The arm f directory was never measured.
-- **What a start on a kept tree writes.** The stale rule ignores empty files, empty directories and `*.lock`. If a good start writes anything else, the rule must ignore that too.
-- **Whether a request adds files after the probe passes.** If it does, a tree lacks them, and the first request on a later pod compiles them.
-- **A read-only cache root fails a start.** Read from the source.
-- **What vLLM does when its volume is full.**
-- **The ahead-of-time path saves the trace.** The source says a loaded file skips it. No run shows by how much.
-- **The engine accepts a tree it does not own.** The copy is owned by root with open modes, and the engine may run as another user.
-- **The copy and sync times.** The 30 s timeout and the 5 s mark rest on them.
-- **Replicas of one Deployment share a vLLM hash.** Read from the source.
-- **The agent container can read `/proc/driver/nvidia`.**
-- **What the 7.5 s outside the compile phase is.**
-- **Triton's default directory in the image.** Read from Triton's `main` branch, not from the version torch 2.14.0 pins.
-- **That vLLM overwrote `TORCHINDUCTOR_CACHE_DIR` in arm f.** Read from the source. The directory on the node was not inspected.
 
 CC0 cannot settle:
 
