@@ -5,8 +5,8 @@ metadata:
   labels: {{- include "modelwarm.labels" . | nindent 4 }}
 ---
 # The agent reads its own NodeCache (its cache is limited to it by a field selector) and, by name, the ModelRevisions
-# that NodeCache names, and writes only that NodeCache's status, and Events about it. Its Role below, in the node
-# namespace, adds its reader pods and, when it reads Hugging Face itself, the token copies. With a mirror it reads the
+# that NodeCache names, and writes only that NodeCache's status. Its Roles below add Events about it, and, in the node
+# namespace, its reader pods and, when it reads Hugging Face itself, the token copies. With a mirror it reads the
 # mirror with the node's cloud identity and gets no Secrets.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -23,9 +23,6 @@ rules:
   - apiGroups: [modelwarm.io]
     resources: [nodecaches/status]
     verbs: [update, patch]
-  - apiGroups: [events.k8s.io]
-    resources: [events]
-    verbs: [create, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -73,9 +70,33 @@ spec:
   policyName: modelwarm-nodecache-status
   validationActions: [Deny]
 ---
+# The agent's Events are about its NodeCache, which has no namespace, so they go to default. Root on a GPU node holds
+# this token, so it may write Events there and nowhere else, where it could forge them about other tenants' pods.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: modelwarm-agent-events
+  namespace: default
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: modelwarm-agent-events
+  namespace: default
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: modelwarm-agent-events}
+subjects:
+  - {kind: ServiceAccount, name: modelwarm-agent, namespace: {{ .Release.Namespace }}}
+---
 # Warm-on-mount: the agent runs a reader pod on its own node and deletes it when it finishes. Root on any GPU node holds
 # this token, and a pod may run as any service account of its namespace, so these rights are in the node namespace
-# only, which holds nothing else. The policy in node-namespace.yaml limits the pods the agent creates to readers.
+# only, which holds nothing else. The policies in node-namespace.yaml limit the pods the agent creates to readers, and
+# those it deletes to pods on its own node.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -120,6 +141,9 @@ spec:
         {{- include "modelwarm.labels" . | nindent 8 }}
     spec:
       serviceAccountName: modelwarm-agent
+      {{- with .Values.agent.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
       nodeSelector: {{- toYaml .Values.agent.nodeSelector | nindent 8 }}
       tolerations:
         # The agent must run on a node that is still warming, or the taint would never lift.

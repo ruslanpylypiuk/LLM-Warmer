@@ -197,6 +197,53 @@ func TestAgentRights(t *testing.T) {
 	}
 }
 
+// The agent's Events are about its NodeCache, which has no namespace, so they land in default. A token that may write
+// Events anywhere else could forge them about other tenants' pods.
+func TestAgentEvents(t *testing.T) {
+	objs := render(t)
+	for _, r := range each[rbacv1.ClusterRole](t, objs, "ClusterRole") {
+		if r.Name != "modelwarm-agent" {
+			continue
+		}
+		for _, rule := range r.Rules {
+			if slices.Contains(rule.Resources, "events") || slices.Contains(rule.Resources, "*") {
+				t.Errorf("the agent's ClusterRole grants %+v", rule)
+			}
+		}
+	}
+	g := agentGrants(t, objs)
+	for _, verb := range []string{"create", "patch"} {
+		if !allowsIn(g, "events.k8s.io", "default", "events", verb) {
+			t.Errorf("the agent may not %s Events in default", verb)
+		}
+		for _, ns := range []string{release, nodeNs, "team-a"} {
+			if allowsIn(g, "events.k8s.io", ns, "events", verb) || allowsIn(g, "", ns, "events", verb) {
+				t.Errorf("the agent may %s Events in %s", verb, ns)
+			}
+		}
+	}
+}
+
+// The agent is the node's CSI plugin, so it runs at system-node-critical unless the value names another class or none.
+func TestAgentPriorityClass(t *testing.T) {
+	for _, tc := range []struct {
+		sets []string
+		want string
+	}{
+		{nil, "system-node-critical"},
+		{[]string{"agent.priorityClassName=gpu-system"}, "gpu-system"},
+		{[]string{"agent.priorityClassName="}, ""},
+	} {
+		ds := each[appsv1.DaemonSet](t, render(t, tc.sets...), "DaemonSet")
+		if len(ds) != 1 {
+			t.Fatalf("%d DaemonSets, want the agent's", len(ds))
+		}
+		if got := ds[0].Spec.Template.Spec.PriorityClassName; got != tc.want {
+			t.Errorf("%v: priorityClassName %q, want %q", tc.sets, got, tc.want)
+		}
+	}
+}
+
 // Each agent reads by name only the ModelRevisions its NodeCache names. A right to list or watch them would let every
 // node cache every ModelRevision in the cluster.
 func TestAgentReadsModelRevisionsByName(t *testing.T) {
@@ -275,6 +322,20 @@ func TestReaderPolicy(t *testing.T) {
 		t.Errorf("binding matches %+v, want the namespace %s", b.MatchResources, nodeNs)
 	}
 	for _, want := range []string{"ghcr.io/ruslanpylypiuk/llm-warmer/agent:v9", "/data/mw/revisions/", "authentication.kubernetes.io/node-name"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("the policy does not check %q", want)
+		}
+	}
+}
+
+// The agent may delete pods in the node namespace, its finished readers. A policy keeps a stolen agent token to pods on
+// its own node, so it cannot stop another node's readers.
+func TestReaderDeletePolicy(t *testing.T) {
+	b, p := agentPolicy(t, render(t), "modelwarm-reader-deletes", "", "pods", admissionv1.Delete)
+	if sel := b.MatchResources; sel == nil || sel.NamespaceSelector == nil || sel.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != nodeNs {
+		t.Errorf("binding matches %+v, want the namespace %s", b.MatchResources, nodeNs)
+	}
+	for _, want := range []string{"oldObject.spec.nodeName == variables.node", "authentication.kubernetes.io/node-name"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("the policy does not check %q", want)
 		}

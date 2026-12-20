@@ -47,6 +47,10 @@ agent:
     nvidia.com/gpu.present: "true"
   tolerations:
     - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
+  # The agent is the node's CSI plugin. Preempted or evicted, it leaves new pods on the node unable to mount models and
+  # deleted ones stuck Terminating. A cluster that admits system-node-critical only in kube-system refuses the agent's
+  # pods: set another class there. Empty sets none.
+  priorityClassName: system-node-critical
   resources:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {memory: 512Mi}

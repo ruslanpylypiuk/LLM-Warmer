@@ -269,6 +269,12 @@ done
 # The model is public, so there is no token to copy.
 [ -z "$(kubectl -n "$node_ns" get secret -o name)" ] || fail "$node_ns holds a Secret"
 echo "the agent may create pods and get Secrets in $node_ns, and neither in $system"
+# Its Events are about its NodeCache, which has no namespace, so they go to default.
+[[ $(may default create events.events.k8s.io) == yes ]] || fail "the agent may not create Events in default"
+for n in "$system" "$node_ns" "$ns"; do
+	[[ $(may "$n" create events.events.k8s.io) == no* ]] || fail "the agent may create Events in $n"
+done
+echo "the agent may create Events in default only"
 
 step "a pod the agent's token creates there must be a reader on the agent's own node"
 gpu=$(kubectl get node -l "$selector_key=true" -o jsonpath='{.items[0].metadata.name}')
@@ -292,6 +298,12 @@ reader "$other" | denied "a reader on $other" "$node_ns" "only on its own node" 
 reader "$gpu" "hostPID: true" | denied "a reader in the node's PID namespace" "$node_ns" "node's namespaces" as_agent
 reader "$gpu" "" "{privileged: true}" | denied "a privileged reader" "$node_ns" "may not gain privileges" as_agent
 reader "$gpu" "" "" / | denied "a reader of the node's root" "$node_ns" "only hostPaths of revisions" as_agent
+# The agent deletes its own finished readers, which the warm-on-mount step below shows. A pod on another node it may not.
+reader "$other" | kubectl -n "$node_ns" create -f - >/dev/null
+if out=$(as_agent -n "$node_ns" delete pod mw-e2e-reader --dry-run=server 2>&1); then fail "the agent's token deleted a pod on $other"; fi
+[[ $out == *"only pods on its own node"* ]] || fail "the delete of a pod on $other was refused for another reason: $out"
+echo "refused, deleting a pod on $other: ${out##*denied request: }"
+kubectl -n "$node_ns" delete pod mw-e2e-reader >/dev/null
 
 step "the agent's token may write only its own node's NodeCache, and only its status"
 # The agent runs on one node here, so another node's NodeCache is one made for a node that does not exist.

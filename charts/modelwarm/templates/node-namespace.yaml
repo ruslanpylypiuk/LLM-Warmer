@@ -84,3 +84,40 @@ spec:
   matchResources:
     namespaceSelector:
       matchLabels: {kubernetes.io/metadata.name: {{ $ns }}}
+---
+# The agent deletes its readers when they finish. A pod's node never changes once it is bound, so a stolen agent token
+# may delete only pods on its own node, and cannot stop another node's readers.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: modelwarm-reader-deletes
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [""], apiVersions: [v1], operations: [DELETE], resources: [pods]}
+  matchConditions:
+    - name: by-the-agent
+      expression: request.userInfo.username == {{ $agent | toJson }}
+  variables:
+    # The node of the pod whose token made the request, which the API server adds for a token bound to a pod.
+    - name: node
+      expression: >-
+        has(request.userInfo.extra) && 'authentication.kubernetes.io/node-name' in request.userInfo.extra
+        ? request.userInfo.extra['authentication.kubernetes.io/node-name'][0] : ''
+  validations:
+    - expression: variables.node != '' && has(oldObject.spec.nodeName) && oldObject.spec.nodeName == variables.node
+      message: the agent may delete only pods on its own node
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: modelwarm-reader-deletes
+  labels: {{- include "modelwarm.labels" . | nindent 4 }}
+spec:
+  policyName: modelwarm-reader-deletes
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: {{ $ns }}}
