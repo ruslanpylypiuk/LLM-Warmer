@@ -1,6 +1,7 @@
 // Package nodecache is the node agent's reconciler. It makes the node store hold exactly the revisions in its
-// node's NodeCache spec, fetching each from where the spec says, the regional mirror or the revision's origin, and is
-// the only writer of that NodeCache's status.
+// node's NodeCache spec, fetching each from where the spec says, the regional mirror or the revision's origin, answers
+// the spec's compile cache capture requests, keeps the compile cache trees its entries and requests name, and is the
+// only writer of that NodeCache's status.
 package nodecache
 
 import (
@@ -12,8 +13,11 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/compile"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/compilekey"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/s3"
@@ -33,6 +37,7 @@ const (
 	msgNoMirror   = "waiting for mirror"
 	msgKept       = "not in spec; kept until no pod mounts it"
 	msgDiskProbe  = "waiting for the disk throughput probe"
+	msgNoGPU      = "cannot read the node's GPUs, which a tree's name holds"
 )
 
 // observed is everything decide reads.
@@ -56,7 +61,16 @@ type observed struct {
 	// diskProbing holds back new fetches, so the disk probe reads an idle disk.
 	diskProbing bool
 	// gpu is the node's GPUs as read this pass, nil on a node without an NVIDIA driver or whose files did not read.
-	gpu       *v1alpha1.NodeGPU
+	gpu *v1alpha1.NodeGPU
+	// gpuFailed says the GPU read failed this pass, so the node's class is not known.
+	gpuFailed bool
+	// captures and entries are the spec's compile cache requests and entries.
+	captures []v1alpha1.NodeCapture
+	entries  []v1alpha1.NodeCompileCache
+	// trees are the compile cache trees on disk.
+	trees []compile.Tree
+	// answers are the answers to requests captured this pass.
+	answers   map[types.UID]v1alpha1.NodeCaptureStatus
 	lastWrite time.Time
 	now       time.Time
 }
@@ -109,8 +123,12 @@ type plan struct {
 	remove []manifest.RevisionName
 	// keep holds every blob of the spec revisions whose manifest is known. Partial downloads of other blobs are
 	// dropped. Nil skips that, while a cancelled fetch may still hold one.
-	keep         map[manifest.Digest]bool
-	start        []job
+	keep  map[manifest.Digest]bool
+	start []job
+	// capture are the requests to answer before the status is written: decide runs again with their answers.
+	capture []v1alpha1.NodeCapture
+	// keepTrees are the trees an entry or a request names. Every other tree is deleted.
+	keepTrees    map[string]bool
 	status       v1alpha1.NodeCacheStatus
 	writeStatus  bool
 	requeueAfter time.Duration
@@ -243,6 +261,7 @@ func decide(o observed) plan {
 	if !stopping {
 		p.keep = keep
 	}
+	answers, answered := decideCaptures(o, &p)
 
 	p.status = v1alpha1.NodeCacheStatus{
 		CapacityBytes: o.capacity,
@@ -251,13 +270,16 @@ func decide(o observed) plan {
 		IO:            o.io.DeepCopy(),
 		Revisions:     statuses,
 		GPU:           o.gpu,
+		CompileCaches: decideTrees(o, &p),
+		Captures:      answers,
 		Conditions:    o.prev.Conditions,
 	}
 	if running {
 		requeue = min(requeue, progressInterval)
 	}
 	if !equality.Semantic.DeepEqual(o.prev, p.status) {
-		if wait := o.lastWrite.Add(progressInterval).Sub(o.now); running && wait > 0 {
+		// A new answer goes out at once: a pod waits at its readiness gate for it.
+		if wait := o.lastWrite.Add(progressInterval).Sub(o.now); running && wait > 0 && !answered {
 			requeue = min(requeue, wait)
 		} else {
 			p.writeStatus = true
@@ -265,6 +287,81 @@ func decide(o observed) plan {
 	}
 	p.requeueAfter = requeue
 	return p
+}
+
+// decideCaptures returns the answer to each request in the spec, and whether one is new. An answer never changes, so
+// one in the status is kept while its request is in the spec. A request without one is answered by a capture, which
+// p.capture asks for, or at once when the node's class is not known.
+func decideCaptures(o observed, p *plan) ([]v1alpha1.NodeCaptureStatus, bool) {
+	prev := map[types.UID]v1alpha1.NodeCaptureStatus{}
+	for _, a := range o.prev.Captures {
+		prev[a.PodUID] = a
+	}
+	p.keepTrees = map[string]bool{}
+	var answers []v1alpha1.NodeCaptureStatus
+	answered := false
+	for _, c := range o.captures {
+		a, ok := prev[c.PodUID]
+		if !ok {
+			switch fresh, ok := o.answers[c.PodUID]; {
+			case ok:
+				a = fresh
+			case o.gpuFailed:
+				a = v1alpha1.NodeCaptureStatus{PodUID: c.PodUID, Phase: v1alpha1.CaptureFailed, Message: msgNoGPU}
+			default:
+				p.capture = append(p.capture, c)
+				continue
+			}
+			answered = true
+		}
+		answers = append(answers, a)
+		if a.Name != "" {
+			p.keepTrees[a.Name] = true
+		}
+	}
+	return answers, answered
+}
+
+// decideTrees returns the status of each entry. A tree is Ready when it is on disk with its marker and the entry's name
+// is the one this node computes for it. A GPU read that failed keeps the entry's last status, as it says nothing
+// about the tree.
+func decideTrees(o observed, p *plan) []v1alpha1.NodeCompileCacheStatus {
+	onDisk := map[string]compile.Tree{}
+	for _, t := range o.trees {
+		onDisk[t.Name] = t
+	}
+	prev := map[string]v1alpha1.NodeCompileCacheStatus{}
+	for _, st := range o.prev.CompileCaches {
+		prev[st.Name] = st
+	}
+	node := compilekey.NodeClassOf(o.gpu)
+	var out []v1alpha1.NodeCompileCacheStatus
+	for _, e := range o.entries {
+		p.keepTrees[e.Name] = true
+		st := v1alpha1.NodeCompileCacheStatus{Name: e.Name, Phase: v1alpha1.TreeMissing}
+		t, ok := onDisk[e.Name]
+		switch last, known := prev[e.Name]; {
+		case o.gpuFailed && known:
+			st = last
+		case !o.gpuFailed && ok && !t.Manifest.IsZero() && t.Manifest.String() == e.ManifestDigest && treeName(e, node) == e.Name:
+			st.Phase, st.Bytes = v1alpha1.TreeReady, t.Bytes
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+// treeName is the name this node computes for the entry e, or "" when e's key or digest does not parse.
+func treeName(e v1alpha1.NodeCompileCache, node compilekey.NodeClass) string {
+	key, err := compilekey.ParseKey(e.PodKey)
+	if err != nil {
+		return ""
+	}
+	digest, err := manifest.ParseDigest(e.ManifestDigest)
+	if err != nil {
+		return ""
+	}
+	return compilekey.Tree{Namespace: e.Namespace, ServiceAccount: e.ServiceAccount, Revision: e.Revision, Key: key, Node: node, Manifest: digest}.Name()
 }
 
 // retryDelay is how long a revision waits after a failed fetch: as long as the origin asked, as Hugging Face does

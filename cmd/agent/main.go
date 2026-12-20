@@ -1,6 +1,7 @@
 // Command agent runs on every GPU node. It makes the node store hold the revisions in the node's NodeCache, fetching
 // them from Hugging Face, or from the regional mirror with the node's own cloud identity, reports them in the
-// NodeCache's status, and is the node's CSI plugin that mounts them into pods and warms them into the page cache.
+// NodeCache's status, and is the node's CSI plugin that mounts them into pods and warms them into the page cache. It
+// also gives pods compile cache volumes, stores them as trees when the NodeCache asks, and keeps the trees it lists.
 // "agent warm" is the body of a reader pod.
 package main
 
@@ -180,7 +181,7 @@ func run(o options) error {
 	r = nodecache.New(ctx, mgr.GetClient(), mgr.GetAPIReader(), st, mirror, nodecache.Config{
 		NodeName: o.nodeName, Workers: o.workers, InUse: plugin.InUse, Namespace: o.namespace, HF: origin,
 		ProbeDisk: func() (int64, error) { return nodecache.ProbeDisk(o.storeDir) }, DiskProbed: diskProbed,
-		GPU: gpu,
+		GPU: gpu, Trees: trees, Capture: plugin.Capture,
 	}, time.Now)
 	metrics.Registry.MustRegister(r)
 	if err := r.SetupWithManager(mgr); err != nil {
