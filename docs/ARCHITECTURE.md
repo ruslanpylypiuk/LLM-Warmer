@@ -58,10 +58,10 @@ Each row has exactly one writer. This is the core invariant. Anything that needs
 |---|---|---|---|
 | Desired model (repo, revision, placement, policy) | `ModelCache.spec` (namespaced) | User | Controller |
 | Resolved revision, commit, size, the `Resolved` condition | `ModelCache.status` | Controller: the resolver, by server-side apply as `modelwarm-modelcache` | User, webhook, placement |
-| Node counts, `readyAt` and the `Ready` condition | `ModelCache.status` | Controller: placement, by server-side apply as `modelwarm-placement` | User |
+| Node counts, `readyAt`, and the `Ready` and `CompileCache` conditions | `ModelCache.status` | Controller: placement, by server-side apply as `modelwarm-placement` | User |
 | File manifest of one commit | `ModelRevision.spec` (cluster, immutable) | Controller, once | Controller, agent |
 | Namespaces proven to have origin access | `ModelRevision.status.authorizedNamespaces` | Controller | Controller → copied into NodeCache.spec |
-| Revisions a node should hold, who may mount them, whether a mount warms them, where to fetch them from (`source`), and the token Secret of a gated one | `NodeCache.spec` | Controller: placement, by server-side apply. It creates the NodeCache, owned by its Node | That node's agent |
+| Revisions a node should hold, who may mount them, which namespaces keep compile caches of them, whether a mount warms them, where to fetch them from (`source`), and the token Secret of a gated one | `NodeCache.spec` | Controller: placement, by server-side apply. It creates the NodeCache, owned by its Node | That node's agent |
 | What is actually on disk, in use, and free bytes, and the node's GPU models and driver major version | `NodeCache.status` | That node's agent | Controller |
 | Bytes and completion markers | Node disk `/var/lib/modelwarm` | Agent | Agent (`Scan()` on start), pods (read-only) |
 | Ready labels and the warming taint | `Node` labels and taints | Controller: placement. Labels by server-side apply as `modelwarm-placement`; the taint only removed, by a JSON patch that tests the taint list first | Scheduler, Karpenter |

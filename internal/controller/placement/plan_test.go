@@ -952,3 +952,204 @@ func TestSourceGatesPlacementAndReachesNodeCache(t *testing.T) {
 		t.Errorf("statuses %+v, want Pending on the origin credentials, with a fetching", ch.Statuses)
 	}
 }
+
+// optIn is c with compileCache: Capture, created at t0 plus hour hours.
+func optIn(c v1alpha1.ModelCache, hour int) v1alpha1.ModelCache {
+	c.Spec.CompileCache = v1alpha1.CompileCacheCapture
+	c.CreationTimestamp = metav1.NewTime(t0.Add(time.Duration(hour) * time.Hour))
+	return c
+}
+
+// compileOf is the compileNamespaces of each revision in the plan's NodeCache specs, by node/revision.
+func compileOf(ch Changes) map[string][]string {
+	out := map[string][]string{}
+	for _, nc := range ch.NodeCaches {
+		for _, r := range nc.Revisions {
+			out[nc.Node+"/"+r.Name] = r.CompileNamespaces
+		}
+	}
+	return out
+}
+
+// compileConditions is the CompileCache condition of each status in the plan, as status/reason, by ns/name. A status
+// without one maps to "".
+func compileConditions(ch Changes) map[string]string {
+	out := map[string]string{}
+	for _, s := range ch.Statuses {
+		out[s.Namespace+"/"+s.Name] = ""
+		if c := s.CompileCache; c != nil {
+			out[s.Namespace+"/"+s.Name] = string(c.Status) + "/" + c.Reason
+		}
+	}
+	return out
+}
+
+// A namespace keeps compile caches of a revision when one of its caches of that revision says Capture and the
+// revision authorizes it. Each revision's list is its own, and a cache waiting for its mirror is told too.
+func TestCompileNamespacesSelection(t *testing.T) {
+	unmirrored := revision("r3", gb, "team-a")
+	unmirrored.Status.Mirror = nil
+	w := world{
+		nodes: []corev1.Node{node("a", gpu)},
+		caches: []v1alpha1.ModelCache{
+			optIn(cache("team-a", "qwen", "r1", 4, gpu), 0),
+			cache("team-b", "qwen", "r1", 4, gpu),
+			cache("team-c", "qwen", "r1", 4, gpu),
+			optIn(cache("team-c", "llama", "r1", 4, gpu), 0),
+			optIn(cache("team-d", "qwen", "r1", 4, gpu), 0),
+			optIn(cache("team-e", "qwen", "r2", 4, gpu), 0),
+			optIn(cache("team-a", "pending", "r3", 4, gpu), 0),
+		},
+		revs: []v1alpha1.ModelRevision{
+			revision("r1", gb, "team-c", "team-b", "team-a"),
+			revision("r2", gb, "team-e", "team-a"),
+			unmirrored,
+		},
+	}
+	ch := w.plan()
+	want := map[string][]string{"a/r1": {"team-a", "team-c"}, "a/r2": {"team-e"}}
+	if got := compileOf(ch); !reflect.DeepEqual(got, want) {
+		t.Errorf("compileNamespaces = %v, want %v", got, want)
+	}
+	wantConds := map[string]string{
+		"team-a/qwen":    "True/" + ReasonEnabled,
+		"team-b/qwen":    "",
+		"team-c/qwen":    "",
+		"team-c/llama":   "True/" + ReasonEnabled,
+		"team-d/qwen":    "", // r1 does not authorize team-d, which its Resolved condition says
+		"team-e/qwen":    "True/" + ReasonEnabled,
+		"team-a/pending": "True/" + ReasonEnabled,
+	}
+	if got := compileConditions(ch); !maps.Equal(got, wantConds) {
+		t.Errorf("CompileCache conditions = %v\nwant %v", got, wantConds)
+	}
+}
+
+// At most v1alpha1.MaxCompileNamespaces namespaces keep compile caches of one revision. The ones nodes list already
+// keep their place, then the earliest by their oldest opted-in cache, then by name. Each cache left out is told why.
+func TestCompileNamespacesCap(t *testing.T) {
+	namespaces := func(from, to int) []string {
+		var out []string
+		for i := from; i <= to; i++ {
+			out = append(out, fmt.Sprintf("ns-%d", i))
+		}
+		return out
+	}
+	// optIns opts in ns-from..ns-to, one cache each, created an hour apart starting at hour.
+	optIns := func(from, to, hour int) []v1alpha1.ModelCache {
+		var out []v1alpha1.ModelCache
+		for i, ns := range namespaces(from, to) {
+			out = append(out, optIn(cache(ns, "m", "r1", 4, gpu), hour+i))
+		}
+		return out
+	}
+	reversed := func(cs []v1alpha1.ModelCache) []v1alpha1.ModelCache {
+		slices.Reverse(cs)
+		return cs
+	}
+	sameHour := func(cs []v1alpha1.ModelCache) []v1alpha1.ModelCache {
+		for i := range cs {
+			cs[i].CreationTimestamp = metav1.NewTime(t0)
+		}
+		return cs
+	}
+	for _, tc := range []struct {
+		name    string
+		caches  []v1alpha1.ModelCache
+		listed  []string // r1's compileNamespaces on node a before the plan
+		want    []string
+		refused []string // the caches, ns/name, told TooManyNamespaces
+	}{
+		{"under the cap, every namespace", optIns(1, 8, 0), nil, namespaces(1, 8), nil},
+		{"the earliest created first", reversed(optIns(1, 9, 0)), nil, namespaces(1, 8), []string{"ns-9/m"}},
+		{"name breaks a tie", sameHour(optIns(1, 9, 0)), nil, namespaces(1, 8), []string{"ns-9/m"}},
+		{"a namespace counts from its oldest opted-in cache",
+			append(optIns(1, 9, 0), optIn(cache("ns-9", "old", "r1", 4, gpu), -1), cache("ns-8", "older", "r1", 4, gpu)),
+			nil, append(namespaces(1, 7), "ns-9"), []string{"ns-8/m"}},
+		{"a listed namespace keeps its place against an earlier one",
+			append(optIns(1, 8, 0), optIn(cache("ns-0", "m", "r1", 4, gpu), -1)),
+			namespaces(1, 8), namespaces(1, 8), []string{"ns-0/m"}},
+		{"an opt-out frees a place for the earliest waiting",
+			append(optIns(1, 7, 0), cache("ns-8", "m", "r1", 4, gpu), optIn(cache("ns-10", "m", "r1", 4, gpu), 20), optIn(cache("ns-9", "m", "r1", 4, gpu), 10)),
+			namespaces(1, 8), append(namespaces(1, 7), "ns-9"), []string{"ns-10/m"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nc := nodeCache("a", 100*gb, ready("r1"))
+			nc.Spec.Revisions[0].AuthorizedNamespaces = namespaces(0, 10)
+			nc.Spec.Revisions[0].CompileNamespaces = tc.listed
+			w := world{
+				nodes:  []corev1.Node{node("a", labelled(gpu, "r1"))},
+				caches: tc.caches,
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb, namespaces(0, 10)...)},
+				ncs:    []v1alpha1.NodeCache{nc},
+			}
+			ch := w.plan()
+			got, written := compileOf(ch)["a/r1"]
+			if !written {
+				got = tc.listed
+			}
+			if want := slices.Sorted(slices.Values(tc.want)); !slices.Equal(got, want) {
+				t.Errorf("compileNamespaces = %v (written %t), want %v", got, written, want)
+			}
+			for _, c := range tc.caches {
+				key, got := c.Namespace+"/"+c.Name, compileConditions(ch)[c.Namespace+"/"+c.Name]
+				want := "True/" + ReasonEnabled
+				switch {
+				case c.Spec.CompileCache != v1alpha1.CompileCacheCapture:
+					want = ""
+				case slices.Contains(tc.refused, key):
+					want = "False/" + ReasonTooManyNamespaces
+				}
+				if got != want {
+					t.Errorf("%s: CompileCache = %q, want %q", key, got, want)
+				}
+			}
+		})
+	}
+}
+
+// Once placement's writes are in, a second plan writes nothing. A cache that opts out loses its CompileCache
+// condition, and its namespace leaves the node's compileNamespaces.
+func TestCompileCacheConvergesAndOptsOut(t *testing.T) {
+	w := world{
+		nodes: []corev1.Node{node("a", labelled(gpu, "r1"))},
+		caches: []v1alpha1.ModelCache{
+			optIn(cache("team-a", "qwen", "r1", 4, gpu), 0),
+			cache("team-b", "qwen", "r1", 4, gpu),
+		},
+		revs: []v1alpha1.ModelRevision{revision("r1", gb, "team-a", "team-b")},
+		ncs:  []v1alpha1.NodeCache{nodeCache("a", 100*gb, ready("r1"))},
+	}
+	// apply writes the plan's specs and statuses as the API server would keep them.
+	apply := func(ch Changes) {
+		for _, s := range ch.NodeCaches {
+			i := slices.IndexFunc(w.ncs, func(nc v1alpha1.NodeCache) bool { return nc.Name == s.Node })
+			w.ncs[i].Spec.Revisions = s.Revisions
+		}
+		for _, s := range ch.Statuses {
+			i := slices.IndexFunc(w.caches, func(c v1alpha1.ModelCache) bool { return c.Namespace == s.Namespace && c.Name == s.Name })
+			w.caches[i].Status.Nodes, w.caches[i].Status.ReadyAt = s.Nodes, s.ReadyAt
+			w.caches[i].Status.Conditions = []metav1.Condition{s.Ready}
+			if s.CompileCache != nil {
+				w.caches[i].Status.Conditions = append(w.caches[i].Status.Conditions, *s.CompileCache)
+			}
+		}
+	}
+	ch := w.plan()
+	if got := compileOf(ch)["a/r1"]; !slices.Equal(got, []string{"team-a"}) {
+		t.Fatalf("compileNamespaces = %v, want [team-a]", got)
+	}
+	apply(ch)
+	if ch := Plan(v1alpha1.SourceMirror, w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour)); !reflect.DeepEqual(ch, Changes{}) {
+		t.Errorf("a converged cluster got writes: %+v", ch)
+	}
+
+	w.caches[0].Spec.CompileCache = v1alpha1.CompileCacheNone
+	ch = w.plan()
+	if got, ok := compileOf(ch)["a/r1"]; !ok || got != nil {
+		t.Errorf("after the opt-out, compileNamespaces = %v (written %t), want none written", got, ok)
+	}
+	if got := compileConditions(ch); !maps.Equal(got, map[string]string{"team-a/qwen": ""}) {
+		t.Errorf("after the opt-out, CompileCache conditions = %v, want team-a/qwen rewritten without one", got)
+	}
+}
