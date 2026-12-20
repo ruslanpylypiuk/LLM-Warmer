@@ -3,8 +3,8 @@
 # has the chart installed. Creates the namespaces mw-e2e and mw-e2e-other and the NodeCache mw-e2e-not-a-node, and
 # deletes them at the end.
 # Scales the controller to 0 for a moment to check what an outage does, drops the page cache of a node running the
-# agent to check a warm, and, with the chart's compileCache.enabled, restarts that agent, so do not run it on a cluster
-# others rely on.
+# agent to check a warm, and, with the chart's compileCache.enabled, restarts that agent and writes compile cache
+# requests and entries into its NodeCache by hand, so do not run it on a cluster others rely on.
 set -euo pipefail
 
 system=${SYSTEM_NAMESPACE:-modelwarm-system}
@@ -35,6 +35,9 @@ cleanup() {
 	kubectl -n "$system" scale deploy modelwarm-controller --replicas="$replicas" >/dev/null || true
 	kubectl delete ns "$ns" "$ns-other" --ignore-not-found --wait=false >/dev/null || true
 	kubectl delete nodecache "$fake_node" --ignore-not-found --wait=false >/dev/null || true
+	if [ -n "${gpu:-}" ]; then
+		kubectl patch nodecache "$gpu" --type=merge -p '{"spec":{"captures":null,"compileCaches":null}}' >/dev/null 2>&1 || true
+	fi
 	exit "$code"
 }
 trap cleanup EXIT
@@ -171,7 +174,7 @@ sys.exit(sys.argv[2] not in r.get("compileNamespaces", []))' "$rev" "$ns"
 
 opted_out() { ! opted_in; }
 
-node_state() { # the GPU node's compile cache scratch dirs, then the loop devices bound to a volume file
+node_state() { # the GPU node's compile cache scratch dirs, the loop devices bound to a volume file, then its trees
 	kubectl -n "$system" delete pod mw-e2e-node --ignore-not-found >/dev/null
 	kubectl -n "$system" apply -f - >/dev/null <<YAML
 apiVersion: v1
@@ -184,15 +187,57 @@ spec:
   containers:
     - name: c
       image: $image
-      command: [sh, -c, 'ls -A /scratch; cat /sys/block/loop*/loop/backing_file 2>/dev/null | grep volume.img || true']
-      volumeMounts: [{name: scratch, mountPath: /scratch, readOnly: true}]
-  volumes: [{name: scratch, hostPath: {path: $store/scratch, type: Directory}}]
+      command: [sh, -c, 'ls -A /scratch; cat /sys/block/loop*/loop/backing_file 2>/dev/null | grep volume.img || true; ls -A /compile']
+      volumeMounts: [{name: scratch, mountPath: /scratch, readOnly: true}, {name: compile, mountPath: /compile, readOnly: true}]
+  volumes:
+    - {name: scratch, hostPath: {path: $store/scratch, type: Directory}}
+    - {name: compile, hostPath: {path: $store/compile, type: Directory}}
 YAML
 	kubectl -n "$system" wait pod/mw-e2e-node --for=jsonpath='{.status.phase}'=Succeeded --timeout=60s >/dev/null || return
 	kubectl -n "$system" logs mw-e2e-node
 }
 
 node_clean() { local out; out=$(node_state) && echo "$out" && [ -z "$out" ]; }
+
+compile_key="sha256:$(printf '%064d' 0)" # the key writer pods' volumes carry
+
+request() { # pod, service account: asks the GPU node's agent to capture the pod's volume, as the controller would, in
+	# place of any other request, and prints the pod's uid
+	local uid
+	uid=$(kubectl -n "$ns" get pod "$1" -o jsonpath='{.metadata.uid}')
+	kubectl patch nodecache "$gpu" --type=merge -p "{\"spec\":{\"captures\":[{\"podUID\":\"$uid\",\"namespace\":\"$ns\",
+		\"serviceAccount\":\"${2:-default}\",\"revision\":\"$rev\",\"podKey\":\"$compile_key\"}]}}" >/dev/null
+	echo "$uid"
+}
+
+answer() { # pod uid: the agent's answer to the pod's capture request, as JSON
+	kubectl get nodecache "$gpu" -o json | python3 -c '
+import json, sys
+a = [a for a in json.load(sys.stdin).get("status", {}).get("captures", []) if a["podUID"] == sys.argv[1]]
+assert a, "no answer"
+print(json.dumps(a[0]))' "$1"
+}
+
+unanswered() { ! answer "$1" >/dev/null 2>&1; }
+
+answered() { # pod uid, then a Python test of the answer a: waits for the answer and checks it
+	local a
+	eventually answer "$1" >/dev/null
+	a=$(answer "$1")
+	python3 -c 'import json, sys; a = json.loads(sys.argv[1]); assert '"$2"', a' "$a" || fail "the answer to $1 is $a"
+	echo "$a"
+}
+
+tree_ready() { # tree name: whether the GPU node's status says the tree is Ready
+	kubectl get nodecache "$gpu" -o json | python3 -c '
+import json, sys
+t = [t for t in json.load(sys.stdin).get("status", {}).get("compileCaches", []) if t["name"] == sys.argv[1]]
+sys.exit(not t or t[0]["phase"] != "Ready")' "$1"
+}
+
+on_node() { local out; out=$(node_state) && [[ $out == *"$1"* ]]; }
+
+off_node() { local out; out=$(node_state) && [[ $out != *"$1"* ]]; }
 
 step "a ModelCache becomes Ready"
 for n in "$ns" "$ns-other"; do
@@ -442,6 +487,42 @@ for u in $(kubectl -n "$ns" get pod cc-1 cc-2 -o jsonpath='{.items[*].metadata.u
 done
 echo "cc-1 still writes its volume after $old was replaced by $agent_pod, and the scratch of both pods is kept"
 
+step "a capture request written by hand stores a volume as a tree, which a new volume of the same key starts from"
+# What the controller does in CC5b, written here by hand: a request for cc-1, then its tree listed as an entry.
+kubectl -n "$ns" exec cc-1 -- sh -c 'mkdir -p /cache/vllm/torch_compile_cache/h/rank_0_0 /cache/triton/K &&
+	echo graph >/cache/vllm/torch_compile_cache/h/rank_0_0/g.py && echo kernel >/cache/triton/K/k.cubin'
+uid=$(request cc-1)
+a=$(answered "$uid" 'a["phase"] == "Done" and a["files"] == 2 and a["bytes"] == 13 and a["newFiles"] == 2 and "seed" not in a')
+read -r tree digest < <(python3 -c 'import json, sys; a = json.loads(sys.argv[1]); print(a["name"], a["manifestDigest"])' "$a")
+eventually on_node "$tree"
+echo "cc-1 was captured as $tree: $a"
+kubectl patch nodecache "$gpu" --type=merge -p "{\"spec\":{\"captures\":null,\"compileCaches\":[{\"name\":\"$tree\",
+	\"namespace\":\"$ns\",\"serviceAccount\":\"default\",\"revision\":\"$rev\",\"podKey\":\"$compile_key\",
+	\"manifestDigest\":\"$digest\",\"files\":2,\"bytes\":13,
+	\"capturedFrom\":{\"pod\":\"cc-1\",\"at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}}]}}" >/dev/null
+eventually tree_ready "$tree"
+eventually unanswered "$uid"
+writer cc-3 | kubectl -n "$ns" apply -f -
+kubectl -n "$ns" wait pod/cc-3 --for=condition=Ready --timeout=120s
+[ "$(kubectl -n "$ns" exec cc-3 -- cat /cache/triton/K/k.cubin)" = kernel ] || fail "cc-3 did not start from $tree"
+kubectl -n "$ns" exec cc-3 -- test ! -e /cache/f || fail "cc-3 got cc-1's /cache/f, which is outside the captured subtrees"
+kubectl -n "$ns" exec cc-3 -- sh -c 'echo more >>/cache/triton/K/k.cubin' || fail "cc-3 cannot write the files it started with"
+uid=$(request cc-3)
+answered "$uid" 'a["phase"] == "Done" and a["seed"] == "'"$tree"'" and "name" not in a and "newFiles" not in a'
+echo "cc-3 started from $tree and wrote no new file: a hit"
+
+step "the agent refuses a request of another scope, a volume with a symlink, and deletes a tree no entry lists"
+uid=$(request cc-2 other)
+answered "$uid" 'a["phase"] == "Refused" and "service account" in a["message"]'
+kubectl patch nodecache "$gpu" --type=merge -p '{"spec":{"captures":null}}' >/dev/null
+eventually unanswered "$uid"
+kubectl -n "$ns" exec cc-2 -- sh -c 'mkdir -p /cache/triton/K && echo k >/cache/triton/K/k.cubin && ln -s /etc/passwd /cache/triton/K/passwd'
+uid=$(request cc-2)
+answered "$uid" 'a["phase"] == "Refused" and "symlink" in a["message"]'
+kubectl patch nodecache "$gpu" --type=merge -p '{"spec":{"captures":null,"compileCaches":null}}' >/dev/null
+eventually off_node "$tree"
+echo "$tree is gone from $gpu once no entry lists it"
+
 step "a pod admitted before its namespace opted out cannot mount the volume"
 writer cc-late "schedulingGates: [{name: modelwarm.io/e2e}]" | kubectl -n "$ns" apply -f -
 kubectl -n "$ns" patch modelcache tiny --type=merge -p '{"spec":{"compileCache":"None"}}' >/dev/null
@@ -456,8 +537,8 @@ done
 echo "refused: ${refused##*desc = }"
 
 step "nothing is left on the node once the pods are gone"
-kubectl -n "$ns" delete pod cc-1 cc-2 cc-late >/dev/null
+kubectl -n "$ns" delete pod cc-1 cc-2 cc-3 cc-late >/dev/null
 eventually node_clean
-echo "no scratch dir and no loop device bound to a volume file on $gpu"
+echo "no scratch dir, no loop device bound to a volume file, and no tree on $gpu"
 echo
 echo "PASS"
