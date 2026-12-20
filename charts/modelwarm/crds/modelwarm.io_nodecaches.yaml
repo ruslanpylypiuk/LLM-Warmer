@@ -485,9 +485,6 @@ spec:
                   mirrorReadBps:
                     format: int64
                     type: integer
-                required:
-                - diskReadBps
-                - mirrorReadBps
                 type: object
               reservedBytes:
                 description: |-

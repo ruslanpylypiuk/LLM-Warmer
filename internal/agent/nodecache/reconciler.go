@@ -301,6 +301,9 @@ func (r *Reconciler) checkDisk(ctx context.Context, prev *v1alpha1.NodeIO) {
 			r.io = prev.DeepCopy()
 			if !r.cfg.DiskProbed {
 				r.io.DiskReadBps = 0
+				if r.io.MirrorReadBps == 0 {
+					r.io = nil
+				}
 			}
 		}
 		if r.cfg.ProbeDisk != nil && (r.io == nil || r.io.DiskReadBps == 0) {
