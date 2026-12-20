@@ -51,7 +51,7 @@ Agent throughput, measured live on g5.2xlarge with Qwen2.5-7B-Instruct:
 - **`residentBytes` = 0.99 GB right after the fetch.** That is page cache charged to the agent pod (512 MiB limit) and to the killed pod, as decision 0001 predicts. Warming belongs to PR7b's reader pod.
 - **Mirror Job**: 15.24 GB from Hugging Face in 359 s (42 MB/s), on the GPU node.
 
-Gated repos: the HF model API returns 200 and the full file list without a token. Only file downloads return 401 (`X-Error-Code: GatedRepo`). So `hf.Resolve` also HEADs one file for gated repos, and PR3's per-namespace authorization must rely on that, not on the API call.
+Gated repos: the HF model API returns 200 and the full file list without a token. File downloads return 401 (`X-Error-Code: GatedRepo`), but anyone can download `README.md` and `LICENSE`. So for a gated repo `hf.Resolve` also reads the first byte of the repo's largest LFS file, or of every file of the manifest when the repo has no LFS file. PR3's per-namespace authorization must rely on that read, not on the API call.
 
 Store change from the original PR4 text: chunks are written in place into one preallocated `tmp/<blob>/data` file with per-chunk `.done` markers, then hashed in one sequential pass. Concatenating `.part` files would double the writes on a disk that only does 345 MB/s.
 
