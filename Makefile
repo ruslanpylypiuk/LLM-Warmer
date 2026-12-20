@@ -1,4 +1,6 @@
-# Builds run with -p 2 to keep peak memory low on the dev laptop.
+# P is the -p of go build, vet and test, and golangci-lint's --concurrency. 2 keeps peak memory low on the dev laptop; CI
+# sets it to its core count.
+P ?= 2
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 PUBLIC_REGISTRY := ghcr.io/ruslanpylypiuk/llm-warmer
 REGISTRY ?= $(PUBLIC_REGISTRY)
@@ -9,8 +11,8 @@ IMAGES := controller agent
 ARCHES ?= amd64
 # The platforms make dist builds mwctl for, for a release.
 DIST_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
-CONTROLLER_GEN := go run -p 2 sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
-GITLEAKS := go run -p 2 github.com/zricethezav/gitleaks/v8@v8.30.1
+CONTROLLER_GEN := go run -p $(P) sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
+GITLEAKS := go run -p $(P) github.com/zricethezav/gitleaks/v8@v8.30.1
 GENERATED = api/v1alpha1/zz_generated.deepcopy.go charts/modelwarm/crds/*.yaml
 
 .PHONY: check lint vuln secrets fmt vet test race build linux images push dist release-check helm-lint generate manifests generated-fresh crdcheck e2e
@@ -31,10 +33,10 @@ generated-fresh:
 
 # The agent only runs on Linux, so lint what ships. CI pins golangci-lint v2.16.0.
 lint:
-	GOOS=linux CGO_ENABLED=0 golangci-lint run --concurrency 2 ./...
+	GOOS=linux CGO_ENABLED=0 golangci-lint run --concurrency $(P) ./...
 
 vuln:
-	GOBIN=$(CURDIR)/bin go install -p 2 golang.org/x/vuln/cmd/govulncheck@v1.11.0
+	GOBIN=$(CURDIR)/bin go install -p $(P) golang.org/x/vuln/cmd/govulncheck@v1.11.0
 	GOOS=linux bin/govulncheck ./...
 
 # Scans every commit on the current branch, so a secret that was added and then removed still fails.
@@ -53,22 +55,22 @@ fmt:
 	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "$$out"; echo "gofmt needed"; exit 1; fi
 
 vet:
-	go vet -p 2 ./...
+	go vet -p $(P) ./...
 
 test:
-	go test -p 2 ./...
+	go test -p $(P) ./...
 
 race:
-	go test -race -p 2 ./...
+	go test -race -p $(P) ./...
 
 build:
 	@mkdir -p bin
-	for b in $(BINS); do go build -p 2 -trimpath -ldflags "$(LDFLAGS)" -o bin/$$b ./cmd/$$b || exit 1; done
+	for b in $(BINS); do go build -p $(P) -trimpath -ldflags "$(LDFLAGS)" -o bin/$$b ./cmd/$$b || exit 1; done
 
 linux:
 	for a in $(ARCHES); do \
 		mkdir -p bin/linux-$$a; \
-		for b in $(BINS); do CGO_ENABLED=0 GOOS=linux GOARCH=$$a go build -p 2 -trimpath -ldflags "$(LDFLAGS)" -o bin/linux-$$a/$$b ./cmd/$$b || exit 1; done; \
+		for b in $(BINS); do CGO_ENABLED=0 GOOS=linux GOARCH=$$a go build -p $(P) -trimpath -ldflags "$(LDFLAGS)" -o bin/linux-$$a/$$b ./cmd/$$b || exit 1; done; \
 	done
 
 images: linux
@@ -85,7 +87,7 @@ push:
 dist:
 	@mkdir -p dist
 	for p in $(DIST_PLATFORMS); do \
-		CGO_ENABLED=0 GOOS=$${p%/*} GOARCH=$${p#*/} go build -p 2 -trimpath -ldflags "$(LDFLAGS)" -o dist/mwctl-$${p%/*}-$${p#*/} ./cmd/mwctl || exit 1; \
+		CGO_ENABLED=0 GOOS=$${p%/*} GOARCH=$${p#*/} go build -p $(P) -trimpath -ldflags "$(LDFLAGS)" -o dist/mwctl-$${p%/*}-$${p#*/} ./cmd/mwctl || exit 1; \
 	done
 	cd dist && shasum -a 256 $(foreach p,$(DIST_PLATFORMS),mwctl-$(subst /,-,$(p))) > sha256sums.txt
 
