@@ -260,7 +260,20 @@ These values set the controller's `--mirror-bucket`, `--mirror-prefix`, `--mirro
 - A cache stays `Pending` until its revision is mirrored. `kubectl -n modelwarm-system get jobs` shows the copies, and the revision's `Mirrored` condition their result: `kubectl get modelrevision "$rev" -o jsonpath='{.status.conditions[?(@.type=="Mirrored")]}'`.
 - Turning the mirror on or off deletes nothing the nodes hold.
 
-## 10. Uninstall
+## 10. Upgrade
+
+`helm upgrade` never updates a chart's CRDs: helm applies them only at install. Apply the new version's CRDs first, or the API server drops the fields the new controller and agent write and refuses the new fields of a `ModelCache`. They then log `the cluster's CRDs are older than the binary` at ERROR.
+
+```bash
+helm pull oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version <version> --untar --untardir modelwarm-chart
+kubectl apply --server-side --force-conflicts -f modelwarm-chart/modelwarm/crds/
+helm upgrade modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version <version> \
+  --namespace modelwarm-system --reuse-values --wait --timeout 5m
+```
+
+`--force-conflicts` takes the CRDs' fields over from helm, which created them. From a clone of the repository, apply `charts/modelwarm/crds/` instead.
+
+## 11. Uninstall
 
 Remove the workloads that mount models, then the caches, so the agents delete the files from the nodes and the controller removes its node labels:
 
