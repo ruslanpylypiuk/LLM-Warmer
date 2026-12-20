@@ -13,6 +13,9 @@ webhooks:
     # An annotated pod is refused while no controller replica answers, rather than started without its model. The
     # match conditions keep every other pod away from the webhook.
     failurePolicy: Fail
+    # The compile cache volume holds a key over the engine container. A webhook that changes the container after this
+    # one makes the API server call this one again, and it writes the new key.
+    reinvocationPolicy: IfNeeded
     clientConfig:
       service: {name: modelwarm-webhook, namespace: {{ .Release.Namespace }}, path: /mutate-pod}
     rules:

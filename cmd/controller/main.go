@@ -59,6 +59,7 @@ type options struct {
 	mirrorTolerations          string
 	webhookName                string
 	coldstartReadLogs          bool
+	compileCache               bool
 }
 
 func main() {
@@ -86,6 +87,7 @@ func main() {
 	flag.StringVar(&o.mirrorTolerations, "mirror-tolerations", "", "tolerations of mirror Jobs, as a JSON list of Kubernetes tolerations")
 	flag.StringVar(&o.webhookName, "webhook-name", "", "name of the pod webhook's MutatingWebhookConfiguration and Service; the controller keeps its certificate in a Secret of that name. Empty turns the webhook off, as outside the cluster, where the API server cannot reach it")
 	flag.BoolVar(&o.coldstartReadLogs, "coldstart-read-logs", true, "read the engine's log once for each pod that uses a model, to split its start into engine phases; needs get on pods/log in every namespace")
+	flag.BoolVar(&o.compileCache, "compile-cache", false, "give the engine container of a pod whose ModelCache says compileCache: Capture a writable compile cache volume; off, the webhook refuses every writable modelwarm.io volume")
 	flag.Parse()
 	if err := run(o); err != nil {
 		slog.Error("controller exited", "err", err)
@@ -222,12 +224,13 @@ func run(o options) error {
 		return err
 	}
 	if o.webhookName != "" {
-		if err := setupWebhook(ctx, mgr, certs); err != nil {
+		if err := setupWebhook(ctx, mgr, certs, o.compileCache); err != nil {
 			return fmt.Errorf("pod webhook: %w", err)
 		}
 	}
 	slog.Info("modelwarm controller starting", "version", version, "namespace", namespace, "nodeNamespace", mirrorCfg.NodeNamespace, "hfEndpoint", o.hfEndpoint,
-		"revisionTTL", o.revisionTTL, "mirror", mirrorURI, "nodesFetchFrom", src, "webhook", o.webhookName != "", "coldstartReadLogs", o.coldstartReadLogs)
+		"revisionTTL", o.revisionTTL, "mirror", mirrorURI, "nodesFetchFrom", src, "webhook", o.webhookName != "", "coldstartReadLogs", o.coldstartReadLogs,
+		"compileCache", o.compileCache)
 	return mgr.Start(ctx)
 }
 
@@ -247,7 +250,7 @@ func cachesSynced(c interface{ WaitForCacheSync(context.Context) bool }) healthz
 
 // setupWebhook serves the pod webhook on every replica. The certificate is ready before the server starts, and the
 // replica reports ready once the server answers and, through the caches check, the informers it reads have synced.
-func setupWebhook(ctx context.Context, mgr ctrl.Manager, certs *webhook.Certs) error {
+func setupWebhook(ctx context.Context, mgr ctrl.Manager, certs *webhook.Certs, compileCache bool) error {
 	certs.Reader, certs.Writer = mgr.GetAPIReader(), mgr.GetClient()
 	if err := certs.Sync(ctx); err != nil {
 		return err
@@ -261,6 +264,6 @@ func setupWebhook(ctx context.Context, mgr ctrl.Manager, certs *webhook.Certs) e
 			return err
 		}
 	}
-	mgr.GetWebhookServer().Register(webhook.Path, admission.WithDefaulter(mgr.GetScheme(), webhook.NewPods(mgr.GetClient(), metrics.Registry)))
+	mgr.GetWebhookServer().Register(webhook.Path, admission.WithDefaulter(mgr.GetScheme(), webhook.NewPods(mgr.GetClient(), metrics.Registry, compileCache)))
 	return mgr.AddReadyzCheck("webhook", mgr.GetWebhookServer().StartedChecker())
 }

@@ -363,3 +363,24 @@ func agentPolicy(t *testing.T, objs rendered, name, group, resource string, op a
 	}
 	return b.Spec, cel.String()
 }
+
+// The compile cache is off by default, and the chart refuses to turn it on while the agent cannot mount its writable
+// volume. The webhook is called again after another webhook changes a pod, so the pod key it writes stays current.
+func TestCompileCache(t *testing.T) {
+	objs := render(t)
+	hooks := each[admissionv1.MutatingWebhookConfiguration](t, objs, "MutatingWebhookConfiguration")
+	if len(hooks) != 1 || len(hooks[0].Webhooks) != 1 {
+		t.Fatalf("mutating webhooks %+v, want one with one webhook", hooks)
+	}
+	if p := hooks[0].Webhooks[0].ReinvocationPolicy; p == nil || *p != admissionv1.IfNeededReinvocationPolicy {
+		t.Errorf("reinvocationPolicy %v, want IfNeeded", p)
+	}
+	for _, d := range each[appsv1.Deployment](t, objs, "Deployment") {
+		if d.Name == "modelwarm-controller" && !slices.Contains(d.Spec.Template.Spec.Containers[0].Args, "--compile-cache=false") {
+			t.Errorf("controller args %q, want --compile-cache=false", d.Spec.Template.Spec.Containers[0].Args)
+		}
+	}
+	if _, err := helmTemplate(t, "compileCache.enabled=true"); err == nil || !strings.Contains(err.Error(), "CC3") {
+		t.Errorf("compileCache.enabled=true: %v, want it refused until CC3", err)
+	}
+}
