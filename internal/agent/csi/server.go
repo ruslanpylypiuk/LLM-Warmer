@@ -369,12 +369,9 @@ type volumeRecord struct {
 // call changes nothing under an engine that may already write, then the opt-in, then a new volume. Nothing is copied
 // in yet, as no tree exists before CC5a, so every volume starts empty.
 func (s *Server) publishCompile(ctx context.Context, req *csi.NodePublishVolumeRequest, rev manifest.RevisionName, pod PodInfo) error {
-	key, ok := req.GetVolumeContext()[compilekey.Attribute]
-	if !ok {
-		return status.Errorf(codes.InvalidArgument, "model volumes are read-only: set readOnly: true on the csi volume, or the %q attribute on a compile cache volume", compilekey.Attribute)
-	}
-	if _, err := compilekey.ParseKey(key); err != nil {
-		return status.Errorf(codes.InvalidArgument, "volume attribute %q: %v", compilekey.Attribute, err)
+	key, err := compilekey.VolumeKey(req.GetVolumeContext())
+	if err != nil {
+		return status.Error(codes.InvalidArgument, err.Error())
 	}
 	switch {
 	case s.cfg.CompileVolumeBytes == 0:
@@ -417,7 +414,7 @@ func (s *Server) publishCompile(ctx context.Context, req *csi.NodePublishVolumeR
 	if err := os.RemoveAll(dir); err != nil {
 		return status.Error(codes.Internal, err.Error())
 	}
-	if err := s.newVolume(dir, volumeRecord{PodInfo: pod, Revision: rev.String(), CompileKey: key, Target: target}); err != nil {
+	if err := s.newVolume(dir, volumeRecord{PodInfo: pod, Revision: rev.String(), CompileKey: key.String(), Target: target}); err != nil {
 		if rmErr := os.RemoveAll(dir); rmErr != nil {
 			s.log.Error(rmErr, "remove the scratch of a volume that was not mounted", "dir", dir)
 		}
