@@ -3,6 +3,7 @@ package csi
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -17,6 +18,14 @@ type mountEntry struct {
 	root       string
 	mountPoint string
 	readOnly   bool
+	// source is the device or name the filesystem was mounted from, such as /dev/loop3.
+	source string
+}
+
+// isCompileVolume reports whether e is a compile cache volume: the root of a filesystem on a loop device. A model
+// volume is a bind of a directory of the store, so its root is never "/".
+func (e mountEntry) isCompileVolume() bool {
+	return e.root == "/" && strings.HasPrefix(e.source, "/dev/loop")
 }
 
 // mountTable is the mount table in mountinfo order, so a later entry at a mount point is mounted over an earlier one.
@@ -47,7 +56,16 @@ func parseMountInfo(b []byte) (mountTable, error) {
 		for _, o := range strings.Split(f[5], ",") {
 			ro = ro || o == "ro"
 		}
-		t = append(t, mountEntry{dev: f[2], root: root, mountPoint: mp, readOnly: ro})
+		// Optional fields come between the mount options and a lone "-", then the type and the source.
+		sep := slices.Index(f[6:], "-") + 6
+		if sep < 6 || sep+2 >= len(f) {
+			return nil, fmt.Errorf("mountinfo line %d: no filesystem type and source after the optional fields", i+1)
+		}
+		src, err := unescapeOctal(f[sep+2])
+		if err != nil {
+			return nil, fmt.Errorf("mountinfo line %d: %w", i+1, err)
+		}
+		t = append(t, mountEntry{dev: f[2], root: root, mountPoint: mp, readOnly: ro, source: src})
 	}
 	return t, nil
 }

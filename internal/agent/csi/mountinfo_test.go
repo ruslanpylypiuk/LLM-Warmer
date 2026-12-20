@@ -94,6 +94,27 @@ func TestParseMountInfoUnescapesPaths(t *testing.T) {
 	}
 }
 
+// A compile cache volume is the root of a filesystem on a loop device. A model volume is a bind of a directory, even
+// when the store itself is on a loop device.
+func TestCompileVolumeFromMountInfo(t *testing.T) {
+	tab := parse(t, `1305 1291 7:3 /modelwarm /var/lib/modelwarm rw,relatime shared:761 - ext4 /dev/loop3 rw
+1310 1306 7:5 / /var/lib/kubelet/pods/u1/volumes/kubernetes.io~csi/modelwarm-compile-cache/mount rw,nosuid,nodev,relatime shared:770 master:3 - ext4 /dev/loop5 rw
+1311 1306 7:3 /modelwarm/revisions/hf-x /var/lib/kubelet/pods/u1/volumes/kubernetes.io~csi/m/mount ro,nosuid,nodev,relatime - ext4 /dev/loop3 rw
+1312 1306 0:54 / /var/lib/kubelet/pods/u1/volumes/kubernetes.io~projected/token rw,relatime shared:452 - tmpfs tmpfs rw
+`)
+	for i, want := range []bool{false, true, false, false} {
+		if got := tab[i].isCompileVolume(); got != want {
+			t.Errorf("%s: isCompileVolume = %v, want %v", tab[i].mountPoint, got, want)
+		}
+	}
+	if tab[1].source != "/dev/loop5" {
+		t.Errorf("source = %q, want /dev/loop5", tab[1].source)
+	}
+	if _, err := parseMountInfo([]byte("40 28 259:1 / /mnt rw shared:1 master:2 x y ext4\n")); err == nil {
+		t.Error("parseMountInfo succeeded on a line with no separator")
+	}
+}
+
 func revName(t *testing.T, s string) manifest.RevisionName {
 	t.Helper()
 	r, err := manifest.ParseRevisionName(s)
