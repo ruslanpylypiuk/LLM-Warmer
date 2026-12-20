@@ -26,7 +26,10 @@ const (
 	crashRootEnv = "MODELWARM_CRASH_ROOT"
 	crashSrcEnv  = "MODELWARM_CRASH_SRC"
 	crashChunk   = 128 << 10
-	crashRuns    = 60
+	// The test kills at least crashMinRuns times, then goes on until every crash state occurred, up to crashMaxRuns.
+	// The kill windows are wall-clock times, so how many runs reach the rarest state depends on the machine.
+	crashMinRuns = 60
+	crashMaxRuns = 400
 )
 
 // crashWindows holds, for each step TestCrashChild cycles through, how long after the step starts a kill may land. Each
@@ -136,7 +139,18 @@ func TestCrashConverges(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
 	// seen counts the crash states the kills left behind, to show they land mid-write and mid-remove.
 	seen := map[string]int{}
-	for i := range crashRuns {
+	missing := func() []string {
+		var m []string
+		for _, state := range crashStates {
+			if seen[state] == 0 {
+				m = append(m, state)
+			}
+		}
+		return m
+	}
+	runs := 0
+	for i := 0; i < crashMaxRuns && (i < crashMinRuns || len(missing()) > 0); i++ {
+		runs++
 		cmd := exec.Command(os.Args[0], "-test.run=^TestCrashChild$", "-test.count=1")
 		cmd.Env = append(os.Environ(), crashRootEnv+"="+root, crashSrcEnv+"="+src)
 		var stderr bytes.Buffer
@@ -197,11 +211,9 @@ func TestCrashConverges(t *testing.T) {
 			t.Fatalf("run %d: invariant broken", i)
 		}
 	}
-	t.Logf("crash states over %d runs: %v", crashRuns, seen)
-	for _, state := range crashStates {
-		if seen[state] == 0 {
-			t.Errorf("no kill left the state %q; the kill points no longer cover every crash state", state)
-		}
+	t.Logf("crash states over %d runs: %v", runs, seen)
+	if m := missing(); len(m) > 0 {
+		t.Errorf("no kill in %d runs left the states %q; the kill points no longer cover every crash state", runs, m)
 	}
 
 	s := open(t, root)
