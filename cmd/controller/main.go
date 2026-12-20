@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/apiwarn"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/coldstart"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/mirror"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/modelcache"
@@ -155,6 +156,7 @@ func run(o options) error {
 	if err != nil {
 		return err
 	}
+	cfg.WarningHandlerWithContext = apiwarn.New(slog.Default())
 	byObject := map[client.Object]cache.ByObject{&corev1.Pod{}: coldstart.PodCache()}
 	if mirrorCfg.Mirroring() {
 		// Mirror Jobs live in the controller's namespace, where its Role may watch them.

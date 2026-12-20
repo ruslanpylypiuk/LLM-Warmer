@@ -36,6 +36,7 @@ import (
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/nodecache"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/nvidia"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/warm"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/apiwarn"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/hf"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/s3"
@@ -119,6 +120,7 @@ func run(o options) error {
 	if err != nil {
 		return err
 	}
+	cfg.WarningHandlerWithContext = apiwarn.New(slog.Default())
 	warmCfg := warm.Config{NodeName: o.nodeName, Namespace: o.namespace, Image: o.warmImage, StoreDir: o.storeDir, HostStoreDir: o.storeHostDir}
 	byObject := map[client.Object]cache.ByObject{
 		&v1alpha1.NodeCache{}: {Field: fields.OneTermEqualSelector("metadata.name", o.nodeName)},
