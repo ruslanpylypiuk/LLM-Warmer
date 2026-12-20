@@ -25,9 +25,11 @@ jobs:
           persist-credentials: false
       - name: Refuse a tag that is not the chart's version and appVersion
         run: make release-check TAG="$GITHUB_REF_NAME"
+      # No module cache: a release builds from a clean download, so a cache another run wrote cannot reach it.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - name: Build the binaries
         run: |
