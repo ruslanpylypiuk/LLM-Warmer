@@ -468,3 +468,26 @@ func TestCompileCache(t *testing.T) {
 		}
 	}
 }
+
+// Placement leaves 20% of each node's store free by default, and placement.diskReservePercent sets the share, 0
+// included, for a store on a filesystem of its own.
+func TestDiskReserve(t *testing.T) {
+	for _, tc := range []struct {
+		sets []string
+		want string
+	}{
+		{nil, "--disk-reserve-percent=20"},
+		{[]string{"placement.diskReservePercent=0"}, "--disk-reserve-percent=0"},
+		{[]string{"placement.diskReservePercent=35"}, "--disk-reserve-percent=35"},
+	} {
+		var args []string
+		for _, d := range each[appsv1.Deployment](t, render(t, tc.sets...), "Deployment") {
+			if d.Name == "modelwarm-controller" {
+				args = d.Spec.Template.Spec.Containers[0].Args
+			}
+		}
+		if !slices.Contains(args, tc.want) {
+			t.Errorf("%v: controller args %q, want %s", tc.sets, args, tc.want)
+		}
+	}
+}

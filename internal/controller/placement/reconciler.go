@@ -42,7 +42,9 @@ type Reconciler struct {
 	Client client.Client
 	// Source is where nodes fetch revisions from: Mirror when the controller mirrors, Origin otherwise.
 	Source v1alpha1.FetchSource
-	Now    func() time.Time
+	// DiskReservePercent is the share of each node's store filesystem, 0 to 100, that placement leaves free.
+	DiskReservePercent int
+	Now                func() time.Time
 }
 
 // nodeChanged passes a Node update only when something Plan reads changed: its labels, taints, cordon, deletion, or
@@ -77,7 +79,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 			return ctrl.Result{}, err
 		}
 	}
-	ch := Plan(r.Source, nodes.Items, caches.Items, revs.Items, ncs.Items, r.Now())
+	ch := Plan(r.Source, r.DiskReservePercent, nodes.Items, caches.Items, revs.Items, ncs.Items, r.Now())
 
 	logger := log.FromContext(ctx)
 	var errs []error

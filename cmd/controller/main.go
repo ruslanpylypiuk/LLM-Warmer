@@ -61,6 +61,7 @@ type options struct {
 	webhookName                string
 	coldstartReadLogs          bool
 	compileCache               bool
+	diskReservePercent         int
 }
 
 func main() {
@@ -89,6 +90,7 @@ func main() {
 	flag.StringVar(&o.webhookName, "webhook-name", "", "name of the pod webhook's MutatingWebhookConfiguration and Service; the controller keeps its certificate in a Secret of that name. Empty turns the webhook off, as outside the cluster, where the API server cannot reach it")
 	flag.BoolVar(&o.coldstartReadLogs, "coldstart-read-logs", true, "read the engine's log once for each pod that uses a model, to split its start into engine phases; needs get on pods/log in every namespace")
 	flag.BoolVar(&o.compileCache, "compile-cache", false, "give the engine container of a pod whose ModelCache says compileCache: Capture a writable compile cache volume; off, the webhook refuses every writable modelwarm.io volume")
+	flag.IntVar(&o.diskReservePercent, "disk-reserve-percent", 20, "share of each node's store filesystem, 0 to 100, that placement leaves free: a node gets a revision only if it fits beside the reserve. Keep it above the kubelet's eviction thresholds when the store shares the kubelet's or containerd's filesystem; 0 suits a store on its own filesystem")
 	flag.Parse()
 	if err := run(o); err != nil {
 		slog.Error("controller exited", "err", err)
@@ -140,6 +142,9 @@ func mirrorConfig(o options, namespace string) (mirror.Config, error) {
 }
 
 func run(o options) error {
+	if o.diskReservePercent < 0 || o.diskReservePercent > 100 {
+		return fmt.Errorf("--disk-reserve-percent is %d, want 0 to 100", o.diskReservePercent)
+	}
 	namespace := o.namespace
 	if namespace == "" {
 		b, err := os.ReadFile(inClusterNamespaceFile)
@@ -210,7 +215,7 @@ func run(o options) error {
 	if mirrorCfg.Mirroring() {
 		src, mirrorURI = v1alpha1.SourceMirror, mirrorCfg.Location.URI()
 	}
-	if err := (&placement.Reconciler{Client: mgr.GetClient(), Source: src, Now: time.Now}).SetupWithManager(mgr); err != nil {
+	if err := (&placement.Reconciler{Client: mgr.GetClient(), Source: src, DiskReservePercent: o.diskReservePercent, Now: time.Now}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	metrics.Registry.MustRegister(placement.Collector{Reader: mgr.GetClient()})
@@ -232,7 +237,7 @@ func run(o options) error {
 	}
 	slog.Info("modelwarm controller starting", "version", version, "namespace", namespace, "nodeNamespace", mirrorCfg.NodeNamespace, "hfEndpoint", o.hfEndpoint,
 		"revisionTTL", o.revisionTTL, "mirror", mirrorURI, "nodesFetchFrom", src, "webhook", o.webhookName != "", "coldstartReadLogs", o.coldstartReadLogs,
-		"compileCache", o.compileCache)
+		"compileCache", o.compileCache, "diskReservePercent", o.diskReservePercent)
 	return mgr.Start(ctx)
 }
 

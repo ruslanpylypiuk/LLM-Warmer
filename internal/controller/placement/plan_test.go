@@ -25,15 +25,17 @@ var gpu = map[string]string{"gpu": "true"}
 
 type world struct {
 	// src is where nodes fetch from, the mirror when empty.
-	src    v1alpha1.FetchSource
-	nodes  []corev1.Node
-	caches []v1alpha1.ModelCache
-	revs   []v1alpha1.ModelRevision
-	ncs    []v1alpha1.NodeCache
+	src v1alpha1.FetchSource
+	// reserve is the disk reserve percent, none when zero.
+	reserve int
+	nodes   []corev1.Node
+	caches  []v1alpha1.ModelCache
+	revs    []v1alpha1.ModelRevision
+	ncs     []v1alpha1.NodeCache
 }
 
 func (w world) plan() Changes {
-	return Plan(cmp.Or(w.src, v1alpha1.SourceMirror), w.nodes, w.caches, w.revs, w.ncs, t0)
+	return Plan(cmp.Or(w.src, v1alpha1.SourceMirror), w.reserve, w.nodes, w.caches, w.revs, w.ncs, t0)
 }
 
 // node is a node whose kubelet is Ready.
@@ -205,7 +207,7 @@ func TestPlan(t *testing.T) {
 			},
 		},
 		{
-			name: "a node without room is skipped, and unknown free space counts as room",
+			name: "with no disk reserve, a node without room is skipped, and unknown free space counts as room",
 			w: world{
 				nodes:  []corev1.Node{node("full", gpu), node("roomy", gpu), node("unreported", gpu), node("new", gpu)},
 				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
@@ -263,6 +265,38 @@ func TestPlan(t *testing.T) {
 			want: summary{
 				Specs:    map[string]string{},
 				Statuses: map[string]string{"team-a/qwen": "1/0/1/0 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "the disk reserve is not room",
+			w: world{
+				// 20% of each node's 1000 GB is reserved, so r1 (10 GB) needs 210 GB free.
+				reserve: 20,
+				nodes:   []corev1.Node{node("exact", gpu), node("short", gpu), node("enough", gpu)},
+				caches:  []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+				revs:    []v1alpha1.ModelRevision{revision("r1", 10*gb)},
+				ncs:     []v1alpha1.NodeCache{nodeCache("exact", 10*gb), nodeCache("short", 210*gb-1), nodeCache("enough", 210*gb)},
+			},
+			want: summary{
+				Specs:    map[string]string{"enough": "r1"},
+				Statuses: map[string]string{"team-a/qwen": "1/0/0/0 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "a node inside the disk reserve keeps what it holds and takes nothing new",
+			w: world{
+				reserve: 20,
+				nodes:   []corev1.Node{node("a", labelled(gpu, "r1"))},
+				caches:  []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu), cache("team-a", "next", "r2", 4, gpu)},
+				revs:    []v1alpha1.ModelRevision{revision("r1", 100*gb), revision("r2", gb)},
+				ncs:     []v1alpha1.NodeCache{nodeCache("a", 50*gb, ready("r1"))},
+			},
+			want: summary{
+				Specs: map[string]string{},
+				Statuses: map[string]string{
+					"team-a/qwen": "1/1/0/0 Ready=True/Ready",
+					"team-a/next": "0/0/0/0 Ready=False/NoNodes",
+				},
 			},
 		},
 		{
@@ -665,7 +699,7 @@ func TestAgentTimeout(t *testing.T) {
 		t.Errorf("Recheck = %v, want %v", ch.Recheck, want)
 	}
 
-	ch = Plan(v1alpha1.SourceMirror, w.nodes, w.caches, w.revs, w.ncs, t0.Add(AgentTimeout))
+	ch = Plan(v1alpha1.SourceMirror, w.reserve, w.nodes, w.caches, w.revs, w.ncs, t0.Add(AgentTimeout))
 	if s := summarize(ch); s.Specs["b"] != "r1" || s.Statuses["team-a/qwen"] != "1/0/0/0 Ready=False/Warming" {
 		t.Errorf("after the timeout got %+v, want b placed and a not counted", s)
 	}
@@ -724,6 +758,47 @@ func TestNodeCacheSpecCarriesOwnerAndAuthorizedNamespaces(t *testing.T) {
 	w.revs[0].Status.AuthorizedNamespaces = append(w.revs[0].Status.AuthorizedNamespaces, "team-c")
 	if ch := w.plan(); len(ch.NodeCaches) != 1 || len(ch.NodeCaches[0].Revisions[0].AuthorizedNamespaces) != 3 {
 		t.Errorf("NodeCaches after team-c = %+v, want r1 with 3 namespaces", ch.NodeCaches)
+	}
+}
+
+// While a bound cache's ModelRevision is missing, as between its deletion and the resolver recreating it, the nodes
+// that hold the revision keep their entry for it as it is, and no other node gets it.
+func TestAMissingRevisionStaysOnTheNodesThatHoldIt(t *testing.T) {
+	r1 := v1alpha1.NodeRevision{Name: "r1", AuthorizedNamespaces: []string{"team-a"}, CompileNamespaces: []string{"team-a"},
+		Warm: v1alpha1.WarmNone, Source: v1alpha1.SourceMirror}
+	r2 := v1alpha1.NodeRevision{Name: "r2", AuthorizedNamespaces: []string{"team-b"}, Warm: v1alpha1.WarmOnMount, Source: v1alpha1.SourceMirror}
+	a := nodeCache("a", 100*gb, ready("r1"), ready("r2"))
+	a.Spec.Revisions = []v1alpha1.NodeRevision{r1, r2}
+	b := nodeCache("b", 100*gb, ready("r2"))
+	b.Spec.Revisions = []v1alpha1.NodeRevision{r2}
+	w := world{
+		nodes:  []corev1.Node{node("a", labelled(gpu, "r1", "r2")), node("b", labelled(gpu, "r2"))},
+		caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu), cache("team-b", "llama", "r2", 4, gpu)},
+		revs:   []v1alpha1.ModelRevision{revision("r2", gb, "team-b")},
+		ncs:    []v1alpha1.NodeCache{a, b},
+	}
+	ch := w.plan()
+	want := summary{
+		Specs:  map[string]string{},
+		Labels: map[string]string{},
+		Statuses: map[string]string{
+			"team-a/qwen":  "0/0/0/0 Ready=False/Pending",
+			"team-b/llama": "2/2/0/0 Ready=True/Ready",
+		},
+	}
+	if got := summarize(ch); !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+
+	// A write for another revision carries r1's entry over unchanged, and still adds r1 to no other node.
+	w.revs[0].Status.AuthorizedNamespaces = []string{"team-b", "team-c"}
+	r2.AuthorizedNamespaces = []string{"team-b", "team-c"}
+	wantSpecs := []NodeCacheSpec{
+		{Node: "a", NodeUID: "uid-a", Revisions: []v1alpha1.NodeRevision{r1, r2}},
+		{Node: "b", NodeUID: "uid-b", Revisions: []v1alpha1.NodeRevision{r2}},
+	}
+	if ch := w.plan(); !reflect.DeepEqual(ch.NodeCaches, wantSpecs) {
+		t.Errorf("NodeCaches = %+v\nwant %+v", ch.NodeCaches, wantSpecs)
 	}
 }
 
@@ -838,7 +913,7 @@ func TestConvergedClusterGetsNoWrites(t *testing.T) {
 		w.caches[i].Status.Conditions = []metav1.Condition{s.Ready}
 		w.caches[i].Status.ReadyAt = s.ReadyAt
 	}
-	ch := Plan(v1alpha1.SourceMirror, w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour))
+	ch := Plan(v1alpha1.SourceMirror, w.reserve, w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour))
 	if !reflect.DeepEqual(ch, Changes{}) {
 		t.Errorf("a converged cluster got writes: %+v", summarize(ch))
 	}
@@ -1140,7 +1215,7 @@ func TestCompileCacheConvergesAndOptsOut(t *testing.T) {
 		t.Fatalf("compileNamespaces = %v, want [team-a]", got)
 	}
 	apply(ch)
-	if ch := Plan(v1alpha1.SourceMirror, w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour)); !reflect.DeepEqual(ch, Changes{}) {
+	if ch := Plan(v1alpha1.SourceMirror, w.reserve, w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour)); !reflect.DeepEqual(ch, Changes{}) {
 		t.Errorf("a converged cluster got writes: %+v", ch)
 	}
 

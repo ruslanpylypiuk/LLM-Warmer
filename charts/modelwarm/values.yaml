@@ -32,6 +32,13 @@ mirror:
 # and uninstalling the chart deletes it with everything in it. Empty means <release namespace>-node.
 nodeNamespace: ""
 
+# Placement leaves this percent of each node's store filesystem free: a node gets a model only if it fits beside the
+# reserve. Where the store shares a filesystem with the kubelet or containerd, keep it above the kubelet's eviction
+# thresholds (nodefs.available 10% and imagefs.available 15% by default), or a full store evicts the node's other pods.
+# A node whose store has a filesystem of its own can use 0.
+placement:
+  diskReservePercent: 20
+
 # The node agent fetches the revisions in its node's NodeCache into the node store: from Hugging Face, with the
 # token Secret the controller copied for a gated revision, or, with a mirror bucket, from the mirror with the
 # node's own cloud identity (instance role, or IRSA on EKS), which needs s3:GetObject on <bucket>/<prefix>/*.

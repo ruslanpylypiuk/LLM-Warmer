@@ -97,8 +97,8 @@ type nodeState struct {
 	want map[string]bool // revisions the plan puts there
 	warm map[string]bool // revisions some cache placing them there wants warmed on mount
 	stat map[string]v1alpha1.NodeRevisionStatus
-	// room is the free bytes left once every revision in the spec has finished fetching, known only once the agent
-	// has reported its disk.
+	// room is the free bytes left once every revision in the spec has finished fetching and the disk reserve is set
+	// aside, known only once the agent has reported its disk.
 	room      int64
 	roomKnown bool
 	// cold is set when some cache targeting the node is not Ready there yet.
@@ -163,17 +163,19 @@ func (n *nodeState) progressing(rev string, proven bool, c *clock) bool {
 // A cache places its revision on new nodes once nodes can fetch it from src: once it is mirrored, or once its origin
 // access is in place (status.origin, which names its token Secret). Until then the nodes that list it keep it, so
 // turning the mirror on or off deletes nothing nodes hold, and the cache is Pending. It targets each node its selector
-// matches that holds its revision already or has room for it. Unknown free space counts as room: the agent reports
-// Failed if the disk fills. A revision goes only to nodes whose kubelet is Ready and that are not cordoned; a node that
-// stops being either keeps what it holds. At most rollout.maxConcurrentNodes of a cache's targets are making progress
-// on its revision at once, and the next targets, in name order, join as earlier ones stop: they become Ready, their
-// kubelet stops being Ready, they are cordoned, or their agent has not reported the revision within AgentTimeout. A
-// Failed node stops too once some node holds the revision Ready, so its failure is its own; before that it may be the
+// matches that holds its revision already or has room for it beyond reservePercent of the node's store filesystem,
+// which stays free for the kubelet and containerd when they share it. Unknown free space counts as room: the agent
+// reports Failed if the disk fills. A revision goes only to nodes whose kubelet is Ready and that are not cordoned; a
+// node that stops being either keeps what it holds. At most rollout.maxConcurrentNodes of a cache's targets are making
+// progress on its revision at once, and the next targets, in name order, join as earlier ones stop: they become Ready,
+// their kubelet stops being Ready, they are cordoned, or their agent has not reported the revision within AgentTimeout.
+// A Failed node stops too once some node holds the revision Ready, so its failure is its own; before that it may be the
 // source's (a Hub rate limit, a bad token), and the wave keeps bounding the source's load. Only the targets that can
-// take the revision count in status.nodes: Ready, uncordoned nodes whose agent reports, Failed ones included. A node's NodeCache lists every revision some cache placed
-// there, and a revision leaves it once no cache does. The NodeCache stays when its list empties, so the agent deletes
-// the files.
-func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.ModelCache, revisions []v1alpha1.ModelRevision, nodeCaches []v1alpha1.NodeCache, now time.Time) Changes {
+// take the revision count in status.nodes: Ready, uncordoned nodes whose agent reports, Failed ones included. A node's
+// NodeCache lists every revision some cache placed there, and a revision leaves it once no cache does. The NodeCache
+// stays when its list empties, so the agent deletes the files. While a cache's ModelRevision is missing, as until the
+// resolver recreates it, the nodes that list the revision keep their entry for it as it is, and no other node gets it.
+func Plan(src v1alpha1.FetchSource, reservePercent int, nodes []corev1.Node, caches []v1alpha1.ModelCache, revisions []v1alpha1.ModelRevision, nodeCaches []v1alpha1.NodeCache, now time.Time) Changes {
 	revs := map[string]*v1alpha1.ModelRevision{}
 	size := map[string]int64{}
 	for i := range revisions {
@@ -217,7 +219,7 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 		if nc.Status.CapacityBytes > 0 {
 			// The agent preallocates the files it fetches, so free space already lacks their unfetched chunks, which
 			// the loop below takes away too. Adding them back counts them once.
-			n.roomKnown, n.room = true, nc.Status.FreeBytes+nc.Status.ReservedBytes
+			n.roomKnown, n.room = true, nc.Status.FreeBytes+nc.Status.ReservedBytes-nc.Status.CapacityBytes*int64(reservePercent)/100
 			for r := range n.have {
 				if s := n.stat[r]; s.Phase != v1alpha1.PhaseReady {
 					n.room -= max(0, size[r]-s.Bytes)
@@ -247,6 +249,18 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 		if !c.DeletionTimestamp.IsZero() {
 			continue
 		}
+		var matches []*nodeState
+		sel := labels.SelectorFromSet(c.Spec.Placement.NodeSelector)
+		for _, n := range ns {
+			if n.obj.DeletionTimestamp.IsZero() && sel.Matches(labels.Set(n.obj.Labels)) {
+				matches = append(matches, n)
+				// A node keeps what it holds, whatever its free space says now, while its source is not ready, and
+				// while its ModelRevision is missing.
+				if n.have[c.Status.ResolvedRevision] {
+					n.want[c.Status.ResolvedRevision] = true
+				}
+			}
+		}
 		rev := revs[c.Status.ResolvedRevision]
 		if why := unbound(c, rev); why != "" {
 			if s, changed := status(c, v1alpha1.NodeCounts{}, metav1.ConditionFalse, ReasonPending, why, nil, now); changed {
@@ -254,18 +268,7 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 			}
 			continue
 		}
-		sel := labels.SelectorFromSet(c.Spec.Placement.NodeSelector)
-		p := placed{cache: c, rev: rev.Name, wait: unfetchable(src, rev)}
-		for _, n := range ns {
-			if n.obj.DeletionTimestamp.IsZero() && sel.Matches(labels.Set(n.obj.Labels)) {
-				p.matches = append(p.matches, n)
-				// A node keeps what it holds, whatever its free space says now and while its source is not ready.
-				if n.have[p.rev] {
-					n.want[p.rev] = true
-				}
-			}
-		}
-		all = append(all, p)
+		all = append(all, placed{cache: c, rev: rev.Name, wait: unfetchable(src, rev), matches: matches})
 	}
 	bound := make([]*v1alpha1.ModelCache, len(all))
 	for i, p := range all {
@@ -355,7 +358,7 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 		switch {
 		case counts.Desired == 0:
 			reason = ReasonNoNodes
-			msg = fmt.Sprintf("no Ready, uncordoned node with a reporting agent matches placement.nodeSelector with room for %d bytes", size[p.rev])
+			msg = fmt.Sprintf("no Ready, uncordoned node with a reporting agent matches placement.nodeSelector with room for %d bytes above its disk reserve", size[p.rev])
 		case counts.Ready == counts.Desired:
 			st, reason = metav1.ConditionTrue, ReasonReady
 		}
@@ -532,11 +535,17 @@ func compileCondition(c *v1alpha1.ModelCache, rev *v1alpha1.ModelRevision, kept 
 func wantedRevisions(src v1alpha1.FetchSource, n *nodeState, revs map[string]*v1alpha1.ModelRevision, compile map[string][]string) []v1alpha1.NodeRevision {
 	out := make([]v1alpha1.NodeRevision, 0, len(n.want))
 	for _, name := range slices.Sorted(maps.Keys(n.want)) {
+		rev := revs[name]
+		if rev == nil {
+			// Its ModelRevision is missing, as until the resolver recreates it, so the node keeps its entry as it is.
+			have := normalized(n.nc.Spec.Revisions)
+			out = append(out, have[slices.IndexFunc(have, func(r v1alpha1.NodeRevision) bool { return r.Name == name })])
+			continue
+		}
 		r := v1alpha1.NodeRevision{Name: name, Warm: v1alpha1.WarmNone, Source: src}
 		if n.warm[name] {
 			r.Warm = v1alpha1.WarmOnMount
 		}
-		rev := revs[name]
 		if len(rev.Status.AuthorizedNamespaces) > 0 {
 			r.AuthorizedNamespaces = slices.Sorted(slices.Values(rev.Status.AuthorizedNamespaces))
 		}

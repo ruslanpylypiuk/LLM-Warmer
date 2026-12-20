@@ -330,6 +330,25 @@ func TestReconcileWritesOriginAndCredentials(t *testing.T) {
 	}
 }
 
+// The reconciler leaves DiskReservePercent of each node's store free: 100 GB free of 1000 is inside a 20% reserve.
+func TestReconcileLeavesTheDiskReserve(t *testing.T) {
+	n := node("g1", gpu)
+	c := cache("team-a", "qwen", "r1", 4, gpu)
+	rev := revision("r1", 10*gb, "team-a")
+	nc := nodeCache("g1", 100*gb)
+	e := newEnv(t, &n, &c, &rev, &nc)
+	e.r.DiskReservePercent = 20
+	e.reconcile()
+	if names := revisionNames(e.nodeCache("g1")); len(names) != 0 {
+		t.Fatalf("revisions %v inside the reserve, want none", names)
+	}
+	e.r.DiskReservePercent = 0
+	e.reconcile()
+	if names := revisionNames(e.nodeCache("g1")); !slices.Equal(names, []string{"r1"}) {
+		t.Errorf("revisions %v with no reserve, want r1", names)
+	}
+}
+
 func TestNodeChangedSkipsHeartbeats(t *testing.T) {
 	old := node("a", gpu)
 	old.Status.Conditions[0].LastHeartbeatTime = metav1.NewTime(t0)
