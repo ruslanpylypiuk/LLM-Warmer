@@ -173,7 +173,7 @@ The controller and the agent serve Prometheus metrics on port 8080. With the Pro
 ## Test locally
 
 ```bash
-make check      # gofmt, vet, unit tests (incl. a 200-kill crash test of the store), generated-file freshness, helm lint
+make check      # gofmt, vet, unit tests (incl. a 60-kill crash test of the store), generated-file freshness, helm lint
 make race       # unit tests under the race detector
 make lint       # golangci-lint v2.16 (install it first)
 make vuln       # known vulnerabilities our code can reach
