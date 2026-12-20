@@ -52,8 +52,10 @@ type revisionInfo struct {
 // An include pattern is a path.Match glob tried against both the full path and the base name; no patterns means
 // every file. LFS files get their sha256, the rest their git blob id.
 //
-// The model API answers for gated repos without checking access, so for those Resolve also probes one file: a nil
-// error means this client's token can download the revision.
+// The model API answers for gated repos without checking access, and the Hub serves some files of a gated repo, such
+// as README.md and LICENSE, to anyone. So for a gated repo Resolve also reads the first byte of its largest LFS file,
+// or of every file of the manifest when the repo has none: a nil error means this client's token can download the
+// revision.
 func (c *Client) Resolve(ctx context.Context, repo, revision string, include []string) (string, manifest.Manifest, error) {
 	if !repoRE.MatchString(repo) {
 		return "", manifest.Manifest{}, fmt.Errorf("hf: invalid repo id %q", repo)
@@ -83,7 +85,11 @@ func (c *Client) Resolve(ctx context.Context, repo, revision string, include []s
 		return "", manifest.Manifest{}, fmt.Errorf("hf: resolve %s: invalid commit %q", what, info.SHA)
 	}
 	var files []manifest.File
+	var gate manifest.File
 	for _, s := range info.Siblings {
+		if s.LFS != nil && s.LFS.Size > gate.Size {
+			gate = manifest.File{Path: s.RFilename, Size: s.LFS.Size}
+		}
 		if !included(s.RFilename, include) {
 			continue
 		}
@@ -116,8 +122,17 @@ func (c *Client) Resolve(ctx context.Context, repo, revision string, include []s
 		return "", manifest.Manifest{}, fmt.Errorf("hf: resolve %s: %w", what, err)
 	}
 	if gated(info.Gated) && m.Len() > 0 {
-		if err := c.probe(ctx, repo, info.SHA, m.Files()[0]); err != nil {
-			return "", manifest.Manifest{}, err
+		check := m.Files()
+		if gate.Size > 0 {
+			check = []manifest.File{gate}
+		}
+		src := c.Source(repo, info.SHA)
+		for _, f := range check {
+			rc, err := src.Open(ctx, f, 0, min(f.Size, 1))
+			if err != nil {
+				return "", manifest.Manifest{}, err
+			}
+			rc.Close()
 		}
 	}
 	return info.SHA, m, nil
@@ -142,18 +157,6 @@ func included(p string, patterns []string) bool {
 func gated(raw json.RawMessage) bool {
 	s := strings.TrimSpace(string(raw))
 	return s != "" && s != "false" && s != "null"
-}
-
-func (c *Client) probe(ctx context.Context, repo, commit string, f manifest.File) error {
-	resp, err := c.do(ctx, http.MethodHead, c.fileURL(repo, commit, f.Path), nil)
-	if err != nil {
-		return fmt.Errorf("hf: check access to %s: %w", repo, err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return statusError(resp, "check access to "+repo)
-	}
-	return nil
 }
 
 // Source serves the files of one commit of repo.

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,13 +27,21 @@ const (
 	goodToken   = "hf_good"
 )
 
-// fixtureHub replays responses recorded from huggingface.co on 14 Dec 2026, plus a synthetic 429 and a small
-// repo "org/files" whose file reads redirect to a CDN path, as real LFS reads do.
+// gatedSmall is a synthetic gated repo with no LFS file. __init__.py is empty.
+const gatedSmall = `{"sha": "0123456789abcdef0123456789abcdef01234567", "gated": "auto", "siblings": [
+	{"rfilename": "README.md", "blobId": "1111111111111111111111111111111111111111", "size": 9},
+	{"rfilename": "__init__.py", "blobId": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "size": 0},
+	{"rfilename": "config.json", "blobId": "2222222222222222222222222222222222222222", "size": 11}]}`
+
+// fixtureHub replays responses recorded from huggingface.co on 14 Dec 2026, plus a synthetic 429, the synthetic
+// gated repo "org/gated-small", and a small repo "org/files" whose file reads redirect to a CDN path, as real LFS
+// reads do.
 type fixtureHub struct {
 	*httptest.Server
 	files map[string][]byte
 
 	mu          sync.Mutex
+	requests    []string
 	originAuth  []string
 	rangeHeader []string
 }
@@ -62,16 +71,29 @@ func newHub(t *testing.T) *fixtureHub {
 		w.Header().Set("Retry-After", "7")
 		http.Error(w, "rate limited", http.StatusTooManyRequests)
 	})
-	mux.HandleFunc("/meta-llama/Llama-3.1-8B/resolve/{commit}/{path...}", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+goodToken {
-			msg := "Access to model meta-llama/Llama-3.1-8B is restricted. You must have access to it and be authenticated to access it. Please log in."
-			w.Header().Set("X-Error-Code", "GatedRepo")
-			w.Header().Set("X-Error-Message", msg)
-			http.Error(w, msg, http.StatusUnauthorized)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
+	mux.HandleFunc("GET /api/models/org/gated-small/revision/main", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, gatedSmall)
 	})
+	// As on huggingface.co, a gated repo serves README.md and LICENSE to anyone and every other file only to an
+	// account with access. A file's content is its path, but __init__.py is empty.
+	for _, repo := range []string{"meta-llama/Llama-3.1-8B", "org/gated-small"} {
+		mux.HandleFunc("/"+repo+"/resolve/{commit}/{path...}", func(w http.ResponseWriter, r *http.Request) {
+			p := r.PathValue("path")
+			switch {
+			case p != "README.md" && p != "LICENSE" && r.Header.Get("Authorization") != "Bearer "+goodToken:
+				msg := "Access to model " + repo + " is restricted. You must have access to it and be authenticated to access it. Please log in."
+				w.Header().Set("X-Error-Code", "GatedRepo")
+				w.Header().Set("X-Error-Message", msg)
+				http.Error(w, msg, http.StatusUnauthorized)
+			case p == "__init__.py":
+				// RFC 9110 makes any range of an empty file unsatisfiable. Go's ServeContent answers 200 instead.
+				w.Header().Set("Content-Range", "bytes */0")
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			default:
+				http.ServeContent(w, r, "", time.Time{}, strings.NewReader(p))
+			}
+		})
+	}
 	mux.HandleFunc("GET /org/files/resolve/{commit}/{path...}", func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		h.originAuth = append(h.originAuth, r.Header.Get("Authorization"))
@@ -89,9 +111,23 @@ func newHub(t *testing.T) *fixtureHub {
 		h.mu.Unlock()
 		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(h.files[r.PathValue("path")]))
 	})
-	h.Server = httptest.NewServer(mux)
+	h.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		h.requests = append(h.requests, r.Method+" "+r.URL.Path)
+		h.mu.Unlock()
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(h.Close)
 	return h
+}
+
+// takeRequests returns the requests the hub has seen since the last call.
+func (h *fixtureHub) takeRequests() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r := h.requests
+	h.requests = nil
+	return r
 }
 
 func (h *fixtureHub) client(token string) *Client {
@@ -126,19 +162,32 @@ func TestResolvePublicRepo(t *testing.T) {
 	if want := int64(681 + 138 + 1671839 + 988097824 + 7031645 + 7228 + 2776833); m.Size() != want {
 		t.Errorf("Size() = %d, want %d", m.Size(), want)
 	}
+	if got, want := hub.takeRequests(), []string{"GET /api/models/Qwen/Qwen2.5-0.5B/revision/main"}; !slices.Equal(got, want) {
+		t.Errorf("requests = %q, want only %q: a public repo needs no access check", got, want)
+	}
 }
 
 func TestResolveGatedRepoChecksAccess(t *testing.T) {
 	hub := newHub(t)
-	for _, token := range []string{"", "hf_wrong"} {
-		_, _, err := hub.client(token).Resolve(context.Background(), "meta-llama/Llama-3.1-8B", "main", nil)
-		if !errors.Is(err, source.ErrUnauthorized) || !strings.Contains(err.Error(), "restricted") {
-			t.Errorf("token %q: err = %v, want ErrUnauthorized with the hub's message", token, err)
+	// README.md and LICENSE are public and sort before every gated file. The last include has no LFS file.
+	for _, include := range [][]string{nil, {"README.md", "*.json", "*.safetensors"}, {"LICENSE", "*.safetensors"}, {"README.md", "*.json"}} {
+		for _, token := range []string{"", "hf_wrong"} {
+			_, _, err := hub.client(token).Resolve(context.Background(), "meta-llama/Llama-3.1-8B", "main", include)
+			if !errors.Is(err, source.ErrUnauthorized) || !strings.Contains(err.Error(), "restricted") {
+				t.Errorf("include %q, token %q: err = %v, want ErrUnauthorized with the hub's message", include, token, err)
+			}
 		}
 	}
+	if _, m, err := hub.client(goodToken).Resolve(context.Background(), "meta-llama/Llama-3.1-8B", "main", []string{"README.md", "*.json", "*.safetensors"}); err != nil || m.Len() != 12 {
+		t.Errorf("good token, README.md first: %d files, err %v, want 12 files", m.Len(), err)
+	}
+	hub.takeRequests()
 	commit, m, err := hub.client(goodToken).Resolve(context.Background(), "meta-llama/Llama-3.1-8B", "main", []string{"original/*", "config.json"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if n := len(hub.takeRequests()); n != 2 {
+		t.Errorf("good token: %d requests, want 2: the API call and one file read", n)
 	}
 	if commit != llamaCommit {
 		t.Errorf("commit = %s, want %s", commit, llamaCommit)
@@ -150,6 +199,23 @@ func TestResolveGatedRepoChecksAccess(t *testing.T) {
 	// "config.json" matches by base name only; "original/*" matches full paths.
 	if want := "config.json original/consolidated.00.pth original/params.json original/tokenizer.model"; strings.Join(paths, " ") != want {
 		t.Errorf("paths = %v, want %s", paths, want)
+	}
+}
+
+func TestResolveGatedRepoWithoutLFSChecksEveryFile(t *testing.T) {
+	hub := newHub(t)
+	for _, token := range []string{"", "hf_wrong"} {
+		_, _, err := hub.client(token).Resolve(context.Background(), "org/gated-small", "main", nil)
+		if !errors.Is(err, source.ErrUnauthorized) {
+			t.Errorf("token %q: err = %v, want ErrUnauthorized", token, err)
+		}
+	}
+	if _, m, err := hub.client(goodToken).Resolve(context.Background(), "org/gated-small", "main", nil); err != nil || m.Len() != 3 {
+		t.Errorf("good token: %d files, err %v, want 3 files", m.Len(), err)
+	}
+	// Anyone may read README.md, so a manifest of it alone needs no token.
+	if _, m, err := hub.client("").Resolve(context.Background(), "org/gated-small", "main", []string{"README.md"}); err != nil || m.Len() != 1 {
+		t.Errorf("README.md only, no token: %d files, err %v, want 1 file", m.Len(), err)
 	}
 }
 
