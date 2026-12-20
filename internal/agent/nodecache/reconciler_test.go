@@ -3,6 +3,7 @@ package nodecache
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -416,6 +417,33 @@ func TestDiskOnAnotherDeviceIsMeasuredAgain(t *testing.T) {
 	e.reconcile()
 	if io := e.nodeCache().Status.IO; io == nil || io.DiskReadBps != 5e8 {
 		t.Errorf("io %+v, want the new disk's number", io)
+	}
+}
+
+// A store on another device than the one measured, whose probe fails, has no disk number. With no mirror number
+// either, status.io is absent.
+func TestFailedProbeOnAnotherDeviceLeavesNoIO(t *testing.T) {
+	at := metav1.NewTime(t0.Add(-time.Hour))
+	e := newEnvOn(t, disk{io: &v1alpha1.NodeIO{DiskReadBps: 345e6, MeasuredAt: &at}, probed: false,
+		probe: func() (int64, error) { return 0, errors.New("no O_DIRECT") }})
+	e.reconcile()
+	e.waitDiskProbe()
+	e.reconcile()
+	if io := e.nodeCache().Status.IO; io != nil {
+		t.Errorf("io %+v, want none", io)
+	}
+}
+
+// In direct mode nothing reads the mirror, so status.io has no mirrorReadBps.
+func TestUnmeasuredMirrorIsAbsentFromStatus(t *testing.T) {
+	e := newEnv(t)
+	e.reconcile()
+	b, err := json.Marshal(e.nodeCache().Status.IO)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(b, []byte(`"diskReadBps"`)) || bytes.Contains(b, []byte(`"mirrorReadBps"`)) {
+		t.Errorf("status.io %s, want diskReadBps and no mirrorReadBps", b)
 	}
 }
 
