@@ -1,0 +1,36 @@
+00:14:00 cc0-qwen3-cold created
+00:15:47 cc0-qwen3-cold Running/True
+total 108.0s scheduling=1.0 pod-setup=2.0 runtime-import=24.6 engine-init=2.1 weight-load=1.7 engine-init=46.5 engine-other=27.9 ready-wait=2.2
+  log: 2026-12-20T00:15:07.788930821Z (EngineCore pid=102) INFO 12-20 00:15:07 [backends.py:1065] [backbone] Using cache directory: /var/cache/modelwarm/vllm/torch_compile_cache/8b017c719c/rank_0_0/backbone for vLLM's torch.compile
+  log: 2026-12-20T00:15:07.791864879Z (EngineCore pid=102) INFO 12-20 00:15:07 [backends.py:1122] [backbone] Dynamo bytecode transform time: 5.72 s
+  log: 2026-12-20T00:15:19.781810642Z (EngineCore pid=102) INFO 12-20 00:15:19 [backends.py:378] [backbone] Compiling a graph for compile range (1, 2048) takes 11.84 s
+  log: 2026-12-20T00:15:23.037065044Z (EngineCore pid=102) INFO 12-20 00:15:23 [decorators.py:741] [backbone] saved AOT compiled function to /var/cache/modelwarm/vllm/torch_compile_cache/torch_aot_compile/9c5565b9629d38dc00dca5b99b954a22b130633d14e148b14216e680c4161d74/rank_0_0/model
+  log: 2026-12-20T00:15:37.812139669Z (EngineCore pid=102) INFO 12-20 00:15:37 [model_runner.py:1247] Graph capturing finished in 10 secs, took 0.53 GiB
+  log: 2026-12-20T00:15:44.790382107Z (EngineCore pid=102) INFO 12-20 00:15:44 [core.py:445] init engine (profile, create kv cache, warmup model) took 46.53 s (compilation: 20.97 s)
+== (1) tree at Ready
+total: 497 entries, 420 files, 420 non-empty, 30906069 bytes (29.5 MiB), kinds {'dir': 77, 'file': 420}
+| subdirectory | files | bytes | types |
+|---|---|---|---|
+| `triton/*` | 393 | 14554320 | .json 98, .cubin 49, .llir 49, .ttgir 49, .source 49, .ptx 49, .ttir 49, .so 1 |
+| `vllm/modelinfos` | 1 | 994 | .json 1 |
+| `vllm/torch_compile_cache/*/rank_0_0/backbone` | 2 | 698496 | .py 1, .json 1 |
+| `vllm/torch_compile_cache/torch_aot_compile/*/inductor_cache/*` | 20 | 295649 | .py 12, .best_config 8 |
+| `vllm/torch_compile_cache/torch_aot_compile/*/inductor_cache/aotautograd` | 3 | 5525543 | (none) 3 |
+| `vllm/torch_compile_cache/torch_aot_compile/*/rank_0_0` | 1 | 9831067 | (none) 1 |
+== capture at Ready, a sync per file, as designed
+capture sync=file files=419 bytes=30905075 seconds=0.201
+total: 495 entries, 419 files, 419 non-empty, 30905075 bytes (29.5 MiB), kinds {'dir': 76, 'file': 419}
+files written outside the volumes since 2026-12-20T00:14:02Z (bytes, path):
+30656 /etc/ld.so.cache
+127 /etc/nvidia/nvidia-application-profiles-rc.d/10-container.conf
+0 /root/.cache/flashinfer/0.7.6.post1/86/flashinfer_jit.log
+1473 /root/.config/vllm/usage_stats.json
+0 /root/.nv/ComputeCache/.gclock
+8 /root/.nv/ComputeCache/.metadata
+1202 /tmp/vllm_dist_df933b4ba2914173940176dc64f5d8e3
+28762 /var/cache/ldconfig/aux-cache
+75 /var/lib/libuuid/clock.txt
+triton 3.8.0 cache dir without TRITON_CACHE_DIR: /root/.triton/cache
+== (3) one request
+request answered: ' Paris. The capital of Italy is Rome. The capital of Germany is Berlin.'
+added 0 (stale rule ignores 0: dirs, empty files, *.lock; counts 0), content changed 0, mtime only 0, removed 0

@@ -1,0 +1,23 @@
+00:22:35 cc0-qwen-nonroot created
+seeded files=428 bytes=14678054 seconds=1.020
+total: 511 entries, 429 files, 428 non-empty, 14678054 bytes (14.0 MiB), kinds {'dir': 82, 'file': 429}
+/pods/c045cbc0-1a0f-4f4a-9cb9-2ddc76a81963/volumes/kubernetes.io~empty-dir/compile:
+total 8
+drwxrwxrwx 52 0 0 4096 Dec 20 00:22 triton
+drwxrwxrwx  3 0 0 4096 Dec 20 00:22 vllm
+
+/pods/c045cbc0-1a0f-4f4a-9cb9-2ddc76a81963/volumes/kubernetes.io~empty-dir/compile/vllm/torch_compile_cache:
+total 4
+drwxrwxrwx 3 0 0 4096 Dec 20 00:22 4b32bde3a8
+00:24:10 cc0-qwen-nonroot Running/True
+total 93.0s init=2.0 pod-setup=3.0 runtime-import=24.7 engine-init=2.8 weight-load=1.7 compile=14.5 engine-init=13.0 engine-other=28.9 ready-wait=2.3
+  log: 2026-12-20T00:23:51.617457062Z (EngineCore pid=108) INFO 12-20 00:23:51 [backends.py:1065] [backbone] Using cache directory: /var/cache/modelwarm/vllm/torch_compile_cache/4b32bde3a8/rank_0_0/backbone for vLLM's torch.compile
+  log: 2026-12-20T00:23:51.617561754Z (EngineCore pid=108) INFO 12-20 00:23:51 [backends.py:1122] [backbone] Dynamo bytecode transform time: 13.35 s
+  log: 2026-12-20T00:23:52.030068284Z (EngineCore pid=108) INFO 12-20 00:23:52 [backends.py:378] [backbone] Compiling a graph for compile range (1, 2048) takes 0.32 s
+  log: 2026-12-20T00:24:03.353494793Z (EngineCore pid=108) INFO 12-20 00:24:03 [model_runner.py:1247] Graph capturing finished in 8 secs, took 0.46 GiB
+  log: 2026-12-20T00:24:05.686795316Z (EngineCore pid=108) INFO 12-20 00:24:05 [core.py:445] init engine (profile, create kv cache, warmup model) took 27.55 s (compilation: 14.52 s)
+== (5) what the non-root start on the root-owned tree wrote
+added 2 (stale rule ignores 1: dirs, empty files, *.lock; counts 1), content changed 0, mtime only 0, removed 0
+  counts as new: vllm/modelinfos/vllm-model_executor-models-transformers-TransformersForCausalLM.json file 1001
+  ignored: vllm/modelinfos dir 0
+uid=1000(ubuntu) gid=1000(ubuntu) groups=1000(ubuntu),4(adm),20(dialout),24(cdrom),25(floppy),27(sudo),29(audio),30(dip),44(video),46(plugdev)

@@ -1,0 +1,48 @@
+# CC0: one vLLM start with the compile cache volume as decision 0003 designs it: one cache root mounted at
+# /var/cache/modelwarm, with VLLM_CACHE_ROOT and TRITON_CACHE_DIR inside it, and the model from the ModelWarm
+# webhook (annotation only, as arm j). cc0.sh fills the placeholders.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: __NAME__
+  namespace: __NAMESPACE__
+  labels: {app: modelwarm-cc0}
+  annotations: {modelwarm.io/cache: __CACHE__, modelwarm.io/mount-path: __MOUNT_PATH__}
+spec:
+  restartPolicy: Never
+  tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+  securityContext: __POD_SECURITY__
+  initContainers: __INIT__
+  containers:
+    - name: vllm
+      image: vllm/vllm-openai:v0.35.0
+      imagePullPolicy: IfNotPresent
+      args:
+        - "$(MODELWARM_MODEL_PATH)"
+        - --served-model-name=m
+        - --max-model-len=8192
+        - --gpu-memory-utilization=0.90
+        __EXTRA_ARGS__
+      env:
+        - {name: HF_HOME, value: /hf}
+        - {name: VLLM_LOGGING_LEVEL, value: INFO}
+        - {name: VLLM_CACHE_ROOT, value: /var/cache/modelwarm/vllm}
+        - {name: TRITON_CACHE_DIR, value: /var/cache/modelwarm/triton}
+        __EXTRA_ENV__
+      securityContext: __CONTAINER_SECURITY__
+      ports: [{containerPort: 8000, name: http}]
+      readinessProbe:
+        httpGet: {path: /health, port: http}
+        periodSeconds: 1
+        failureThreshold: 1200
+      resources:
+        limits: {nvidia.com/gpu: 1}
+        requests: {cpu: "6", memory: 24Gi}
+      volumeMounts:
+        - {name: hf, mountPath: /hf}
+        - {name: shm, mountPath: /dev/shm}
+        - {name: compile, mountPath: /var/cache/modelwarm, readOnly: __READ_ONLY__}
+  volumes:
+    - {name: hf, emptyDir: {}}
+    - {name: shm, emptyDir: {medium: Memory, sizeLimit: 4Gi}}
+    - __COMPILE_VOLUME__

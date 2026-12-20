@@ -1,0 +1,29 @@
+copy sync=none files=419 bytes=30905075 seconds=0.075
+total: 495 entries, 419 files, 419 non-empty, 30905075 bytes (29.5 MiB), kinds {'dir': 76, 'file': 419}
+00:16:19 cc0-qwen3-kept created
+00:17:40 cc0-qwen3-kept Running/True
+total 79.0s pod-setup=2.0 runtime-import=25.4 engine-init=2.0 weight-load=1.7 engine-init=17.9 engine-other=28.0 ready-wait=2.0
+  log: 2026-12-20T00:17:22.210486296Z (EngineCore pid=102) INFO 12-20 00:17:22 [decorators.py:322] [backbone] Directly load AOT compilation from path /var/cache/modelwarm/vllm/torch_compile_cache/torch_aot_compile/9c5565b9629d38dc00dca5b99b954a22b130633d14e148b14216e680c4161d74/rank_0_0/model
+  log: 2026-12-20T00:17:33.796439756Z (EngineCore pid=102) INFO 12-20 00:17:33 [model_runner.py:1247] Graph capturing finished in 9 secs, took 0.53 GiB
+  log: 2026-12-20T00:17:36.027826669Z (EngineCore pid=102) INFO 12-20 00:17:36 [core.py:445] init engine (profile, create kv cache, warmup model) took 17.90 s (compilation: 0.24 s)
+== (2) what the start on the kept tree wrote
+added 3 (stale rule ignores 2: dirs, empty files, *.lock; counts 1), content changed 0, mtime only 0, removed 0
+  counts as new: vllm/modelinfos/vllm-model_executor-models-qwen3-Qwen3ForCausalLM.json file 994
+  ignored: vllm/dummy_cache dir 0
+  ignored: vllm/modelinfos dir 0
+files written outside the volumes since 2026-12-20T00:16:21Z (bytes, path):
+30656 /etc/ld.so.cache
+32 /etc/ld.so.conf.d/00-nvcr-2427689207.conf
+62 /etc/ld.so.conf.d/zz-nvcr-2702886572.conf
+127 /etc/nvidia/nvidia-application-profiles-rc.d/10-container.conf
+0 /root/.cache/flashinfer/0.7.6.post1/86/flashinfer_jit.log
+1473 /root/.config/vllm/usage_stats.json
+0 /root/.nv/ComputeCache/.gclock
+8 /root/.nv/ComputeCache/.metadata
+1202 /tmp/vllm_dist_5912d5cb54554938a3c06d49a633ef31
+28762 /var/cache/ldconfig/aux-cache
+75 /var/lib/libuuid/clock.txt
+triton 3.8.0 cache dir without TRITON_CACHE_DIR: /root/.triton/cache
+== (3) one request
+request answered: ' Paris. The capital of Italy is Rome. The capital of Germany is Berlin.'
+added 0 (stale rule ignores 0: dirs, empty files, *.lock; counts 0), content changed 0, mtime only 0, removed 0

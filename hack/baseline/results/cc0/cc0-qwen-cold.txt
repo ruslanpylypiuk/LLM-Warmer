@@ -1,0 +1,26 @@
+== (1) tree at Ready
+total: 512 entries, 429 files, 429 non-empty, 14679055 bytes (14.0 MiB), kinds {'dir': 83, 'file': 429}
+| subdirectory | files | bytes | types |
+|---|---|---|---|
+| `triton/*` | 393 | 9516209 | .json 98, .ttgir 49, .cubin 49, .ttir 49, .source 49, .llir 49, .ptx 49, .so 1 |
+| `vllm/modelinfos` | 1 | 1001 | .json 1 |
+| `vllm/torch_compile_cache/*/rank_0_0/backbone` | 2 | 672716 | .py 1, .json 1 |
+| `vllm/torch_compile_cache/*/rank_0_0/inductor_cache/*` | 27 | 227243 | .py 14, .best_config 10, .kernel_perf 3 |
+| `vllm/torch_compile_cache/*/rank_0_0/inductor_cache/aotautograd` | 3 | 303456 | (none) 3 |
+| `vllm/torch_compile_cache/*/rank_0_0/inductor_cache/fxgraph` | 3 | 3958430 | (none) 3 |
+== capture at Ready, a sync per file, as designed
+capture sync=file files=428 bytes=14678054 seconds=0.178
+total: 510 entries, 428 files, 428 non-empty, 14678054 bytes (14.0 MiB), kinds {'dir': 82, 'file': 428}
+files written outside the volumes since 2026-12-20T00:08:15Z, by directory:
+      2 /root/.nv/ComputeCache
+      2 /etc/ld.so.conf.d
+      1 /var/lib/libuuid
+      1 /var/cache/ldconfig
+      1 /tmp
+      1 /root/.config/vllm
+      1 /root/.cache/flashinfer/0.7.6.post1/86
+      1 /etc/nvidia/nvidia-application-profiles-rc.d
+      1 /etc
+== (3) one request
+request answered: ' Paris. Which of the following statements about Paris is true?\nA. It is'
+added 0 (stale rule ignores 0: dirs, empty files, *.lock; counts 0), content changed 0, mtime only 0, removed 0

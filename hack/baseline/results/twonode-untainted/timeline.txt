@@ -1,0 +1,14 @@
+00:29:17 start: gpu2 revisions [], vLLM image on gpu2: 0
+00:29:17 gpu2 tainted modelwarm.io/warming:NoSchedule
+00:29:18 qwen placed on nvidia.com/gpu.present=true
+00:29:18 deployment twonode created, 2 replicas
+00:29:20 gpu2 Fetching, taint none, ready label on [gpu1], pods twonode-b7fb9f746-5pzdj@gpu1:Pending/False twonode-b7fb9f746-5xvgd@gpu2:Pending/False 
+00:29:23 gpu2 Fetching, taint none, ready label on [gpu1], pods twonode-b7fb9f746-5pzdj@gpu1:Running/False twonode-b7fb9f746-5xvgd@gpu2:Pending/False 
+00:31:06 gpu2 Fetching, taint none, ready label on [gpu1], pods twonode-b7fb9f746-5pzdj@gpu1:Running/True twonode-b7fb9f746-5xvgd@gpu2:Pending/False 
+00:31:28 gpu2 Ready, taint none, ready label on [gpu1 gpu2], pods twonode-b7fb9f746-5pzdj@gpu1:Running/True twonode-b7fb9f746-5xvgd@gpu2:Pending/False 
+00:35:58 gpu2 Ready, taint none, ready label on [gpu1 gpu2], pods twonode-b7fb9f746-5pzdj@gpu1:Running/True twonode-b7fb9f746-5xvgd@gpu2:Running/False 
+00:38:27 gpu2 Ready, taint none, ready label on [gpu1 gpu2], pods twonode-b7fb9f746-5pzdj@gpu1:Running/True twonode-b7fb9f746-5xvgd@gpu2:Running/True 
+2026/12/20 00:29:17 INFO removed warming taint controller=placement namespace="" name=placement reconcileID=381ff481-5e11-4fb6-bb9b-852af86131ce node=gpu2
+gpu1: torch_compile_cache/4b32bde3a8 
+gpu2: torch_compile_cache/4b32bde3a8 
+cache_key_factors.json: 2006 leaves, 0 differ between the replicas on gpu1 and gpu2

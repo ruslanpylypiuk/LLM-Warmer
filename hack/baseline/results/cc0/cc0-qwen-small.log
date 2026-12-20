@@ -1,0 +1,412 @@
+2026-12-20T00:26:19.057422132Z (APIServer pid=1) INFO 12-20 00:26:19 [startup.py:38] 
+2026-12-20T00:26:19.057458983Z (APIServer pid=1) INFO 12-20 00:26:19 [startup.py:38]        █     █     █▄   ▄█
+2026-12-20T00:26:19.057462003Z (APIServer pid=1) INFO 12-20 00:26:19 [startup.py:38]  ▄▄ ▄█ █     █     █ ▀▄▀ █  version 0.35.0
+2026-12-20T00:26:19.057467943Z (APIServer pid=1) INFO 12-20 00:26:19 [startup.py:38]   █▄█▀ █     █     █     █  model   /models/qwen
+2026-12-20T00:26:19.057470183Z (APIServer pid=1) INFO 12-20 00:26:19 [startup.py:38]    ▀▀  ▀▀▀▀▀ ▀▀▀▀▀ ▀     ▀
+2026-12-20T00:26:19.057472023Z (APIServer pid=1) INFO 12-20 00:26:19 [startup.py:38] 
+2026-12-20T00:26:19.064459721Z (APIServer pid=1) INFO 12-20 00:26:19 [startup.py:96] non-default args: {'model_tag': '/models/qwen', 'model': '/models/qwen', 'max_model_len': 8192, 'served_model_name': ['m'], 'gpu_memory_utilization': 0.9}
+2026-12-20T00:26:31.302749463Z (APIServer pid=1) INFO 12-20 00:26:31 [model.py:788] Resolved architecture: Qwen2ForCausalLM
+2026-12-20T00:26:31.303183457Z (APIServer pid=1) INFO 12-20 00:26:31 [model.py:2434] Using max model len 8192
+2026-12-20T00:26:32.921603894Z (APIServer pid=1) INFO 12-20 00:26:32 [kernel.py:601] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'], gelu_and_mul_sparse=['triton', 'native'], rotary_embedding=['native'], rotary_embedding_query_only=['native'])
+2026-12-20T00:26:37.958739464Z (APIServer pid=1) INFO 12-20 00:26:37 [numa_utils.py:575] Automatic NUMA binding unavailable on this host; starting unbound. Enable debug logging for the skip reason.
+2026-12-20T00:26:45.198598812Z (EngineCore pid=109) INFO 12-20 00:26:45 [core.py:156] Initializing a V1 LLM engine (v0.35.0) with config: model='/models/qwen', speculative_config=None, tokenizer='/models/qwen', skip_tokenizer_init=False, tokenizer_mode=auto, revision=None, tokenizer_revision=None, trust_remote_code=False, dtype=torch.bfloat16, max_seq_len=8192, download_dir=None, load_format=auto, tensor_parallel_size=1, pipeline_parallel_size=1, data_parallel_size=1, decode_context_parallel_size=1, dcp_comm_backend=ag_rs, disable_custom_all_reduce=False, quantization=None, quantization_config=None, enforce_eager=False, aux_output_config=AuxOutputConfig(enable_return_routed_experts=False, max_bytes=None), kv_cache_dtype=auto, device_config=cuda, structured_outputs_config=StructuredOutputsConfig(backend='auto', disable_any_whitespace=False, disable_additional_properties=False, reasoning_parser='', reasoning_parser_plugin='', enable_in_reasoning=False), observability_config=ObservabilityConfig(show_hidden_metrics_for_version=None, otlp_traces_endpoint=None, collect_detailed_traces=None, per_request_spec_decode_metrics='none', kv_cache_metrics=False, kv_cache_metrics_sample=0.01, custom_histogram_buckets=None, cudagraph_metrics=False, enable_layerwise_nvtx_tracing=False, enable_mfu_metrics=False, enable_mm_processor_stats=False, enable_logging_iteration_details=False, jit_monitor_mode='warn', jit_monitor_verbose=False), seed=0, served_model_name=m, enable_prefix_caching=True, enable_chunked_prefill=True, pooler_config=None, compilation_config={'mode': <CompilationMode.VLLM_COMPILE: 3>, 'debug_dump_path': None, 'cache_dir': '', 'compile_cache_save_format': 'binary', 'backend': 'inductor', 'custom_ops': ['none'], 'ir_enable_torch_wrap': True, 'splitting_ops': ['vllm::unified_attention_with_output', 'vllm::unified_mla_attention_with_output', 'vllm::mamba_mixer2', 'vllm::short_conv', 'vllm::zaya_cca', 'vllm::qwen4_exp_ple_short_conv', 'vllm::qwen4_exp_qsa_with_output', 'vllm::qwen4_exp_qsa_prepare_with_output', 'vllm::linear_attention', 'vllm::qwen_gdn_attention_core', 'vllm::qwen_gdn_attention_core_fused_norm_packed', 'vllm::qwen_gdn_attention_core_fused_norm_rocm', 'vllm::gdn_attention_core_xpu', 'vllm::olmo_hybrid_gdn_full_forward', 'vllm::nemotron_shortcut_gdp', 'vllm::nemotron_shortcut_sdsa_indexer', 'vllm::sparse_attn_indexer', 'vllm::rocm_aiter_sparse_attn_indexer', 'vllm::deepseek_v4_attention', 'vllm::hpc_rope_norm_forward', 'vllm::step5_csa_attention', 'vllm::unified_kv_cache_update', 'vllm::unified_mla_kv_cache_update'], 'compile_mm_encoder': False, 'cudagraph_mm_encoder': False, 'encoder_cudagraph_token_budgets': [], 'encoder_cudagraph_max_token_budget': 5120, 'encoder_cudagraph_max_vision_items_per_batch': 0, 'encoder_cudagraph_max_frames_per_batch': None, 'cudagraph_decoder_replay': True, 'decoder_replay_cudagraph_capture_sizes': [], 'decoder_replay_trim_threshold': 768, 'compile_sizes': [], 'compile_ranges_endpoints': [2048], 'inductor_compile_config': {'enable_auto_functionalized_v2': False, 'combo_kernels': True, 'benchmark_combo_kernel': True}, 'inductor_passes': {}, 'cudagraph_mode': <CUDAGraphMode.FULL_AND_PIECEWISE: (2, 1)>, 'use_breakable_cudagraph': False, 'cudagraph_num_of_warmups': 1, 'cudagraph_capture_sizes': [1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 256, 272, 288, 304, 320, 336, 352, 368, 384, 400, 416, 432, 448, 464, 480, 496, 512], 'prefill_cudagraph_capture_token_sizes': [1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 256, 272, 288, 304, 320, 336, 352, 368, 384, 400, 416, 432, 448, 464, 480, 496, 512], 'max_prefill_cudagraph_capture_tokens': 512, 'decode_cudagraph_capture_request_sizes': [1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 256], 'max_decode_cudagraph_capture_requests': 256, 'max_decode_cudagraph_capture_tokens': None, 'cudagraph_copy_inputs': False, 'cudagraph_specialize_lora': True, 'use_inductor_graph_partition': False, 'pass_config': {'fuse_norm_quant': False, 'fuse_act_quant': False, 'fuse_attn_quant': False, 'fuse_allreduce_rms': False, 'enable_qk_norm_rope_fusion': False, 'fuse_rope_kvcache_cat_mla': False, 'fuse_act_padding': False, 'fuse_qk_norm_rope_kvcache': False}, 'max_cudagraph_capture_size': 512, 'dynamic_shapes_config': {'type': <DynamicShapesType.BACKED: 'backed'>, 'evaluate_guards': False, 'assume_32_bit_indexing': False}, 'local_cache_dir': None, 'fast_moe_cold_start': False, 'static_all_moe_layers': []}, kernel_config=KernelConfig(ir_op_priority=IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'], gelu_and_mul_sparse=['triton', 'native'], rotary_embedding=['native'], rotary_embedding_query_only=['native']), enable_flashinfer_autotune=True, enable_flashinfer_mm_encoder_autotune=False, enable_rocm_segmented_attn_autotune=False, enable_rocm_aiter_gemm_warmup=False, enable_cutedsl_warmup=True, enable_jit_warmup=True, monokernel=False, moe_backend='auto', step5_attention_backend='native', sparse_indexer_topk_backend='auto', flashinfer_sparse_mla_kernel='auto', linear_backend='auto', linear_backend_per_quant=None, rdna_hybrid_w4a16_prefill_dequant='disable', b12x_moe_uncompressed_scales=False)
+2026-12-20T00:26:46.968892663Z (EngineCore pid=109) INFO 12-20 00:26:46 [parallel_state.py:1981] world_size=1 rank=0 local_rank=0 distributed_init_method=file:///tmp/vllm_dist_43e778aed2924a55b89b71d684af83ba backend=nccl
+2026-12-20T00:26:47.061489819Z (EngineCore pid=109) INFO 12-20 00:26:47 [parallel_state.py:2461] rank 0 in world size 1 is assigned as DP rank 0, PP rank 0, PCP rank 0, TP rank 0, ETP rank 0, EP rank N/A, EPLB rank N/A
+2026-12-20T00:26:47.796375214Z (EngineCore pid=109) INFO 12-20 00:26:47 [cuda.py:240] NVIDIA Confidential Computing not detected via NVML
+2026-12-20T00:26:47.826016384Z (EngineCore pid=109) INFO 12-20 00:26:47 [model_runner.py:421] Loading model from scratch...
+2026-12-20T00:26:48.183601225Z (EngineCore pid=109) INFO 12-20 00:26:48 [base.py:189] Using Transformers modeling backend.
+2026-12-20T00:26:50.359882650Z (EngineCore pid=109) INFO 12-20 00:26:50 [base.py:789] Fused: q_proj + k_proj + v_proj (self_attn: Qwen2Attention) -> qkv_proj (QKVParallelLinear)
+2026-12-20T00:26:50.359912230Z (EngineCore pid=109) INFO 12-20 00:26:50 [base.py:789] Found: self_attn (Qwen2Attention) -> attention interface
+2026-12-20T00:26:50.361844379Z (EngineCore pid=109) INFO 12-20 00:26:50 [base.py:789] Fused: gate_proj + up_proj (mlp: Qwen2MLP) -> gate_up_proj (MergedColumnParallelLinear)
+2026-12-20T00:26:50.362138672Z (EngineCore pid=109) INFO 12-20 00:26:50 [base.py:789] Fused: input_layernorm (Qwen2RMSNorm) -> RMSNorm (CustomOp)
+2026-12-20T00:26:50.362316774Z (EngineCore pid=109) INFO 12-20 00:26:50 [base.py:789] Fused: post_attention_layernorm (Qwen2RMSNorm) -> RMSNorm (CustomOp)
+2026-12-20T00:26:50.408498113Z (EngineCore pid=109) INFO 12-20 00:26:50 [base.py:789] Fused: norm (Qwen2RMSNorm) -> RMSNorm (CustomOp)
+2026-12-20T00:26:50.478411382Z (EngineCore pid=109) INFO 12-20 00:26:50 [flash_attn.py:1201] Using FlashAttention version 2
+2026-12-20T00:26:50.582341052Z (EngineCore pid=109) INFO 12-20 00:26:50 [base_loader.py:149] Initializing model took 2.755572 seconds
+2026-12-20T00:26:50.586123539Z (EngineCore pid=109) INFO 12-20 00:26:50 [weight_utils.py:1090] Filesystem type for checkpoints: EXT4. Checkpoint size: 14.19 GiB. Available RAM: 26.92 GiB.
+2026-12-20T00:26:50.586137259Z (EngineCore pid=109) INFO 12-20 00:26:50 [weight_utils.py:1113] Auto-prefetch is disabled because the filesystem (EXT4) is not a recognized network FS (NFS/Lustre). If you want to force prefetching, start vLLM with --safetensors-load-strategy=prefetch.
+2026-12-20T00:26:50.586748265Z Loading safetensors checkpoint shards:   0% Completed | 0/4 [00:00<?, ?it/s]
+2026-12-20T00:26:50.924814330Z Loading safetensors checkpoint shards:  25% Completed | 1/4 [00:00<00:01,  2.96it/s]
+2026-12-20T00:26:51.279539026Z Loading safetensors checkpoint shards:  50% Completed | 2/4 [00:00<00:00,  2.88it/s]
+2026-12-20T00:26:51.669090582Z Loading safetensors checkpoint shards:  75% Completed | 3/4 [00:01<00:00,  2.73it/s]
+2026-12-20T00:26:51.983347885Z Loading safetensors checkpoint shards: 100% Completed | 4/4 [00:01<00:00,  2.89it/s]
+2026-12-20T00:26:51.983371635Z Loading safetensors checkpoint shards: 100% Completed | 4/4 [00:01<00:00,  2.86it/s]
+2026-12-20T00:26:51.983374175Z 
+2026-12-20T00:26:51.999522882Z (EngineCore pid=109) INFO 12-20 00:26:51 [default_loader.py:572] Loading weights took 1.41 seconds
+2026-12-20T00:26:52.166102161Z (EngineCore pid=109) INFO 12-20 00:26:52 [utils.py:415] Backends selected for TransformersForCausalLM (/models/qwen):
+2026-12-20T00:26:52.166120731Z (EngineCore pid=109) INFO 12-20 00:26:52 [utils.py:415]   layer     | count | backend                  | modules
+2026-12-20T00:26:52.166123201Z (EngineCore pid=109) INFO 12-20 00:26:52 [utils.py:415]   attention |    28 | FLASH_ATTN               | model.layers.[0-27].self_attn.attn
+2026-12-20T00:26:52.166129021Z (EngineCore pid=109) INFO 12-20 00:26:52 [utils.py:415]   linear    |   114 | unquantized [w=bfloat16] | model.embed_tokens, model.layers.[0-27].self_attn.{o_proj,qkv_proj}, model.layers.[0-27].mlp.{down_proj,gate_up_proj}, lm_head
+2026-12-20T00:26:52.308727546Z (EngineCore pid=109) INFO 12-20 00:26:52 [model_runner.py:461] Model loading took 14.28 GiB memory and 4.482968 seconds
+2026-12-20T00:26:52.336443426Z (EngineCore pid=109) INFO 12-20 00:26:52 [topk_topp_sampler.py:119] Using FlashInfer for top-p & top-k sampling.
+2026-12-20T00:26:52.336619198Z (EngineCore pid=109) INFO 12-20 00:26:52 [torch_utils.py:302] Reducing Torch threads from 4 to 1 for serving. Set OMP_NUM_THREADS in the external environment to override.
+2026-12-20T00:26:52.348236790Z (EngineCore pid=109) INFO 12-20 00:26:52 [utils.py:428] Using LBNHC KV cache layout.
+2026-12-20T00:26:52.466509910Z (EngineCore pid=109) INFO 12-20 00:26:52 [monitor.py:40] [backbone] Starting torch.compile
+2026-12-20T00:27:05.844207953Z (EngineCore pid=109) INFO 12-20 00:27:05 [backends.py:1065] [backbone] Using cache directory: /var/cache/modelwarm/vllm/torch_compile_cache/4b32bde3a8/rank_0_0/backbone for vLLM's torch.compile
+2026-12-20T00:27:05.848159721Z (EngineCore pid=109) INFO 12-20 00:27:05 [backends.py:1122] [backbone] Dynamo bytecode transform time: 13.38 s
+2026-12-20T00:27:13.829025909Z (EngineCore pid=109) INFO 12-20 00:27:13 [backends.py:378] [backbone] Compiling a graph for compile range (1, 2048) takes 7.89 s
+2026-12-20T00:27:14.515040312Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808] EngineCore failed to start.
+2026-12-20T00:27:14.515058082Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808] Traceback (most recent call last):
+2026-12-20T00:27:14.515060532Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core.py", line 1779, in run_engine_core
+2026-12-20T00:27:14.515062792Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     engine_core = EngineCoreProc(*args, engine_index=dp_rank, **kwargs)
+2026-12-20T00:27:14.515064622Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/tracing/otel.py", line 175, in sync_wrapper
+2026-12-20T00:27:14.515066482Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     return func(*args, **kwargs)
+2026-12-20T00:27:14.515068282Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core.py", line 1443, in __init__
+2026-12-20T00:27:14.515070452Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     super().__init__(
+2026-12-20T00:27:14.515070142Z Process EngineCore:
+2026-12-20T00:27:14.515072792Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     ~~~~~~~~~~~~~~~~^
+2026-12-20T00:27:14.515089142Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         vllm_config,
+2026-12-20T00:27:14.515091182Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         ^^^^^^^^^^^^
+2026-12-20T00:27:14.515093002Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     ...<3 lines>...
+2026-12-20T00:27:14.515095462Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         internal_dp_balancing,
+2026-12-20T00:27:14.515097212Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         ^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.515099162Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     )
+2026-12-20T00:27:14.515100942Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     ^
+2026-12-20T00:27:14.515102992Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core.py", line 181, in __init__
+2026-12-20T00:27:14.515105092Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     kv_cache_config = self._initialize_kv_caches(vllm_config)
+2026-12-20T00:27:14.515106872Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/tracing/otel.py", line 175, in sync_wrapper
+2026-12-20T00:27:14.515108642Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     return func(*args, **kwargs)
+2026-12-20T00:27:14.515110972Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core.py", line 342, in _initialize_kv_caches
+2026-12-20T00:27:14.515113052Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     available_gpu_memory = self.model_executor.determine_available_memory()
+2026-12-20T00:27:14.515114872Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/executor/abstract.py", line 196, in determine_available_memory
+2026-12-20T00:27:14.515128243Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     return self.collective_rpc("determine_available_memory")
+2026-12-20T00:27:14.515130293Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]            ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.515132123Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/executor/uniproc_executor.py", line 103, in collective_rpc
+2026-12-20T00:27:14.515133973Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     result = run_method(self.driver_worker, method, args, kwargs)
+2026-12-20T00:27:14.515135743Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/serial_utils.py", line 508, in run_method
+2026-12-20T00:27:14.515137513Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     return func(*args, **kwargs)
+2026-12-20T00:27:14.515139263Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+2026-12-20T00:27:14.515141023Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     return func(*args, **kwargs)
+2026-12-20T00:27:14.515142833Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu_worker.py", line 803, in determine_available_memory
+2026-12-20T00:27:14.515144583Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     self.model_runner.profile_run(randomize_inputs=self.randomize_dummy_inputs)
+2026-12-20T00:27:14.515159143Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.515169923Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+2026-12-20T00:27:14.515171933Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     return func(*args, **kwargs)
+2026-12-20T00:27:14.515173713Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/model_runner.py", line 1116, in profile_run
+2026-12-20T00:27:14.515175483Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     hidden_states, sample_hidden_states = self._dummy_run(
+2026-12-20T00:27:14.515177253Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]                                           ~~~~~~~~~~~~~~~^
+2026-12-20T00:27:14.515178993Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         self.max_num_tokens,
+2026-12-20T00:27:14.515180743Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         ^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.515182563Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     ...<2 lines>...
+2026-12-20T00:27:14.515186253Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         randomize_inputs=randomize_inputs,
+2026-12-20T00:27:14.515188073Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.515189833Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     )
+2026-12-20T00:27:14.515191583Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     ^
+2026-12-20T00:27:14.515193353Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+2026-12-20T00:27:14.515195253Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     return func(*args, **kwargs)
+2026-12-20T00:27:14.515196983Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/eplb_utils.py", line 58, in wrapper
+2026-12-20T00:27:14.515202593Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     result = fn(self, *args, **kwargs)
+2026-12-20T00:27:14.515204413Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/model_runner.py", line 996, in _dummy_run
+2026-12-20T00:27:14.515206183Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     self.execute_model(
+2026-12-20T00:27:14.515207933Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     ~~~~~~~~~~~~~~~~~~^
+2026-12-20T00:27:14.515209683Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         dummy_scheduler_output,
+2026-12-20T00:27:14.515211433Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         ^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.515213303Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     ...<6 lines>...
+2026-12-20T00:27:14.515215093Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         randomize_inputs=randomize_inputs,
+2026-12-20T00:27:14.515216863Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.515218613Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     )
+2026-12-20T00:27:14.515220413Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     ^
+2026-12-20T00:27:14.515222183Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+2026-12-20T00:27:14.515223973Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     return func(*args, **kwargs)
+2026-12-20T00:27:14.515225734Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/model_runner.py", line 2219, in execute_model
+2026-12-20T00:27:14.515227624Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     model_output = self.model(**model_inputs)
+2026-12-20T00:27:14.515229434Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/torch/nn/modules/module.py", line 1783, in _wrapped_call_impl
+2026-12-20T00:27:14.515231194Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     return self._call_impl(*args, **kwargs)
+2026-12-20T00:27:14.515232954Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]            ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.515234774Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/torch/nn/modules/module.py", line 1794, in _call_impl
+2026-12-20T00:27:14.515236534Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     return forward_call(*args, **kwargs)
+2026-12-20T00:27:14.515238634Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/transformers/causal.py", line 472, in forward
+2026-12-20T00:27:14.515247784Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     output = super().forward(*args, **kwargs)
+2026-12-20T00:27:14.515249714Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/transformers/base.py", line 1025, in forward
+2026-12-20T00:27:14.515251504Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     outputs = self.model(
+2026-12-20T00:27:14.515253274Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         input_ids=input_ids,
+2026-12-20T00:27:14.515255034Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     ...<4 lines>...
+2026-12-20T00:27:14.515256784Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         **kwargs,
+2026-12-20T00:27:14.515261984Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     )
+2026-12-20T00:27:14.515263834Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/compilation/decorators.py", line 710, in __call__
+2026-12-20T00:27:14.515265594Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     output = TorchCompileWithNoGuardsWrapper.__call__(
+2026-12-20T00:27:14.515267344Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         self,  # type: ignore[arg-type]
+2026-12-20T00:27:14.515271024Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         *args,
+2026-12-20T00:27:14.515272864Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         **kwargs,
+2026-12-20T00:27:14.515274614Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     )
+2026-12-20T00:27:14.515276444Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/compilation/wrapper.py", line 203, in __call__
+2026-12-20T00:27:14.515278194Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     return self._call_with_optional_nvtx_range(
+2026-12-20T00:27:14.515279924Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+2026-12-20T00:27:14.515281684Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         self._compiled_callable, *args, **kwargs
+2026-12-20T00:27:14.515283434Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.515285164Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     )
+2026-12-20T00:27:14.515286914Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     ^
+2026-12-20T00:27:14.515288664Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/compilation/wrapper.py", line 98, in _call_with_optional_nvtx_range
+2026-12-20T00:27:14.515290414Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     return callable_fn(*args, **kwargs)
+2026-12-20T00:27:14.515292174Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/torch/_dynamo/eval_frame.py", line 1278, in compile_wrapper
+2026-12-20T00:27:14.515293944Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     raise e.remove_dynamo_frames() from None  # see TORCHDYNAMO_VERBOSE=1
+2026-12-20T00:27:14.515295684Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.515297474Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/torch/_dynamo/output_graph.py", line 3260, in _call_user_compiler
+2026-12-20T00:27:14.515299204Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     raise BackendCompilerFailed(
+2026-12-20T00:27:14.515300944Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]         self.compiler_fn, e, inspect.currentframe()
+2026-12-20T00:27:14.515302694Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     ).with_traceback(e.__traceback__) from None
+2026-12-20T00:27:14.515304434Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/torch/_dynamo/output_graph.py", line 3232, in _call_user_compiler
+2026-12-20T00:27:14.515306174Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     compiled_fn = compiler_fn(gm, example_inputs)
+2026-12-20T00:27:14.515307924Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/torch/_dynamo/repro/after_dynamo.py", line 163, in __call__
+2026-12-20T00:27:14.515309664Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     compiled_gm = compiler_fn(gm, example_inputs)
+2026-12-20T00:27:14.515314574Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/torch/__init__.py", line 3002, in __call__
+2026-12-20T00:27:14.515316364Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     return self.compiler_fn(model_, inputs_, **self.kwargs)
+2026-12-20T00:27:14.515318114Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]            ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.515329215Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/lib/python3.14/contextlib.py", line 85, in inner
+2026-12-20T00:27:14.515331165Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     return func(*args, **kwds)
+2026-12-20T00:27:14.515332935Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]   File "/usr/local/lib/python3.14/dist-packages/vllm/compilation/backends.py", line 1239, in __call__
+2026-12-20T00:27:14.515334685Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     f.write(src)
+2026-12-20T00:27:14.515336435Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808]     ~~~~~~~^^^^^
+2026-12-20T00:27:14.515338195Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808] torch._dynamo.exc.BackendCompilerFailed: backend='<vllm.compilation.backends.VllmBackend object at 0x7bcd30e04d70>' raised:
+2026-12-20T00:27:14.515339955Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808] OSError: [Errno 28] No space left on device
+2026-12-20T00:27:14.515341745Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808] 
+2026-12-20T00:27:14.515345045Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808] Set TORCHDYNAMO_VERBOSE=1 for the internal stack trace (please do this especially if you're reporting a bug to PyTorch). For even more developer context, set TORCH_LOGS="+dynamo"
+2026-12-20T00:27:14.515346905Z (EngineCore pid=109) ERROR 12-20 00:27:14 [core.py:1808] 
+2026-12-20T00:27:14.517258313Z Traceback (most recent call last):
+2026-12-20T00:27:14.519770898Z   File "/usr/lib/python3.14/multiprocessing/process.py", line 320, in _bootstrap
+2026-12-20T00:27:14.519779548Z     self.run()
+2026-12-20T00:27:14.519781748Z     ~~~~~~~~^^
+2026-12-20T00:27:14.519783578Z   File "/usr/lib/python3.14/multiprocessing/process.py", line 108, in run
+2026-12-20T00:27:14.519785718Z     self._target(*self._args, **self._kwargs)
+2026-12-20T00:27:14.519787568Z     ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.519790158Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core.py", line 1812, in run_engine_core
+2026-12-20T00:27:14.519792988Z     raise e
+2026-12-20T00:27:14.519794798Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core.py", line 1779, in run_engine_core
+2026-12-20T00:27:14.519796598Z     engine_core = EngineCoreProc(*args, engine_index=dp_rank, **kwargs)
+2026-12-20T00:27:14.519798358Z   File "/usr/local/lib/python3.14/dist-packages/vllm/tracing/otel.py", line 175, in sync_wrapper
+2026-12-20T00:27:14.519800368Z     return func(*args, **kwargs)
+2026-12-20T00:27:14.519802118Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core.py", line 1443, in __init__
+2026-12-20T00:27:14.519804248Z     super().__init__(
+2026-12-20T00:27:14.519806018Z     ~~~~~~~~~~~~~~~~^
+2026-12-20T00:27:14.519807768Z         vllm_config,
+2026-12-20T00:27:14.519809518Z         ^^^^^^^^^^^^
+2026-12-20T00:27:14.519811298Z     ...<3 lines>...
+2026-12-20T00:27:14.519813018Z         internal_dp_balancing,
+2026-12-20T00:27:14.519814758Z         ^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.519816498Z     )
+2026-12-20T00:27:14.519818508Z     ^
+2026-12-20T00:27:14.519820288Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core.py", line 181, in __init__
+2026-12-20T00:27:14.519830679Z     kv_cache_config = self._initialize_kv_caches(vllm_config)
+2026-12-20T00:27:14.519832659Z   File "/usr/local/lib/python3.14/dist-packages/vllm/tracing/otel.py", line 175, in sync_wrapper
+2026-12-20T00:27:14.519834479Z     return func(*args, **kwargs)
+2026-12-20T00:27:14.519836209Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core.py", line 342, in _initialize_kv_caches
+2026-12-20T00:27:14.519837959Z     available_gpu_memory = self.model_executor.determine_available_memory()
+2026-12-20T00:27:14.519839699Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/executor/abstract.py", line 196, in determine_available_memory
+2026-12-20T00:27:14.519841449Z     return self.collective_rpc("determine_available_memory")
+2026-12-20T00:27:14.519843189Z            ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.519844929Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/executor/uniproc_executor.py", line 103, in collective_rpc
+2026-12-20T00:27:14.519846669Z     result = run_method(self.driver_worker, method, args, kwargs)
+2026-12-20T00:27:14.519848419Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/serial_utils.py", line 508, in run_method
+2026-12-20T00:27:14.519850169Z     return func(*args, **kwargs)
+2026-12-20T00:27:14.519851909Z   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+2026-12-20T00:27:14.519853659Z     return func(*args, **kwargs)
+2026-12-20T00:27:14.519855399Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu_worker.py", line 803, in determine_available_memory
+2026-12-20T00:27:14.519857149Z     self.model_runner.profile_run(randomize_inputs=self.randomize_dummy_inputs)
+2026-12-20T00:27:14.519858899Z     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.519860709Z   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+2026-12-20T00:27:14.519862459Z     return func(*args, **kwargs)
+2026-12-20T00:27:14.519864199Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/model_runner.py", line 1116, in profile_run
+2026-12-20T00:27:14.519865969Z     hidden_states, sample_hidden_states = self._dummy_run(
+2026-12-20T00:27:14.519867709Z                                           ~~~~~~~~~~~~~~~^
+2026-12-20T00:27:14.519869759Z         self.max_num_tokens,
+2026-12-20T00:27:14.519871869Z         ^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.519874159Z     ...<2 lines>...
+2026-12-20T00:27:14.519876389Z         randomize_inputs=randomize_inputs,
+2026-12-20T00:27:14.519878669Z         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.519880909Z     )
+2026-12-20T00:27:14.519883109Z     ^
+2026-12-20T00:27:14.519900669Z   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+2026-12-20T00:27:14.519903559Z     return func(*args, **kwargs)
+2026-12-20T00:27:14.519905819Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/eplb_utils.py", line 58, in wrapper
+2026-12-20T00:27:14.519908039Z     result = fn(self, *args, **kwargs)
+2026-12-20T00:27:14.519910249Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/model_runner.py", line 996, in _dummy_run
+2026-12-20T00:27:14.519912559Z     self.execute_model(
+2026-12-20T00:27:14.519914829Z     ~~~~~~~~~~~~~~~~~~^
+2026-12-20T00:27:14.519916759Z         dummy_scheduler_output,
+2026-12-20T00:27:14.519918499Z         ^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.519920229Z     ...<6 lines>...
+2026-12-20T00:27:14.519926509Z         randomize_inputs=randomize_inputs,
+2026-12-20T00:27:14.519928379Z         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.519930159Z     )
+2026-12-20T00:27:14.519931960Z     ^
+2026-12-20T00:27:14.519933780Z   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+2026-12-20T00:27:14.519935520Z     return func(*args, **kwargs)
+2026-12-20T00:27:14.519937240Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/model_runner.py", line 2219, in execute_model
+2026-12-20T00:27:14.519938970Z     model_output = self.model(**model_inputs)
+2026-12-20T00:27:14.519940680Z   File "/usr/local/lib/python3.14/dist-packages/torch/nn/modules/module.py", line 1783, in _wrapped_call_impl
+2026-12-20T00:27:14.519942410Z     return self._call_impl(*args, **kwargs)
+2026-12-20T00:27:14.519944110Z            ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.519945840Z   File "/usr/local/lib/python3.14/dist-packages/torch/nn/modules/module.py", line 1794, in _call_impl
+2026-12-20T00:27:14.519947610Z     return forward_call(*args, **kwargs)
+2026-12-20T00:27:14.519949330Z   File "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/transformers/causal.py", line 472, in forward
+2026-12-20T00:27:14.519951040Z     output = super().forward(*args, **kwargs)
+2026-12-20T00:27:14.519952780Z   File "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/transformers/base.py", line 1025, in forward
+2026-12-20T00:27:14.519954500Z     outputs = self.model(
+2026-12-20T00:27:14.519956250Z         input_ids=input_ids,
+2026-12-20T00:27:14.519957990Z     ...<4 lines>...
+2026-12-20T00:27:14.519959740Z         **kwargs,
+2026-12-20T00:27:14.519961480Z     )
+2026-12-20T00:27:14.519989450Z   File "/usr/local/lib/python3.14/dist-packages/vllm/compilation/decorators.py", line 710, in __call__
+2026-12-20T00:27:14.519991950Z     output = TorchCompileWithNoGuardsWrapper.__call__(
+2026-12-20T00:27:14.519994330Z         self,  # type: ignore[arg-type]
+2026-12-20T00:27:14.519996590Z         *args,
+2026-12-20T00:27:14.519998970Z         **kwargs,
+2026-12-20T00:27:14.520001200Z     )
+2026-12-20T00:27:14.520003040Z   File "/usr/local/lib/python3.14/dist-packages/vllm/compilation/wrapper.py", line 203, in __call__
+2026-12-20T00:27:14.520004850Z     return self._call_with_optional_nvtx_range(
+2026-12-20T00:27:14.520006590Z            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+2026-12-20T00:27:14.520008320Z         self._compiled_callable, *args, **kwargs
+2026-12-20T00:27:14.520010060Z         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.520011820Z     )
+2026-12-20T00:27:14.520013570Z     ^
+2026-12-20T00:27:14.520017340Z   File "/usr/local/lib/python3.14/dist-packages/vllm/compilation/wrapper.py", line 98, in _call_with_optional_nvtx_range
+2026-12-20T00:27:14.520019170Z     return callable_fn(*args, **kwargs)
+2026-12-20T00:27:14.520021010Z   File "/usr/local/lib/python3.14/dist-packages/torch/_dynamo/eval_frame.py", line 1278, in compile_wrapper
+2026-12-20T00:27:14.520022800Z     raise e.remove_dynamo_frames() from None  # see TORCHDYNAMO_VERBOSE=1
+2026-12-20T00:27:14.520024530Z     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.520026280Z   File "/usr/local/lib/python3.14/dist-packages/torch/_dynamo/output_graph.py", line 3260, in _call_user_compiler
+2026-12-20T00:27:14.520028250Z     raise BackendCompilerFailed(
+2026-12-20T00:27:14.520030010Z         self.compiler_fn, e, inspect.currentframe()
+2026-12-20T00:27:14.520031740Z     ).with_traceback(e.__traceback__) from None
+2026-12-20T00:27:14.520033470Z   File "/usr/local/lib/python3.14/dist-packages/torch/_dynamo/output_graph.py", line 3232, in _call_user_compiler
+2026-12-20T00:27:14.520039371Z     compiled_fn = compiler_fn(gm, example_inputs)
+2026-12-20T00:27:14.520041181Z   File "/usr/local/lib/python3.14/dist-packages/torch/_dynamo/repro/after_dynamo.py", line 163, in __call__
+2026-12-20T00:27:14.520042931Z     compiled_gm = compiler_fn(gm, example_inputs)
+2026-12-20T00:27:14.520044691Z   File "/usr/local/lib/python3.14/dist-packages/torch/__init__.py", line 3002, in __call__
+2026-12-20T00:27:14.520046411Z     return self.compiler_fn(model_, inputs_, **self.kwargs)
+2026-12-20T00:27:14.520048121Z            ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:14.520049901Z   File "/usr/lib/python3.14/contextlib.py", line 85, in inner
+2026-12-20T00:27:14.520051631Z     return func(*args, **kwds)
+2026-12-20T00:27:14.520053361Z   File "/usr/local/lib/python3.14/dist-packages/vllm/compilation/backends.py", line 1239, in __call__
+2026-12-20T00:27:14.520055101Z     f.write(src)
+2026-12-20T00:27:14.520056871Z     ~~~~~~~^^^^^
+2026-12-20T00:27:14.520071311Z torch._dynamo.exc.BackendCompilerFailed: backend='<vllm.compilation.backends.VllmBackend object at 0x7bcd30e04d70>' raised:
+2026-12-20T00:27:14.520073341Z OSError: [Errno 28] No space left on device
+2026-12-20T00:27:14.520075051Z 
+2026-12-20T00:27:14.520077071Z Set TORCHDYNAMO_VERBOSE=1 for the internal stack trace (please do this especially if you're reporting a bug to PyTorch). For even more developer context, set TORCH_LOGS="+dynamo"
+2026-12-20T00:27:14.520078711Z 
+2026-12-20T00:27:16.900423735Z (APIServer pid=1) INFO 12-20 00:27:16 [utils.py:741] [shutdown] Process manager: send sigterm to process EngineCore
+2026-12-20T00:27:17.207583681Z Traceback (most recent call last):
+2026-12-20T00:27:17.209949634Z   File "/usr/local/bin/vllm", line 10, in <module>
+2026-12-20T00:27:17.209961544Z     sys.exit(main())
+2026-12-20T00:27:17.209985915Z              ~~~~^^
+2026-12-20T00:27:17.209991445Z   File "/usr/local/lib/python3.14/dist-packages/vllm/entrypoints/cli/main.py", line 117, in main
+2026-12-20T00:27:17.209995775Z     args.dispatch_function(args)
+2026-12-20T00:27:17.209999635Z     ~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+2026-12-20T00:27:17.210003505Z   File "/usr/local/lib/python3.14/dist-packages/vllm/entrypoints/cli/serve.py", line 157, in cmd
+2026-12-20T00:27:17.210007375Z     uvloop.run(run_server(args))
+2026-12-20T00:27:17.210011145Z     ~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:17.210014965Z   File "/usr/local/lib/python3.14/dist-packages/uvloop/__init__.py", line 93, in run
+2026-12-20T00:27:17.210018715Z     return __asyncio.run(
+2026-12-20T00:27:17.210022285Z            ~~~~~~~~~~~~~^
+2026-12-20T00:27:17.210025905Z         wrapper(),
+2026-12-20T00:27:17.210029565Z         ^^^^^^^^^^
+2026-12-20T00:27:17.210033155Z     ...<2 lines>...
+2026-12-20T00:27:17.210036635Z         **run_kwargs
+2026-12-20T00:27:17.210040115Z         ^^^^^^^^^^^^
+2026-12-20T00:27:17.210043495Z     )
+2026-12-20T00:27:17.210047135Z     ^
+2026-12-20T00:27:17.210050845Z   File "/usr/lib/python3.14/asyncio/runners.py", line 205, in run
+2026-12-20T00:27:17.210054235Z     return runner.run(main)
+2026-12-20T00:27:17.210057625Z            ~~~~~~~~~~^^^^^^
+2026-12-20T00:27:17.210060795Z   File "/usr/lib/python3.14/asyncio/runners.py", line 128, in run
+2026-12-20T00:27:17.210064925Z     return self._loop.run_until_complete(task)
+2026-12-20T00:27:17.210068585Z            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+2026-12-20T00:27:17.210072105Z   File "uvloop/loop.pyx", line 1514, in uvloop.loop.Loop.run_until_complete
+2026-12-20T00:27:17.210075385Z   File "/usr/local/lib/python3.14/dist-packages/uvloop/__init__.py", line 48, in wrapper
+2026-12-20T00:27:17.210089966Z     return await main
+2026-12-20T00:27:17.210092596Z            ^^^^^^^^^^
+2026-12-20T00:27:17.210095186Z   File "/usr/local/lib/python3.14/dist-packages/vllm/entrypoints/launchers/api_server/entry.py", line 176, in run_server
+2026-12-20T00:27:17.210097516Z     await run_server_worker(listen_address, sock, args, **uvicorn_kwargs)
+2026-12-20T00:27:17.210099726Z   File "/usr/local/lib/python3.14/dist-packages/vllm/entrypoints/launchers/api_server/entry.py", line 190, in run_server_worker
+2026-12-20T00:27:17.210101786Z     async with build_async_engine_client(
+2026-12-20T00:27:17.210103966Z                ~~~~~~~~~~~~~~~~~~~~~~~~~^
+2026-12-20T00:27:17.210106306Z         args,
+2026-12-20T00:27:17.210108646Z         ^^^^^
+2026-12-20T00:27:17.210110886Z         client_config=client_config,
+2026-12-20T00:27:17.210113126Z         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:17.210115536Z     ) as engine_client:
+2026-12-20T00:27:17.210117746Z     ^
+2026-12-20T00:27:17.210120036Z   File "/usr/lib/python3.14/contextlib.py", line 214, in __aenter__
+2026-12-20T00:27:17.210122376Z     return await anext(self.gen)
+2026-12-20T00:27:17.210127036Z            ^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:17.210147596Z   File "/usr/local/lib/python3.14/dist-packages/vllm/entrypoints/launchers/api_server/entry.py", line 60, in build_async_engine_client
+2026-12-20T00:27:17.210150316Z     async with build_async_engine_client_from_engine_args(
+2026-12-20T00:27:17.210152506Z                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+2026-12-20T00:27:17.210154676Z         engine_args,
+2026-12-20T00:27:17.210156746Z         ^^^^^^^^^^^^
+2026-12-20T00:27:17.210158896Z         usage_context=usage_context,
+2026-12-20T00:27:17.210161166Z         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:17.210163296Z         client_config=client_config,
+2026-12-20T00:27:17.210165386Z         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:17.210167426Z     ) as engine:
+2026-12-20T00:27:17.210169586Z     ^
+2026-12-20T00:27:17.210171826Z   File "/usr/lib/python3.14/contextlib.py", line 214, in __aenter__
+2026-12-20T00:27:17.210173936Z     return await anext(self.gen)
+2026-12-20T00:27:17.210176086Z            ^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:17.210178756Z   File "/usr/local/lib/python3.14/dist-packages/vllm/entrypoints/launchers/api_server/entry.py", line 94, in build_async_engine_client_from_engine_args
+2026-12-20T00:27:17.210180966Z     async_llm = AsyncLLM.from_vllm_config(
+2026-12-20T00:27:17.210182996Z         vllm_config=vllm_config,
+2026-12-20T00:27:17.210185277Z     ...<6 lines>...
+2026-12-20T00:27:17.210187627Z         client_index=client_index,
+2026-12-20T00:27:17.210189857Z     )
+2026-12-20T00:27:17.210192377Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/async_llm.py", line 278, in from_vllm_config
+2026-12-20T00:27:17.210194647Z     return cls(
+2026-12-20T00:27:17.210196737Z         vllm_config=vllm_config,
+2026-12-20T00:27:17.210198867Z     ...<9 lines>...
+2026-12-20T00:27:17.210201197Z         client_index=client_index,
+2026-12-20T00:27:17.210203507Z     )
+2026-12-20T00:27:17.210221357Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/async_llm.py", line 206, in __init__
+2026-12-20T00:27:17.210224287Z     self.engine_core = EngineCoreClient.make_async_mp_client(
+2026-12-20T00:27:17.210226427Z                        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+2026-12-20T00:27:17.210228597Z         vllm_config=vllm_config,
+2026-12-20T00:27:17.210230907Z         ^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:17.210233147Z     ...<5 lines>...
+2026-12-20T00:27:17.210235507Z         renderer=renderer,
+2026-12-20T00:27:17.210242997Z         ^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:17.210245367Z     )
+2026-12-20T00:27:17.210247637Z     ^
+2026-12-20T00:27:17.210249887Z   File "/usr/local/lib/python3.14/dist-packages/vllm/tracing/otel.py", line 175, in sync_wrapper
+2026-12-20T00:27:17.210251937Z     return func(*args, **kwargs)
+2026-12-20T00:27:17.210254087Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core_client.py", line 184, in make_async_mp_client
+2026-12-20T00:27:17.210256337Z     return AsyncMPClient(
+2026-12-20T00:27:17.210258477Z         *client_args,
+2026-12-20T00:27:17.210260517Z         renderer=renderer,
+2026-12-20T00:27:17.210264137Z     )
+2026-12-20T00:27:17.210266377Z   File "/usr/local/lib/python3.14/dist-packages/vllm/tracing/otel.py", line 175, in sync_wrapper
+2026-12-20T00:27:17.210268467Z     return func(*args, **kwargs)
+2026-12-20T00:27:17.210270537Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core_client.py", line 1205, in __init__
+2026-12-20T00:27:17.210272577Z     super().__init__(
+2026-12-20T00:27:17.210274747Z     ~~~~~~~~~~~~~~~~^
+2026-12-20T00:27:17.210276867Z         asyncio_mode=True,
+2026-12-20T00:27:17.210278997Z         ^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:17.210281177Z     ...<4 lines>...
+2026-12-20T00:27:17.210283397Z         renderer=renderer,
+2026-12-20T00:27:17.210285457Z         ^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:17.210287618Z     )
+2026-12-20T00:27:17.210289668Z     ^
+2026-12-20T00:27:17.210291878Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core_client.py", line 738, in __init__
+2026-12-20T00:27:17.210295518Z     with launch_core_engines(
+2026-12-20T00:27:17.210297788Z          ~~~~~~~~~~~~~~~~~~~^
+2026-12-20T00:27:17.210299928Z         vllm_config, executor_class, collect_stats, addresses
+2026-12-20T00:27:17.210302038Z         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:17.210304328Z     ) as engine_launch:
+2026-12-20T00:27:17.210306568Z     ^
+2026-12-20T00:27:17.210308908Z   File "/usr/lib/python3.14/contextlib.py", line 148, in __exit__
+2026-12-20T00:27:17.210311018Z     next(self.gen)
+2026-12-20T00:27:17.210313148Z     ~~~~^^^^^^^^^^
+2026-12-20T00:27:17.210315268Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/utils.py", line 1410, in launch_core_engines
+2026-12-20T00:27:17.210317488Z     wait_for_engine_startup(
+2026-12-20T00:27:17.210319648Z     ~~~~~~~~~~~~~~~~~~~~~~~^
+2026-12-20T00:27:17.210321868Z         handshake_socket,
+2026-12-20T00:27:17.210324058Z         ^^^^^^^^^^^^^^^^^
+2026-12-20T00:27:17.210326268Z     ...<4 lines>...
+2026-12-20T00:27:17.210328498Z         launch,
+2026-12-20T00:27:17.210330658Z         ^^^^^^^
+2026-12-20T00:27:17.210332908Z     )
+2026-12-20T00:27:17.210335128Z     ^
+2026-12-20T00:27:17.210337398Z   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/utils.py", line 1494, in wait_for_engine_startup
+2026-12-20T00:27:17.210339668Z     raise RuntimeError(
+2026-12-20T00:27:17.210341948Z     ...<8 lines>...
+2026-12-20T00:27:17.210344268Z     )
+2026-12-20T00:27:17.210346628Z RuntimeError: Engine core initialization failed. See root cause above. Failed core proc(s): {}

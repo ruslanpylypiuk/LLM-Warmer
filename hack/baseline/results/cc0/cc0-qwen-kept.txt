@@ -1,0 +1,30 @@
+copy sync=none files=428 bytes=14678054 seconds=0.116
+total: 510 entries, 428 files, 428 non-empty, 14678054 bytes (14.0 MiB), kinds {'dir': 82, 'file': 428}
+00:11:51 cc0-qwen-kept created
+00:13:22 cc0-qwen-kept Running/True
+total 90.0s pod-setup=2.0 runtime-import=25.4 engine-init=2.8 weight-load=1.7 compile=14.5 engine-init=13.0 engine-other=28.7 ready-wait=1.8
+  log: 2026-12-20T00:13:05.084610072Z (EngineCore pid=108) INFO 12-20 00:13:05 [backends.py:1065] [backbone] Using cache directory: /var/cache/modelwarm/vllm/torch_compile_cache/4b32bde3a8/rank_0_0/backbone for vLLM's torch.compile
+  log: 2026-12-20T00:13:05.084749254Z (EngineCore pid=108) INFO 12-20 00:13:05 [backends.py:1122] [backbone] Dynamo bytecode transform time: 13.31 s
+  log: 2026-12-20T00:13:05.511227890Z (EngineCore pid=108) INFO 12-20 00:13:05 [backends.py:378] [backbone] Compiling a graph for compile range (1, 2048) takes 0.33 s
+  log: 2026-12-20T00:13:16.877352568Z (EngineCore pid=108) INFO 12-20 00:13:16 [model_runner.py:1247] Graph capturing finished in 8 secs, took 0.46 GiB
+  log: 2026-12-20T00:13:19.167980595Z (EngineCore pid=108) INFO 12-20 00:13:19 [core.py:445] init engine (profile, create kv cache, warmup model) took 27.52 s (compilation: 14.49 s)
+== (2) what the start on the kept tree wrote
+added 2 (stale rule ignores 1: dirs, empty files, *.lock; counts 1), content changed 0, mtime only 0, removed 0
+  counts as new: vllm/modelinfos/vllm-model_executor-models-transformers-TransformersForCausalLM.json file 1001
+  ignored: vllm/modelinfos dir 0
+files written outside the volumes since 2026-12-20T00:11:53Z (bytes, path):
+30656 /etc/ld.so.cache
+32 /etc/ld.so.conf.d/00-nvcr-1282634088.conf
+62 /etc/ld.so.conf.d/zz-nvcr-442936486.conf
+127 /etc/nvidia/nvidia-application-profiles-rc.d/10-container.conf
+0 /root/.cache/flashinfer/0.7.6.post1/86/flashinfer_jit.log
+1498 /root/.config/vllm/usage_stats.json
+0 /root/.nv/ComputeCache/.gclock
+8 /root/.nv/ComputeCache/.metadata
+1196 /tmp/vllm_dist_bb2483bb4f7d43a3a9e82c11888bd3cb
+28762 /var/cache/ldconfig/aux-cache
+75 /var/lib/libuuid/clock.txt
+triton 3.8.0 cache dir without TRITON_CACHE_DIR: /root/.triton/cache
+== (3) one request
+request answered: ' Paris. Which of the following statements about Paris is true?\nA. It is'
+added 0 (stale rule ignores 0: dirs, empty files, *.lock; counts 0), content changed 0, mtime only 0, removed 0

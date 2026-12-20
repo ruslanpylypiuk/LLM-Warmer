@@ -1,0 +1,60 @@
+{
+  "pod": "mw-bench/cc0-qwen3-kept",
+  "node": "ip-10-92-1-179",
+  "container": "vllm",
+  "created": "2026-12-20T02:16:19+02:00",
+  "ready": "2026-12-20T02:17:38+02:00",
+  "total": 79000000000,
+  "phases": [
+    {
+      "phase": "scheduling",
+      "duration": 0,
+      "source": "condition PodScheduled"
+    },
+    {
+      "phase": "image-pull",
+      "duration": 0,
+      "source": "event Pulled: image already present"
+    },
+    {
+      "phase": "init",
+      "duration": 0,
+      "source": "initContainerStatuses"
+    },
+    {
+      "phase": "pod-setup",
+      "duration": 2000000000,
+      "source": "remainder until container start"
+    },
+    {
+      "phase": "runtime-import",
+      "duration": 25396886053,
+      "source": "vllm log: first log line"
+    },
+    {
+      "phase": "engine-init",
+      "duration": 2048911000,
+      "source": "vllm log: initializing model"
+    },
+    {
+      "phase": "weight-load",
+      "duration": 1686636000,
+      "source": "vllm log: loading weights, model loading"
+    },
+    {
+      "phase": "engine-init",
+      "duration": 17900000000,
+      "source": "vllm log: cuda graphs, init engine"
+    },
+    {
+      "phase": "engine-other",
+      "duration": 27995393616,
+      "source": "remainder until last engine marker"
+    },
+    {
+      "phase": "ready-wait",
+      "duration": 1972173331,
+      "source": "until condition Ready"
+    }
+  ]
+}

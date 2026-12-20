@@ -1,6 +1,6 @@
 # Phase 0 baseline: where vLLM cold-start time goes
 
-Measured on 14 Dec 2026 (arms a–h), 15 Dec 2026 (arms i and i0, ModelWarm itself) and 16 Dec 2026 (arms j and b2), using `hack/baseline/run.sh` and `mwctl coldstart`. Rerun with `hack/baseline/run.sh <arm> 5`, then summarize with `hack/baseline/summarize.py`.
+Measured on 14 Dec 2026 (arms a–h), 15 Dec 2026 (arms i and i0, ModelWarm itself) 16 Dec 2026 (arms j and b2) and 20 Dec 2026 (arms j3 and b3, the compile cache probe and the two-node test), using `hack/baseline/run.sh` and `mwctl coldstart`. Rerun with `hack/baseline/run.sh <arm> 5`, then summarize with `hack/baseline/summarize.py`.
 
 ## Setup
 
@@ -26,6 +26,8 @@ Measured on 14 Dec 2026 (arms a–h), 15 Dec 2026 (arms i and i0, ModelWarm itse
 | i0 | Arm i with `warm: None` | 3 | **147 s** (147–148) | — | 45.3 s | 102 s |
 | j | Arm i as a user writes it: only the annotation `modelwarm.io/cache` | 5 | **104 s** (104–105) | — | 1.7 s | 102 s |
 | b2 | Arm b again, right after arm j (`run.sh b 3`, results renamed) | 3 | **119 s** (118–119) | — | 14.3 s | 105 s |
+| j3 | Arm j again on 20 Dec, ModelWarm from `main` at `d22d962` (`SAVE_AS=j3 run.sh j 5`) | 5 | **105 s** (105–106) | — | 1.7 s | 103 s |
+| b3 | Arm b again, right after arm j3 (`SAVE_AS=b3 run.sh b 3`) | 3 | **120 s** (119–120) | — | 14.3 s | 106 s |
 
 \* In arm a the download leaves the files in page cache, so loading them reads from RAM.
 
@@ -73,6 +75,118 @@ Arm j is the pod a user would write. Compared with arm i, its manifest has no mo
 **It meets both halves of the MVP pass mark, with nothing to spare.** The median is 104 s (the mark is 104 s or less), with 104, 104, 104, 105 and 105 s. It is 15 s faster than S3 streaming measured the same day, and 16 s faster than arm b on 14 Dec (the mark is 15 s). Kubernetes timestamps have a resolution of one second, so read "15 s" as 14 to 16: by the timestamps in vLLM's own logs, the difference is 14.7 s. The arms did not alternate: the 3 runs of b2 followed the 5 of arm j. Weight loading, the part ModelWarm controls, went from 14.3 s to 1.7 s; nearly all of what is left is imports, compile and engine start.
 
 Checked live on the same node, not a timed run: a pod created while the node was still downloading waited in `ContainerCreating` and started when the download finished.
+
+## Arms j and b again (20 Dec)
+
+Arm j3 is arm j on gpu1 with ModelWarm from `main` at `d22d962`, and arm b3 is arm b right after it, in PR10's order: 5 runs of j3, then 3 of b3, not alternated, so that the two days compare. The page cache was dropped before every run, and in every j3 run the agent's reader read the 15.24 GB in 45.0 s before vLLM asked for it.
+
+**Nothing measurable changed since 16 Dec, and there is still no margin.** Arm j3's median is 105 s (105–106 s), and arm b3's is 120 s (119–120 s). Against PR10's mark, 105 s misses 104 s or less by 1 s, and the lead of 15 s meets 15 s or more with nothing to spare.
+
+- **The second is not in vLLM.** From container start to vLLM's last engine marker, by vLLM's own timestamps, arm j3 took 100.70 s (median, 100.59–101.22 s) and arm j 100.85 s (100.64–101.44 s). Every phase is within 0.2 s of 16 Dec.
+- **It is in the two Kubernetes ends.** Pod creation and the Ready condition have timestamps truncated to the second. The readiness probe, every 1 s, passed 0.59 s (median, 0.03–0.96 s) after vLLM logged `Application startup complete.`, against 0.33 s (0.18–0.60 s) on 16 Dec. `summarize.py` prints this probe lag per arm. A difference of 1 s is the resolution of the measurement, so arm j sits on the mark and falls on either side of it by chance.
+- **By vLLM's timestamps the lead over arm b is 14.6 s** (115.29 s against 100.70 s), and 14.0 s on 16 Dec by the same measure. 12.6 s of it is the weight load. The rest is the streamer's own setup, in `engine-other`.
+- **What limits arm j is vLLM's own start.** ModelWarm's part, the weight load, is 1.7 s: 15.24 GB from page cache. The other 103 s are imports (24.7 s), compile (22.2 s), engine init (23.4 s) and the rest of vLLM's start (28.7 s). No placement of weights shortens them. A margin needs the next parts of the start path. The compile cache took 15 s off this start in CC0 (105 s to 90 s, one run each).
+
+## Compile cache probe (CC0, 20 Dec)
+
+The ten checks that [decision 0003](decisions/0003-compile-cache.md) asks for before any compile cache code. They ran on gpu1 with ModelWarm from `main` at `d22d962`, through `hack/baseline/cc0.sh` (check 9 through `hack/baseline/twonode.sh`). Every engine pod is arm j's pod with the cache root as 0003 designs it: one volume at `/var/cache/modelwarm`, `VLLM_CACHE_ROOT=/var/cache/modelwarm/vllm` and `TRITON_CACHE_DIR=/var/cache/modelwarm/triton`. The volume is a hostPath on the NVMe unless a row says otherwise. Arm f streamed the weights from S3. These pods take them from ModelWarm, because that is where the feature runs. The model path is therefore `/models/<cache>`. The page cache was dropped before each start. A capture is what the agent would do at `ContainersReady`: copy `vllm/torch_compile_cache` and `triton`, hash every file, and sync each file and directory once (`cc0node.py capture`). A kept start gets an unsynced copy of a capture with open modes, as the agent's publish would give it. Logs, traces, inventories and diffs are in `hack/baseline/results/cc0/`.
+
+| Run | Model | Cache root | Total | vLLM `init engine` (compilation) | Trace (Dynamo) |
+|---|---|---|---|---|---|
+| `cc0-qwen-cold` | Qwen2.5-7B-Instruct | empty | 105 s | 42.74 s (22.12 s) | 13.24 s |
+| `cc0-qwen-kept` | Qwen2.5-7B-Instruct | copy of that capture | 90 s | 27.52 s (14.49 s) | 13.31 s |
+| `cc0-qwen-nonroot` | Qwen2.5-7B-Instruct | the same, as uid 1000 in a PSA `restricted` namespace | 93 s (2 s of it the init container) | 27.55 s (14.52 s) | 13.35 s |
+| `cc0-qwen-implvllm` | Qwen2.5-7B-Instruct, `--model-impl=vllm` | empty | 105 s | 42.88 s (22.21 s) | 13.24 s |
+| `cc0-qwen3-cold` | Qwen3-8B | empty | 108 s | 46.53 s (20.97 s) | 5.72 s |
+| `cc0-qwen3-kept`, `-kept2` | Qwen3-8B | copy of that capture | 79 s, 79 s | 17.90 s, 17.92 s (0.24 s) | none, loaded |
+| `cc0-qwen-readonly` | Qwen2.5-7B-Instruct at `/models/other` | read-only copy of the Qwen2.5 capture | failed after 82 s | | |
+| `cc0-qwen-small` | Qwen2.5-7B-Instruct | an 8 MiB tmpfs | failed after 87 s | | |
+
+One run per row, two for the kept Qwen3 start, which repeated to 0.02 s. The totals of cold and kept starts are as close to arm j and arm f as the baseline's own spread: 105 s against arm j's 104 s, and 15 s saved against arm f's 16 s.
+
+**(1) The tree is 14 MiB for Qwen2.5 and 30 MiB for Qwen3, in about 430 files.** Kinds are directories and regular files only.
+
+| Model | Files | Bytes | Of which |
+|---|---|---|---|
+| Qwen2.5-7B-Instruct (Transformers backend, no ahead-of-time file) | 429 | 14.0 MiB | `triton/`: 393 files, 9.1 MiB, 49 kernels of 8 files each and one launcher `.so`. `torch_compile_cache/<hash>/rank_0_0/`: `backbone/` 2 files (`computation_graph.py`, `cache_key_factors.json`), `inductor_cache/` 33 files, 4.3 MiB (14 kernel `.py`, 10 `.best_config`, 3 `.kernel_perf`, 3 `fxgraph` and 3 `aotautograd` entries). `vllm/modelinfos/`: 1 file of 1 KB. |
+| Qwen3-8B (vLLM's own class, ahead-of-time path) | 420 | 29.5 MiB | `triton/`: 393 files, 13.9 MiB. `torch_compile_cache/<hash>/rank_0_0/backbone/`: the same 2 files, and no `inductor_cache`. `torch_compile_cache/torch_aot_compile/<64 hex>/`: `rank_0_0/model`, 9.4 MiB, and `inductor_cache/` with 23 files, 5.6 MiB. `vllm/modelinfos/`: 1 file. |
+
+- **No `vllm_compile_cache.py` and no `transformed_code.py` on either path,** and no `locks/` directory after a cold start.
+- **`vllm/modelinfos/` is outside the two captured subtrees.** It caches the model class's inspection, 1 KB, and every start rewrites it.
+- **The engine also writes outside its volumes.** In the image filesystem, each start wrote `/root/.config/vllm/usage_stats.json`, `/tmp/vllm_dist_<id>`, CUDA's `/root/.nv/ComputeCache/.metadata` (8 bytes, no kernels) and an empty `/root/.cache/flashinfer/0.7.6.post1/86/flashinfer_jit.log`. None is compiled code. FlashInfer's directory is under `HOME`, not under `VLLM_CACHE_ROOT`.
+- **Moving the cache root does not change vLLM's hash.** `cc0-qwen-cold` hashed to `4b32bde3a8`, arm j's hash, though arm j kept its caches at other paths.
+
+**(2) A start on a kept tree writes nothing in the two captured subtrees.** Diffs of the whole root before the start and at Ready:
+
+- Qwen2.5, as root and as uid 1000: one new file, `vllm/modelinfos/<class>.json`, outside the subtrees. No lock file, and no other new or changed file.
+- Qwen3: the same file and the empty directory `vllm/dummy_cache`, as the source predicts.
+
+**(3) A request adds nothing.** One completion request of 16 tokens changed no file under the root, on the cold and on the kept pod of both models. vLLM compiles its sampler kernels before Ready. The Triton cache's modification times show 21 Inductor kernels during the compile, then 25 of vLLM's own kernels (sampling, penalties, input preparation) between the profiling run and the CUDA graph capture, then `_topk_topp_kernel` and `_gumbel_sample_kernel` in the warm-up after the capture.
+
+**What the 7.5 s outside the compile phase is.** It is those 27 kernels of vLLM's own, compiled by Triton on first use, attributed by the modification times above:
+
+| Stretch of the start (Qwen2.5) | Cold | Kept | Saved | Triton kernels compiled in it, cold |
+|---|---|---|---|---|
+| End of the compile and profiling run to the end of CUDA graph capture | 13.47 s | 10.60 s | 2.9 s | 25 of vLLM's own, from 00:09:36.6 to 00:09:40.6 |
+| From there to the end of engine init, the warm-up | 7.02 s | 2.29 s | 4.7 s | 2, the last at 00:09:54.1 |
+
+The kept tree holds them, because Triton writes them into `TRITON_CACHE_DIR`. The time per kernel is inferred from the gaps, not timed.
+
+**(4) The ahead-of-time path skips the trace, and saves 29 s a start on Qwen3-8B.** The kept starts log `Directly load AOT compilation from path .../torch_aot_compile/<64 hex>/rank_0_0/model`, have no Dynamo line, and spend 0.24 s in compilation instead of 20.97 s. The start goes from 108 s to 79 s, where Qwen2.5 goes from 105 s to 90 s and still traces for 13.3 s. `--model-impl=vllm` does not put Qwen2.5 on that path. vLLM resolves `Qwen2ForCausalLM`, still writes the Transformers backend's model info, traces for the same 13.24 s and writes no ahead-of-time file. The flag only changes vLLM's hash, to `605f6d5b0f`. The same run set `TORCHINDUCTOR_CACHE_DIR` in the pod. vLLM overwrote it: the directory it named was created and stayed empty, and every Inductor file went to `rank_0_0/inductor_cache`.
+
+**(5) The engine accepts a tree it does not own.** `cc0-qwen-nonroot` ran as uid 1000 with `runAsNonRoot`, no capabilities and `RuntimeDefault` seccomp, in a namespace that enforces PSA `restricted`, with `HOME=/tmp`. PSA `restricted` forbids a hostPath, so its root was an `emptyDir` that a root process on the node filled while an init container waited, as the agent would fill the pod's volume: files owned by root, directories `0777`, files `0666`. It hit: the graph compiled in 0.32 s and `init engine` took 27.55 s, as the kept start as root did.
+
+**(6) The capture takes 0.2 s.** `cc0.sh copytime` copied the Qwen2.5 tree (428 files, 14.0 MiB) with a sha256 of each file, from the pod's root on NVMe to NVMe, 5 times per mode, alternating:
+
+| Sync | Median of 5 | Range |
+|---|---|---|
+| None | 0.059 s | 0.058–0.059 s |
+| One `syncfs` of the destination | 0.071 s | 0.070–0.073 s |
+| One `fsync` per file and per directory, as designed | 0.180 s | 0.171–0.183 s |
+| The same, after the page cache was dropped | 0.254 s | one run |
+
+The Qwen3 capture took 0.201 s for 419 files and 29.5 MiB. The sync per file is bound by the NVMe's flush latency, about 0.24 ms for each of the 510 syncs. `syncfs` is cheaper here, but it flushes the whole filesystem, so a capture during a model fetch would wait on the fetch's dirty pages. The same copy into an `emptyDir` on the root EBS with one `syncfs` took 1.02 s.
+
+**(7) A read-only root fails a start whose hash it does not hold.** `cc0-qwen-readonly` mounted a copy of the Qwen2.5 capture read-only, with the model at `/models/other`, so the hash was `9b2a544b8f`. vLLM logged `Error saving model info cache` (`EROFS` on `modelinfos`) and went on, then failed at `os.makedirs` of `.../torch_compile_cache/9b2a544b8f` with `[Errno 30] Read-only file system`. The engine did not start and the pod ended `Failed` after 82 s.
+
+**(8) A full volume fails the start.** `cc0-qwen-small` had an 8 MiB tmpfs as its root. The graph compiled (7.89 s), then vLLM raised `[Errno 28] No space left on device` from `vllm/compilation/backends.py` line 1239, the engine failed, and the container exited 1, 87 s after it started. vLLM does not fall back to running without the cache.
+
+**(9) Two replicas of one Deployment share the hash.** See [the two-node test](#two-gpu-nodes-20-dec).
+
+**(10) The agent container reads both files.** An ephemeral container in the agent pod on gpu1 read them through the agent process's root (`cc0.sh nvidia`). The agent is privileged, requests no GPU, and has no `NVIDIA_VISIBLE_DEVICES`. `/proc/driver/nvidia/version` reads `NVRM version: NVIDIA UNIX Open Kernel Module for x86_64 620.70.10`, so the major version is 620. `/proc/driver/nvidia/gpus/0000:00:1e.0/information` reads `Model: NVIDIA A10G`.
+
+**Triton's default directory in the image is `/root/.triton/cache`.** Triton 3.8.0 in `vllm/vllm-openai:v0.35.0` gives `knobs.cache.dir` that value with `TRITON_CACHE_DIR` unset.
+
+## Two GPU nodes (20 Dec)
+
+Phase 1's two-node test ([PLAN.md](PLAN.md), PR6), on two g5.2xlarge nodes. gpu1 held ModelCache `mw-bench/qwen`, Ready. gpu2 was a new spot node with an empty NVMe and, for the first run, no vLLM image. A Deployment of 2 replicas asked for the model with the annotation alone, as arm j does. Each replica takes a whole GPU, so one fits on each node. ModelWarm ran from `main` at `d22d962`. Rerun with `hack/baseline/twonode.sh newnode` or `untainted`. The timelines, traces and logs are in `hack/baseline/results/twonode-*`.
+
+**A new node joins tainted, warms, and loses the taint when it is Ready (`newnode`).** One patch gave gpu2 the label that the cache selects and the taint `modelwarm.io/warming:NoSchedule`, as a node that Karpenter's `startupTaints` creates arrives with both.
+
+| Time | What happened |
+|---|---|
+| 00:39:35 | gpu2 labelled and tainted. The Deployment created |
+| 00:39:41 | gpu2 `Fetching`, taint kept. The second replica `Pending`: `0/3 nodes are available: 1 Insufficient nvidia.com/gpu, 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint(s)` |
+| 00:41:21 | The first replica Ready on gpu1, 105 s after creation |
+| 00:41:56 | gpu2's fetch complete: 15.24 GB from Hugging Face in 140.9 s |
+| 00:41:57 | The controller removed the taint. The ready label was on gpu2 by the next poll, 1 s later |
+| 00:41:58 | The second replica scheduled on gpu2. The mount started the warm reader |
+| 00:42:45 | The reader finished, 44.1 s of reading |
+| 00:43:37 | The second replica Ready, 241 s after creation and 99 s after it was scheduled, weight load 1.72 s |
+
+The ready label ended on both GPU nodes and not on the server. Both replicas hashed to `4b32bde3a8`, and their `cache_key_factors.json` files were equal, which settles CC0 check (9).
+
+**A taint that comes before the cache's selector is removed at once (`untainted`).** The first run tainted gpu2 a second before the cache's selector matched it. The controller removed the taint in that second, as it does for a node that no cache targets. The second replica was scheduled on gpu2 while gpu2 downloaded, and its start shows what a cold node costs:
+
+| Replica | Node | Total | Wait | Image pull | Weight load | The rest |
+|---|---|---|---|---|---|---|
+| first, both runs | gpu1, warm | 105 s | none | present | 1.7 s | 103 s |
+| second, `newnode` | gpu2, new, image present | 241 s | 141 s `Pending` while gpu2 fetched | present | 1.7 s | 98 s |
+| second, `untainted` | gpu2, new, no image | 548 s | 126 s in `ContainerCreating` for the fetch | 251 s | 44.6 s | 127 s |
+
+- **The mount waited for the fetch.** The agent's `NodePublishVolume` held the request for 120 s, the kubelet's deadline, and failed with `DeadlineExceeded`. The retry succeeded when the fetch completed at 127.6 s.
+- **The image pull came after the mount.** The kubelet mounts volumes before it pulls images, so the fetch and the 9.3 GiB pull ran one after the other.
+- **The warm came too late.** The reader pod was created at the mount, at 00:31:26, but its container started at 00:35:59, one second after the engine's image pull ended. vLLM then read the weights from disk while the reader did. The cause of the wait is not established. The reader's image was on the node, so it was not a pull. The kubelet or containerd serializing behind the large pull is the likely cause (inferred).
 
 ## Why the local disk lost to S3
 

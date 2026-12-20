@@ -12,9 +12,10 @@
 # Before every run the node's page cache is dropped, so arm c reads from disk, not RAM.
 # Arms i, i0 and j need ModelWarm installed and the ModelCache Ready on the GPU node.
 # Usage: hack/baseline/run.sh <arm a-h|i|i0|j> [runs=5]       results: hack/baseline/results/<arm>-<run>.json
+# A rerun keeps the old results under another name: SAVE_AS=j3 hack/baseline/run.sh j 5 writes results/j3-<run>.json.
 set -euo pipefail
 cd "$(dirname "$0")"
-ARM=$1 RUNS=${2:-5}
+ARM=$1 RUNS=${2:-5} SAVE_AS=${SAVE_AS:-$1}
 need_bucket() { BUCKET=${BUCKET:?set BUCKET to the in-region bucket holding the staged model}; }
 export AWS_REGION=us-east-1
 GPU_ID=$(terraform -chdir="$HOME/work/ruslan-playground-vms/infra" output -json gpu_node_ids | python3 -c 'import sys,json;print(json.load(sys.stdin)["gpu1"])')
@@ -89,11 +90,11 @@ for RUN in $(seq 1 "$RUNS"); do
     kubectl -n "$NS" logs "$POD" --tail=30 >&2 || true
     exit 1
   fi
-  "$MWCTL" coldstart -n "$NS" -o json "pod/$POD" > "results/$ARM-$RUN.json"
-  kubectl -n "$NS" logs "$POD" --timestamps > "results/$ARM-$RUN.log"
+  "$MWCTL" coldstart -n "$NS" -o json "pod/$POD" > "results/$SAVE_AS-$RUN.json"
+  kubectl -n "$NS" logs "$POD" --timestamps > "results/$SAVE_AS-$RUN.log"
   # The agent's warm decisions for this pod and the reader's timing: when it started, and how long it read.
   case $ARM in i|i0|j) kubectl -n modelwarm-system logs ds/modelwarm-agent -c agent --since-time="$STARTED" --timestamps \
-    | grep -E 'warm (started|skipped|finished|failed)|published' > "results/$ARM-$RUN.warm.log" || true ;; esac
-  python3 -c 'import json,sys;t=json.load(open(sys.argv[1]));print(sys.argv[2], "total %.1fs" % (t["total"]/1e9), " ".join("%s=%.1f" % (p["phase"], p["duration"]/1e9) for p in t["phases"] if p["duration"]))' "results/$ARM-$RUN.json" "$POD"
+    | grep -E 'warm (started|skipped|finished|failed)|published' > "results/$SAVE_AS-$RUN.warm.log" || true ;; esac
+  python3 -c 'import json,sys;t=json.load(open(sys.argv[1]));print(sys.argv[2], "total %.1fs" % (t["total"]/1e9), " ".join("%s=%.1f" % (p["phase"], p["duration"]/1e9) for p in t["phases"] if p["duration"]))' "results/$SAVE_AS-$RUN.json" "$POD"
 done
 kubectl -n "$NS" delete pod -l "app in (modelwarm-baseline,modelwarm-warmer)" --wait=false >/dev/null 2>&1 || true
