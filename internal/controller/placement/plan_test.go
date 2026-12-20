@@ -25,15 +25,17 @@ var gpu = map[string]string{"gpu": "true"}
 
 type world struct {
 	// src is where nodes fetch from, the mirror when empty.
-	src    v1alpha1.FetchSource
-	nodes  []corev1.Node
-	caches []v1alpha1.ModelCache
-	revs   []v1alpha1.ModelRevision
-	ncs    []v1alpha1.NodeCache
+	src v1alpha1.FetchSource
+	// reserve is the disk reserve percent, none when zero.
+	reserve int
+	nodes   []corev1.Node
+	caches  []v1alpha1.ModelCache
+	revs    []v1alpha1.ModelRevision
+	ncs     []v1alpha1.NodeCache
 }
 
 func (w world) plan() Changes {
-	return Plan(cmp.Or(w.src, v1alpha1.SourceMirror), w.nodes, w.caches, w.revs, w.ncs, t0)
+	return Plan(cmp.Or(w.src, v1alpha1.SourceMirror), w.reserve, w.nodes, w.caches, w.revs, w.ncs, t0)
 }
 
 // node is a node whose kubelet is Ready.
@@ -205,7 +207,7 @@ func TestPlan(t *testing.T) {
 			},
 		},
 		{
-			name: "a node without room is skipped, and unknown free space counts as room",
+			name: "with no disk reserve, a node without room is skipped, and unknown free space counts as room",
 			w: world{
 				nodes:  []corev1.Node{node("full", gpu), node("roomy", gpu), node("unreported", gpu), node("new", gpu)},
 				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
@@ -263,6 +265,38 @@ func TestPlan(t *testing.T) {
 			want: summary{
 				Specs:    map[string]string{},
 				Statuses: map[string]string{"team-a/qwen": "1/0/1/0 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "the disk reserve is not room",
+			w: world{
+				// 20% of each node's 1000 GB is reserved, so r1 (10 GB) needs 210 GB free.
+				reserve: 20,
+				nodes:   []corev1.Node{node("exact", gpu), node("short", gpu), node("enough", gpu)},
+				caches:  []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+				revs:    []v1alpha1.ModelRevision{revision("r1", 10*gb)},
+				ncs:     []v1alpha1.NodeCache{nodeCache("exact", 10*gb), nodeCache("short", 210*gb-1), nodeCache("enough", 210*gb)},
+			},
+			want: summary{
+				Specs:    map[string]string{"enough": "r1"},
+				Statuses: map[string]string{"team-a/qwen": "1/0/0/0 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "a node inside the disk reserve keeps what it holds and takes nothing new",
+			w: world{
+				reserve: 20,
+				nodes:   []corev1.Node{node("a", labelled(gpu, "r1"))},
+				caches:  []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu), cache("team-a", "next", "r2", 4, gpu)},
+				revs:    []v1alpha1.ModelRevision{revision("r1", 100*gb), revision("r2", gb)},
+				ncs:     []v1alpha1.NodeCache{nodeCache("a", 50*gb, ready("r1"))},
+			},
+			want: summary{
+				Specs: map[string]string{},
+				Statuses: map[string]string{
+					"team-a/qwen": "1/1/0/0 Ready=True/Ready",
+					"team-a/next": "0/0/0/0 Ready=False/NoNodes",
+				},
 			},
 		},
 		{
@@ -665,7 +699,7 @@ func TestAgentTimeout(t *testing.T) {
 		t.Errorf("Recheck = %v, want %v", ch.Recheck, want)
 	}
 
-	ch = Plan(v1alpha1.SourceMirror, w.nodes, w.caches, w.revs, w.ncs, t0.Add(AgentTimeout))
+	ch = Plan(v1alpha1.SourceMirror, w.reserve, w.nodes, w.caches, w.revs, w.ncs, t0.Add(AgentTimeout))
 	if s := summarize(ch); s.Specs["b"] != "r1" || s.Statuses["team-a/qwen"] != "1/0/0/0 Ready=False/Warming" {
 		t.Errorf("after the timeout got %+v, want b placed and a not counted", s)
 	}
@@ -838,7 +872,7 @@ func TestConvergedClusterGetsNoWrites(t *testing.T) {
 		w.caches[i].Status.Conditions = []metav1.Condition{s.Ready}
 		w.caches[i].Status.ReadyAt = s.ReadyAt
 	}
-	ch := Plan(v1alpha1.SourceMirror, w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour))
+	ch := Plan(v1alpha1.SourceMirror, w.reserve, w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour))
 	if !reflect.DeepEqual(ch, Changes{}) {
 		t.Errorf("a converged cluster got writes: %+v", summarize(ch))
 	}
@@ -1140,7 +1174,7 @@ func TestCompileCacheConvergesAndOptsOut(t *testing.T) {
 		t.Fatalf("compileNamespaces = %v, want [team-a]", got)
 	}
 	apply(ch)
-	if ch := Plan(v1alpha1.SourceMirror, w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour)); !reflect.DeepEqual(ch, Changes{}) {
+	if ch := Plan(v1alpha1.SourceMirror, w.reserve, w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour)); !reflect.DeepEqual(ch, Changes{}) {
 		t.Errorf("a converged cluster got writes: %+v", ch)
 	}
 
