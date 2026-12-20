@@ -1,16 +1,27 @@
 // Package csi is the agent's CSI node plugin. It hands a pod a complete revision from the node store as a read-only
 // bind mount, if the pod's namespace may use that revision on this node, and reads which revisions pods mount from the
 // kernel's mount table, so nothing is counted in memory and an agent restart loses nothing.
+//
+// It also hands a pod whose namespace opted in a private compile cache volume (docs/decisions/0003-compile-cache.md):
+// a read-write ext4 filesystem in a sparse file of a fixed size, the cap, mounted through a loop device. On disk:
+//
+//	scratch/<pod UID>/pod          the pod, the revision, the key and the target, as the kubelet gave them
+//	scratch/<pod UID>/volume.img   the filesystem
+//
+// The mount table says whether a volume is published, and the pod file which target it is for.
 package csi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"net"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/compilekey"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/store"
 )
@@ -43,6 +55,9 @@ const (
 type Mounter interface {
 	// BindReadOnly bind-mounts source onto target, read-only, nosuid and nodev.
 	BindReadOnly(source, target string) error
+	// MountNewVolume formats image, an empty sparse file, as ext4 and mounts it on target, nosuid and nodev, with its
+	// root writable by every user. The loop device it goes through is released at the last unmount.
+	MountNewVolume(image, target string) error
 	Unmount(target string) error
 	// MountInfo returns /proc/self/mountinfo.
 	MountInfo() ([]byte, error)
@@ -50,7 +65,10 @@ type Mounter interface {
 
 // PodInfo is the pod a volume is published for.
 type PodInfo struct {
-	Namespace, Name, UID, ServiceAccount string
+	Namespace      string `json:"namespace"`
+	Name           string `json:"name"`
+	UID            string `json:"uid"`
+	ServiceAccount string `json:"serviceAccount"`
 }
 
 // Warmer is told of every successful publish, including a repeated one, so it must be idempotent. It runs before
@@ -75,7 +93,9 @@ type Config struct {
 	StoreDir string
 	// KubeletDir is the kubelet's root dir, mounted at the same path in the agent. Targets lie in its pods/ dir.
 	KubeletDir string
-	Version    string
+	// CompileVolumeBytes is the size of each compile cache volume. 0 refuses every read-write volume.
+	CompileVolumeBytes int64
+	Version            string
 }
 
 // Server is the Identity and Node service. Publishing a revision holds the store's lock on it, and so does removing
@@ -105,6 +125,9 @@ func New(st *store.Store, nodes client.Reader, m Mounter, w Warmer, notify func(
 // Serve answers on a unix socket until ctx ends.
 func (s *Server) Serve(ctx context.Context, socket string) error {
 	if err := os.Remove(socket); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := s.sweepScratch(); err != nil {
 		return err
 	}
 	lis, err := net.Listen("unix", socket)
@@ -187,12 +210,15 @@ func (s *Server) publish(ctx context.Context, req *csi.NodePublishVolumeRequest,
 		return status.Errorf(codes.InvalidArgument, "target_path %q is not under %s", target, s.podsDir())
 	case req.GetVolumeCapability().GetMount() == nil:
 		return status.Error(codes.InvalidArgument, "only filesystem volumes are supported")
-	case !req.GetReadonly():
-		return status.Error(codes.InvalidArgument, "model volumes are read-only: set readOnly: true on the csi volume")
+	case pod.Namespace == "":
+		return status.Errorf(codes.PermissionDenied, "the request names no pod namespace; the %s CSIDriver needs podInfoOnMount: true", DriverName)
 	}
 	rev, err := manifest.ParseRevisionName(req.GetVolumeContext()[attrRevision])
 	if err != nil {
 		return status.Errorf(codes.InvalidArgument, "volume attribute %q: %v", attrRevision, err)
+	}
+	if !req.GetReadonly() {
+		return s.publishCompile(ctx, req, rev, pod)
 	}
 	// Checked before the revision is looked at, so a namespace learns nothing about revisions it may not use.
 	if err := s.authorize(ctx, rev, pod.Namespace); err != nil {
@@ -231,22 +257,30 @@ func (s *Server) mountLocked(ctx context.Context, rev manifest.RevisionName, ns,
 }
 
 func (s *Server) authorize(ctx context.Context, rev manifest.RevisionName, ns string) error {
-	if ns == "" {
-		return status.Errorf(codes.PermissionDenied, "the request names no pod namespace; the %s CSIDriver needs podInfoOnMount: true", DriverName)
+	r, err := s.nodeRevision(ctx, rev)
+	if err != nil {
+		return err
 	}
+	if !slices.Contains(r.AuthorizedNamespaces, ns) {
+		return status.Errorf(codes.PermissionDenied, "namespace %s may not mount revision %s on node %s", ns, rev, s.cfg.NodeName)
+	}
+	return nil
+}
+
+// nodeRevision returns this node's NodeCache.spec entry for rev, or an empty one when the spec does not name rev.
+func (s *Server) nodeRevision(ctx context.Context, rev manifest.RevisionName) (v1alpha1.NodeRevision, error) {
 	var nc v1alpha1.NodeCache
 	if err := s.nodes.Get(ctx, client.ObjectKey{Name: s.cfg.NodeName}, &nc); err != nil {
 		if apierrors.IsNotFound(err) {
-			return status.Errorf(codes.PermissionDenied, "node %s has no NodeCache", s.cfg.NodeName)
+			return v1alpha1.NodeRevision{}, status.Errorf(codes.PermissionDenied, "node %s has no NodeCache", s.cfg.NodeName)
 		}
-		return status.Errorf(codes.Unavailable, "read NodeCache %s: %v", s.cfg.NodeName, err)
+		return v1alpha1.NodeRevision{}, status.Errorf(codes.Unavailable, "read NodeCache %s: %v", s.cfg.NodeName, err)
 	}
-	for _, r := range nc.Spec.Revisions {
-		if r.Name == rev.String() && slices.Contains(r.AuthorizedNamespaces, ns) {
-			return nil
-		}
+	i := slices.IndexFunc(nc.Spec.Revisions, func(r v1alpha1.NodeRevision) bool { return r.Name == rev.String() })
+	if i < 0 {
+		return v1alpha1.NodeRevision{}, nil
 	}
-	return status.Errorf(codes.PermissionDenied, "namespace %s may not mount revision %s on node %s", ns, rev, s.cfg.NodeName)
+	return nc.Spec.Revisions[i], nil
 }
 
 // bind mounts dir on target unless it is there already. The caller holds the revision's lock.
@@ -312,8 +346,168 @@ func (s *Server) unpublish(req *csi.NodeUnpublishVolumeRequest) error {
 	if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return status.Error(codes.Internal, err.Error())
 	}
+	// Any target of the pod may be its compile cache volume's, and the request does not say.
+	dir := s.scratchDir(target)
+	if rec, err := readRecord(dir); err != nil || rec.Target == target {
+		if err := os.RemoveAll(dir); err != nil {
+			return status.Error(codes.Internal, err.Error())
+		}
+	}
 	s.notify()
 	return nil
+}
+
+// volumeRecord is scratch/<pod UID>/pod: what a compile cache volume was published for, as the kubelet gave it.
+type volumeRecord struct {
+	PodInfo
+	Revision   string `json:"revision"`
+	CompileKey string `json:"compileKey"`
+	Target     string `json:"target"`
+}
+
+// publishCompile gives a pod its compile cache volume, in the order of 0003: the mount table first, so that a repeated
+// call changes nothing under an engine that may already write, then the opt-in, then a new volume. Nothing is copied
+// in yet, as no tree exists before CC5a, so every volume starts empty.
+func (s *Server) publishCompile(ctx context.Context, req *csi.NodePublishVolumeRequest, rev manifest.RevisionName, pod PodInfo) error {
+	key, ok := req.GetVolumeContext()[compilekey.Attribute]
+	if !ok {
+		return status.Errorf(codes.InvalidArgument, "model volumes are read-only: set readOnly: true on the csi volume, or the %q attribute on a compile cache volume", compilekey.Attribute)
+	}
+	if _, err := compilekey.ParseKey(key); err != nil {
+		return status.Errorf(codes.InvalidArgument, "volume attribute %q: %v", compilekey.Attribute, err)
+	}
+	switch {
+	case s.cfg.CompileVolumeBytes == 0:
+		return status.Errorf(codes.FailedPrecondition, "the compile cache is off on node %s", s.cfg.NodeName)
+	case pod.ServiceAccount == "":
+		return status.Errorf(codes.PermissionDenied, "the request names no service account; the %s CSIDriver needs podInfoOnMount: true", DriverName)
+	}
+	target := req.GetTargetPath()
+	s.targets.Lock()
+	defer s.targets.Unlock()
+	// Past this point an unpublish of the target waits for the publish. One that came first may have run already.
+	if ctx.Err() != nil {
+		return status.FromContextError(ctx.Err()).Err()
+	}
+	t, err := s.mounts()
+	if err != nil {
+		return status.Error(codes.Internal, err.Error())
+	}
+	if e, ok := t.at(target); ok {
+		if e.isCompileVolume() {
+			return nil
+		}
+		return status.Errorf(codes.AlreadyExists, "%s already holds another mount", target)
+	}
+	r, err := s.nodeRevision(ctx, rev)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(r.CompileNamespaces, pod.Namespace) {
+		return status.Errorf(codes.PermissionDenied, "namespace %s has not opted in to the compile cache of revision %s on node %s: no ModelCache of the revision there says compileCache: Capture",
+			pod.Namespace, rev, s.cfg.NodeName)
+	}
+	dir := s.scratchDir(target)
+	if rec, err := readRecord(dir); err == nil && rec.Target != target {
+		if e, ok := t.at(rec.Target); ok && e.isCompileVolume() {
+			return status.Errorf(codes.AlreadyExists, "pod %s/%s already has a compile cache volume", pod.Namespace, pod.Name)
+		}
+	}
+	// What an earlier attempt left is never reused: the volume it made was never mounted, so no engine wrote to it.
+	if err := os.RemoveAll(dir); err != nil {
+		return status.Error(codes.Internal, err.Error())
+	}
+	if err := s.newVolume(dir, volumeRecord{PodInfo: pod, Revision: rev.String(), CompileKey: key, Target: target}); err != nil {
+		if rmErr := os.RemoveAll(dir); rmErr != nil {
+			s.log.Error(rmErr, "remove the scratch of a volume that was not mounted", "dir", dir)
+		}
+		return status.Error(codes.Internal, err.Error())
+	}
+	return nil
+}
+
+const (
+	recordName = "pod"
+	volumeName = "volume.img"
+)
+
+// newVolume writes the record, then a sparse file of the cap's size, and mounts a new filesystem in that file on the
+// record's target. Neither file is synced: a crash loses only a volume that no engine has written to, and the next
+// publish starts over.
+func (s *Server) newVolume(dir string, rec volumeRecord) error {
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, recordName), b, 0o600); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, volumeName), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	err = f.Truncate(s.cfg.CompileVolumeBytes)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(rec.Target, 0o750); err != nil {
+		return err
+	}
+	return s.mounter.MountNewVolume(filepath.Join(dir, volumeName), rec.Target)
+}
+
+func readRecord(dir string) (volumeRecord, error) {
+	var rec volumeRecord
+	b, err := os.ReadFile(filepath.Join(dir, recordName))
+	if err != nil {
+		return rec, err
+	}
+	return rec, json.Unmarshal(b, &rec)
+}
+
+// sweepScratch deletes the scratch of every compile cache volume that is not mounted, as one whose unpublish an agent
+// restart cut short. It runs before the plugin serves, so no publish is under way. A volume's loop device needs no
+// release here: the kernel releases it at its last unmount, or when the process that attached it exits unmounted.
+func (s *Server) sweepScratch() error {
+	root := s.scratchRoot()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return err
+	}
+	t, err := s.mounts()
+	if err != nil {
+		return err
+	}
+	dirs, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	for _, d := range dirs {
+		dir := filepath.Join(root, d.Name())
+		if rec, err := readRecord(dir); err == nil {
+			if e, ok := t.at(rec.Target); ok && e.isCompileVolume() {
+				continue
+			}
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			return err
+		}
+		s.log.Info("removed the scratch of an unmounted compile cache volume", "dir", dir)
+	}
+	return nil
+}
+
+func (s *Server) scratchRoot() string { return filepath.Join(s.cfg.StoreDir, "scratch") }
+
+// scratchDir is the scratch of the pod whose volume target is. Every target is <kubelet>/pods/<pod UID>/volumes/...
+func (s *Server) scratchDir(target string) string {
+	uid, _, _ := strings.Cut(strings.TrimPrefix(target, s.podsDir()+"/"), "/")
+	return filepath.Join(s.scratchRoot(), uid)
 }
 
 func (s *Server) podsDir() string { return path.Join(s.cfg.KubeletDir, "pods") }

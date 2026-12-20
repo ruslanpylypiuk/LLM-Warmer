@@ -102,4 +102,4 @@ release-check:
 
 helm-lint:
 	helm lint charts/modelwarm
-	helm lint charts/modelwarm --set metrics.podMonitor.enabled=true,metrics.dashboard.enabled=true,coldstart.readLogs=false
+	helm lint charts/modelwarm --set metrics.podMonitor.enabled=true,metrics.dashboard.enabled=true,coldstart.readLogs=false,compileCache.enabled=true

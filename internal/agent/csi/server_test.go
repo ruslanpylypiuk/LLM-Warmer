@@ -30,12 +30,17 @@ const node = "gpu-node-1"
 
 // fakeKernel keeps a mount table and serves it as mountinfo, as the kernel would after each call.
 type fakeKernel struct {
-	table mountTable
-	binds int
+	table   mountTable
+	binds   int
+	volumes int
+	// failVolume, when set, is what MountNewVolume returns.
+	failVolume error
 }
 
+const disk = "/dev/nvme0n1p1"
+
 func newFakeKernel() *fakeKernel {
-	return &fakeKernel{table: mountTable{{dev: "259:1", root: "/", mountPoint: "/"}}}
+	return &fakeKernel{table: mountTable{{dev: "259:1", root: "/", mountPoint: "/", source: disk}}}
 }
 
 func (k *fakeKernel) BindReadOnly(source, target string) error {
@@ -44,7 +49,19 @@ func (k *fakeKernel) BindReadOnly(source, target string) error {
 		return fmt.Errorf("no filesystem holds %s", source)
 	}
 	k.binds++
-	k.table = append(k.table, mountEntry{dev: dev, root: root, mountPoint: target, readOnly: true})
+	k.table = append(k.table, mountEntry{dev: dev, root: root, mountPoint: target, readOnly: true, source: disk})
+	return nil
+}
+
+func (k *fakeKernel) MountNewVolume(image, target string) error {
+	if k.failVolume != nil {
+		return k.failVolume
+	}
+	if _, err := os.Stat(image); err != nil {
+		return err
+	}
+	k.volumes++
+	k.table = append(k.table, mountEntry{dev: fmt.Sprintf("7:%d", k.volumes), root: "/", mountPoint: target, source: fmt.Sprintf("/dev/loop%d", k.volumes)})
 	return nil
 }
 
@@ -65,7 +82,7 @@ func (k *fakeKernel) MountInfo() ([]byte, error) {
 		if e.readOnly {
 			opts = "ro,nosuid,nodev,relatime"
 		}
-		fmt.Fprintf(&b, "%d 1 %s %s %s %s shared:1 - ext4 /dev/nvme0n1p1 rw\n", i+1, e.dev, e.root, e.mountPoint, opts)
+		fmt.Fprintf(&b, "%d 1 %s %s %s %s shared:1 - ext4 %s rw\n", i+1, e.dev, e.root, e.mountPoint, opts, e.source)
 	}
 	return []byte(b.String()), nil
 }
@@ -88,6 +105,7 @@ func (w *recordingWarmer) Readers() (map[manifest.RevisionName]int32, error) { r
 
 type env struct {
 	t        *testing.T
+	root     string
 	st       *store.Store
 	kernel   *fakeKernel
 	warmer   *recordingWarmer
@@ -98,8 +116,11 @@ type env struct {
 	rev      manifest.RevisionName
 }
 
+// volumeBytes is the size of the compile cache volumes in the tests.
+const volumeBytes = 64 << 20
+
 // newEnv has a store holding the complete revision "hf-a" and the incomplete "hf-b", both in the NodeCache spec with
-// team-a authorized.
+// team-a authorized. team-a opted in to the compile cache of hf-a, and team-c may use hf-a and did not opt in.
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	root := t.TempDir()
@@ -122,7 +143,7 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, st: st, kernel: newFakeKernel(), warmer: &recordingWarmer{}, kubelet: filepath.Join(t.TempDir(), "kubelet")}
+	e := &env{t: t, root: root, st: st, kernel: newFakeKernel(), warmer: &recordingWarmer{}, kubelet: filepath.Join(t.TempDir(), "kubelet")}
 	e.rev, _ = manifest.ParseRevisionName("hf-a")
 	if err := st.Ensure(t.Context(), e.rev, m, dir.New(src), store.EnsureOptions{Workers: 1}); err != nil {
 		t.Fatal(err)
@@ -135,13 +156,18 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	nc := &v1alpha1.NodeCache{ObjectMeta: metav1.ObjectMeta{Name: node}, Spec: v1alpha1.NodeCacheSpec{Revisions: []v1alpha1.NodeRevision{
-		{Name: "hf-a", AuthorizedNamespaces: []string{"team-a"}},
+		{Name: "hf-a", AuthorizedNamespaces: []string{"team-a", "team-c"}, CompileNamespaces: []string{"team-a"}},
 		{Name: "hf-b", AuthorizedNamespaces: []string{"team-a"}},
 	}}}
 	e.nodes = fake.NewClientBuilder().WithScheme(scheme).WithObjects(nc).Build()
-	e.srv = New(st, e.nodes, e.kernel, e.warmer, func() { e.notified++ },
-		Config{NodeName: node, StoreDir: root, KubeletDir: e.kubelet, Version: "test"}, logr.Discard())
+	e.srv = e.newServer()
 	return e
+}
+
+// newServer is a Server over the env's store, kernel and NodeCache: a second one is the agent after a restart.
+func (e *env) newServer() *Server {
+	return New(e.st, e.nodes, e.kernel, e.warmer, func() { e.notified++ },
+		Config{NodeName: node, StoreDir: e.root, KubeletDir: e.kubelet, CompileVolumeBytes: volumeBytes, Version: "test"}, logr.Discard())
 }
 
 func (e *env) target(pod string) string {

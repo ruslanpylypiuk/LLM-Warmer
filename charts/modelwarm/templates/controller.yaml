@@ -171,9 +171,6 @@ spec:
             - --hf-endpoint={{ .Values.huggingFace.endpoint }}
             - --webhook-name=modelwarm-webhook
             - --coldstart-read-logs={{ .Values.coldstart.readLogs }}
-            {{- if .Values.compileCache.enabled }}
-            {{- fail "compileCache.enabled needs the agent to mount the writable compile cache volume, which it cannot yet (decision 0003, CC3): every opted-in pod would wait in ContainerCreating" }}
-            {{- end }}
             - --compile-cache={{ .Values.compileCache.enabled }}
             {{- with .Values.mirror }}
             {{- if .bucket }}

@@ -2,8 +2,9 @@
 # Follows one tiny model from a ModelCache to pods that mount it, on the cluster of the current kubectl context, which
 # has the chart installed. Creates the namespaces mw-e2e and mw-e2e-other and the NodeCache mw-e2e-not-a-node, and
 # deletes them at the end.
-# Scales the controller to 0 for a moment to check what an outage does, and drops the page cache of a node running
-# the agent to check a warm, so do not run it on a cluster others rely on.
+# Scales the controller to 0 for a moment to check what an outage does, drops the page cache of a node running the
+# agent to check a warm, and, with the chart's compileCache.enabled, restarts that agent, so do not run it on a cluster
+# others rely on.
 set -euo pipefail
 
 system=${SYSTEM_NAMESPACE:-modelwarm-system}
@@ -30,7 +31,7 @@ cleanup() {
 		kubectl -n "$node_ns" get pod -o wide || true
 	fi
 	rm -rf "$tmp"
-	kubectl -n "$system" delete pod mw-e2e-drop-caches --ignore-not-found --wait=false >/dev/null || true
+	kubectl -n "$system" delete pod mw-e2e-drop-caches mw-e2e-node --ignore-not-found --wait=false >/dev/null || true
 	kubectl -n "$system" scale deploy modelwarm-controller --replicas="$replicas" >/dev/null || true
 	kubectl delete ns "$ns" "$ns-other" --ignore-not-found --wait=false >/dev/null || true
 	kubectl delete nodecache "$fake_node" --ignore-not-found --wait=false >/dev/null || true
@@ -138,6 +139,60 @@ started() { # namespace, pod name: how many times the kubelet started a containe
 }
 
 no_readers() { [ -z "$(kubectl -n "$node_ns" get pod -o name)" ]; }
+
+writer() { # name, extra spec: a restricted pod on the GPU node with a compile cache volume of the model at /cache
+	cat <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: $1}
+spec:
+  nodeSelector: {$selector_key: "true"}
+  tolerations: [{operator: Exists}]
+  terminationGracePeriodSeconds: 1
+  securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+  ${2:-}
+  containers:
+    - name: c
+      image: $image
+      command: [sleep, "3600"]
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      volumeMounts: [{name: cc, mountPath: /cache}]
+  volumes:
+    - {name: cc, csi: {driver: modelwarm.io, readOnly: false, volumeAttributes: {revision: $rev, compileKey: "sha256:$(printf '%064d' 0)"}}}
+YAML
+}
+
+opted_in() { # whether the GPU node's NodeCache lets the test namespace mount compile cache volumes of the model
+	kubectl get nodecache "$gpu" -o json | python3 -c '
+import json, sys
+r = next(r for r in json.load(sys.stdin)["spec"]["revisions"] if r["name"] == sys.argv[1])
+sys.exit(sys.argv[2] not in r.get("compileNamespaces", []))' "$rev" "$ns"
+}
+
+opted_out() { ! opted_in; }
+
+node_state() { # the GPU node's compile cache scratch dirs, then the loop devices bound to a volume file
+	kubectl -n "$system" delete pod mw-e2e-node --ignore-not-found >/dev/null
+	kubectl -n "$system" apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: mw-e2e-node}
+spec:
+  nodeName: $gpu
+  restartPolicy: Never
+  tolerations: [{operator: Exists}]
+  containers:
+    - name: c
+      image: $image
+      command: [sh, -c, 'ls -A /scratch; cat /sys/block/loop*/loop/backing_file 2>/dev/null | grep volume.img || true']
+      volumeMounts: [{name: scratch, mountPath: /scratch, readOnly: true}]
+  volumes: [{name: scratch, hostPath: {path: $store/scratch, type: Directory}}]
+YAML
+	kubectl -n "$system" wait pod/mw-e2e-node --for=jsonpath='{.status.phase}'=Succeeded --timeout=60s >/dev/null || return
+	kubectl -n "$system" logs mw-e2e-node
+}
+
+node_clean() { local out; out=$(node_state) && echo "$out" && [ -z "$out" ]; }
 
 step "a ModelCache becomes Ready"
 for n in "$ns" "$ns-other"; do
@@ -324,5 +379,71 @@ kubectl -n "$ns" scale deploy/engine --replicas=4
 kubectl -n "$ns" rollout status deploy/engine --timeout=120s
 eventually reported 4
 eventually metric modelwarm-controller "modelwarm_coldstart_seconds_count{$of_tiny}" -eq 1
+
+cap=$(kubectl -n "$system" get ds modelwarm-agent -o json | python3 -c '
+import json, sys
+args = json.load(sys.stdin)["spec"]["template"]["spec"]["containers"][0]["args"]
+print(next((a.split("=", 1)[1] for a in args if a.startswith("--compile-volume-bytes=")), ""))')
+if [ -z "$cap" ]; then
+	echo
+	echo "PASS, without the compile cache steps: the chart's compileCache.enabled is off"
+	exit 0
+fi
+
+step "a namespace that opts in gets a private, capped volume in each pod"
+kubectl -n "$ns" patch modelcache tiny --type=merge -p '{"spec":{"compileCache":"Capture"}}' >/dev/null
+eventually opted_in
+for p in cc-1 cc-2; do writer "$p" | kubectl -n "$ns" apply -f -; done
+kubectl -n "$ns" wait pod/cc-1 pod/cc-2 --for=condition=Ready --timeout=120s
+[ "$(kubectl -n "$ns" exec cc-1 -- sh -c 'echo hello >/cache/f && cat /cache/f')" = hello ] || fail "cc-1 cannot write its volume"
+kubectl -n "$ns" exec cc-2 -- test ! -e /cache/f || fail "cc-2 sees the file cc-1 wrote"
+# The flags are checked where the driver sets them, on the node: the runtime's bind into the container does not keep
+# nosuid and nodev, which restricted pods do not need, since they cannot gain privileges.
+target="/var/lib/kubelet/pods/$(kubectl -n "$ns" get pod cc-1 -o jsonpath='{.metadata.uid}')/volumes/kubernetes.io~csi/cc/mount"
+opts=$(kubectl -n "$system" exec "$agent_pod" -c agent -- awk -v t="$target" '$2 == t {print $4}' /proc/self/mounts)
+[[ ,$opts, == *,rw,* && ,$opts, == *,nosuid,* && ,$opts, == *,nodev,* ]] || fail "the volume is mounted '$opts' on $gpu, want rw, nosuid and nodev"
+echo "cc-1 writes its volume as uid 1000, and cc-2 does not see the file; mounted $opts"
+mib=$((cap / 1048576))
+if out=$(kubectl -n "$ns" exec cc-1 -- dd if=/dev/zero of=/cache/fill bs=1M count="$mib" 2>&1); then fail "cc-1 wrote $mib MiB to a volume of $cap bytes"; fi
+[[ $out == *"No space left on device"* ]] || fail "writing past the cap failed for another reason: $out"
+kubectl -n "$ns" exec cc-1 -- rm /cache/fill
+echo "a write of $mib MiB to a volume of $cap bytes fails: No space left on device"
+
+step "the volumes outlive an agent restart"
+old=$(kubectl -n "$system" get pod -l app.kubernetes.io/name=modelwarm-agent --field-selector "spec.nodeName=$gpu" -o jsonpath='{.items[0].metadata.name}')
+kubectl -n "$system" delete pod "$old" >/dev/null
+new_agent() {
+	agent_pod=$(kubectl -n "$system" get pod -l app.kubernetes.io/name=modelwarm-agent --field-selector "spec.nodeName=$gpu" -o jsonpath='{.items[0].metadata.name}')
+	[ -n "$agent_pod" ] && [ "$agent_pod" != "$old" ]
+}
+eventually new_agent
+kubectl -n "$system" wait pod "$agent_pod" --for=condition=Ready --timeout=120s
+# The plugin serves once it has removed the scratch of the volumes no pod mounts.
+serving() { kubectl -n "$system" logs "$agent_pod" -c agent | grep -q "CSI node plugin serving"; }
+eventually serving
+[ "$(kubectl -n "$ns" exec cc-1 -- sh -c 'echo again >>/cache/f && cat /cache/f')" = $'hello\nagain' ] || fail "cc-1 lost its volume when the agent restarted"
+state=$(node_state) || fail "could not read the scratch of $gpu"
+for u in $(kubectl -n "$ns" get pod cc-1 cc-2 -o jsonpath='{.items[*].metadata.uid}'); do
+	[[ $state == *"$u"* ]] || fail "the restarted agent removed the scratch of pod $u: $state"
+done
+echo "cc-1 still writes its volume after $old was replaced by $agent_pod, and the scratch of both pods is kept"
+
+step "a pod admitted before its namespace opted out cannot mount the volume"
+writer cc-late "schedulingGates: [{name: modelwarm.io/e2e}]" | kubectl -n "$ns" apply -f -
+kubectl -n "$ns" patch modelcache tiny --type=merge -p '{"spec":{"compileCache":"None"}}' >/dev/null
+eventually opted_out
+kubectl -n "$ns" patch pod cc-late --type=json -p '[{"op": "remove", "path": "/spec/schedulingGates"}]' >/dev/null
+for _ in $(seq 60); do
+	refused=$(kubectl -n "$ns" get events --field-selector "reason=FailedMount,involvedObject.name=cc-late" -o jsonpath='{.items[*].message}')
+	[[ $refused == *"has not opted in to the compile cache"* ]] && break
+	sleep 1
+done
+[[ $refused == *"has not opted in to the compile cache"* ]] || fail "cc-late was not refused its volume: $refused"
+echo "refused: ${refused##*desc = }"
+
+step "nothing is left on the node once the pods are gone"
+kubectl -n "$ns" delete pod cc-1 cc-2 cc-late >/dev/null
+eventually node_clean
+echo "no scratch dir and no loop device bound to a volume file on $gpu"
 echo
 echo "PASS"

@@ -12,3 +12,5 @@ func (Kernel) BindReadOnly(string, string) error { return errors.ErrUnsupported 
 func (Kernel) Unmount(string) error { return errors.ErrUnsupported }
 
 func (Kernel) MountInfo() ([]byte, error) { return nil, errors.ErrUnsupported }
+
+func (Kernel) MountNewVolume(string, string) error { return errors.ErrUnsupported }

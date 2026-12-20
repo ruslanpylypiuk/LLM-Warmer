@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -43,12 +44,17 @@ import (
 
 var version = "dev"
 
+// minCompileVolumeBytes is the smallest compile cache volume the agent makes, so that a size given in MiB by mistake
+// fails at start and not at every mount.
+const minCompileVolumeBytes = 16 << 20
+
 type options struct {
 	healthAddr, metricsAddr                   string
 	storeDir, nodeName, csiSocket, kubeletDir string
 	workers                                   int
 	warmImage, storeHostDir, namespace        string
 	hfEndpoint                                string
+	compileVolumeBytes                        int64
 }
 
 func main() {
@@ -72,6 +78,7 @@ func main() {
 	flag.StringVar(&o.kubeletDir, "kubelet-dir", "/var/lib/kubelet", "the kubelet's root dir, mounted at the same path in the agent")
 	flag.StringVar(&o.warmImage, "warm-image", "", "agent image that reader pods run to warm a mounted revision; empty turns warming off")
 	flag.StringVar(&o.storeHostDir, "store-host-dir", "", "--store-dir as a path on the node, which reader pods mount; required with --warm-image")
+	flag.Int64Var(&o.compileVolumeBytes, "compile-volume-bytes", 0, "size of each pod's compile cache volume, a cap the kernel enforces; 0 refuses every compile cache volume")
 	flag.StringVar(&o.namespace, "namespace", "", "namespace that holds the reader pods and the credentials Secrets its NodeCache names. The agent may create pods there, so it must not be the controller's")
 	flag.Parse()
 	if err := run(o); err != nil {
@@ -89,6 +96,9 @@ func run(o options) error {
 	}
 	if o.warmImage != "" && (o.storeHostDir == "" || o.namespace == "") {
 		return errors.New("--warm-image needs --store-host-dir and --namespace")
+	}
+	if o.compileVolumeBytes != 0 && o.compileVolumeBytes < minCompileVolumeBytes {
+		return fmt.Errorf("--compile-volume-bytes must be 0 or at least %d", minCompileVolumeBytes)
 	}
 	st, err := store.Open(o.storeDir)
 	if err != nil {
@@ -156,7 +166,8 @@ func run(o options) error {
 		warmer = w
 	}
 	plugin := csi.New(st, mgr.GetClient(), csi.Kernel{}, warmer, func() { r.Wake() },
-		csi.Config{NodeName: o.nodeName, StoreDir: o.storeDir, KubeletDir: o.kubeletDir, Version: version}, ctrl.Log.WithName("csi"))
+		csi.Config{NodeName: o.nodeName, StoreDir: o.storeDir, KubeletDir: o.kubeletDir, CompileVolumeBytes: o.compileVolumeBytes, Version: version},
+		ctrl.Log.WithName("csi"))
 	r = nodecache.New(ctx, mgr.GetClient(), mgr.GetAPIReader(), st, mirror, nodecache.Config{
 		NodeName: o.nodeName, Workers: o.workers, InUse: plugin.InUse, Namespace: o.namespace, HF: origin,
 		ProbeDisk: func() (int64, error) { return nodecache.ProbeDisk(o.storeDir) }, DiskProbed: diskProbed,
@@ -171,7 +182,7 @@ func run(o options) error {
 	}
 	slog.Info("modelwarm agent starting", "version", version, "node", o.nodeName, "storeDir", o.storeDir, "workers", o.workers,
 		"csiSocket", o.csiSocket, "kubeletDir", o.kubeletDir, "warmImage", o.warmImage, "storeHostDir", o.storeHostDir,
-		"hfEndpoint", o.hfEndpoint)
+		"hfEndpoint", o.hfEndpoint, "compileVolumeBytes", o.compileVolumeBytes)
 	return mgr.Start(ctx)
 }
 
