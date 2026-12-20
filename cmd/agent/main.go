@@ -33,6 +33,7 @@ import (
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/csi"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/nodecache"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/nvidia"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/warm"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source/hf"
@@ -159,6 +160,7 @@ func run(o options) error {
 	r = nodecache.New(ctx, mgr.GetClient(), mgr.GetAPIReader(), st, mirror, nodecache.Config{
 		NodeName: o.nodeName, Workers: o.workers, InUse: plugin.InUse, Namespace: o.namespace, HF: origin,
 		ProbeDisk: func() (int64, error) { return nodecache.ProbeDisk(o.storeDir) }, DiskProbed: diskProbed,
+		GPU: func() (*v1alpha1.NodeGPU, error) { return nvidia.Read(nvidia.Dir) },
 	}, time.Now)
 	metrics.Registry.MustRegister(r)
 	if err := r.SetupWithManager(mgr); err != nil {

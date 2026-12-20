@@ -39,11 +39,20 @@ const (
 	AgentTimeout = 5 * time.Minute
 
 	ConditionReady = "Ready"
+	// ConditionCompileCache says whether a cache that asks for compileCache: Capture has its namespace in its
+	// revision's compileNamespaces. A cache that does not ask, or whose namespace the revision does not authorize,
+	// has none.
+	ConditionCompileCache = "CompileCache"
 
 	ReasonReady   = "Ready"
 	ReasonWarming = "Warming"
 	ReasonNoNodes = "NoNodes"
 	ReasonPending = "Pending"
+	// ReasonEnabled says the namespace is in the revision's compileNamespaces.
+	ReasonEnabled = "Enabled"
+	// ReasonTooManyNamespaces says v1alpha1.MaxCompileNamespaces other namespaces fill the revision's
+	// compileNamespaces.
+	ReasonTooManyNamespaces = "TooManyNamespaces"
 )
 
 // NodeCacheSpec is a NodeCache to apply: one a node needs and lacks, or one whose revisions change.
@@ -64,7 +73,9 @@ type CacheStatus struct {
 	Namespace, Name string
 	Nodes           v1alpha1.NodeCounts
 	Ready           metav1.Condition
-	ReadyAt         *metav1.Time
+	// CompileCache is nil when the cache has no CompileCache condition.
+	CompileCache *metav1.Condition
+	ReadyAt      *metav1.Time
 }
 
 // Changes is the writes that bring the cluster to the plan. Empty when it is there already.
@@ -238,7 +249,7 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 		}
 		rev := revs[c.Status.ResolvedRevision]
 		if why := unbound(c, rev); why != "" {
-			if s, changed := status(c, v1alpha1.NodeCounts{}, metav1.ConditionFalse, ReasonPending, why, now); changed {
+			if s, changed := status(c, v1alpha1.NodeCounts{}, metav1.ConditionFalse, ReasonPending, why, nil, now); changed {
 				ch.Statuses = append(ch.Statuses, s)
 			}
 			continue
@@ -256,8 +267,14 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 		}
 		all = append(all, p)
 	}
+	bound := make([]*v1alpha1.ModelCache, len(all))
+	for i, p := range all {
+		bound[i] = p.cache
+	}
+	compile := compileNamespaces(bound, revs, nodeCaches)
 
 	for _, p := range all {
+		cc := compileCondition(p.cache, revs[p.rev], compile[p.rev])
 		if p.wait != "" {
 			var counts v1alpha1.NodeCounts
 			for _, n := range p.matches {
@@ -280,7 +297,7 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 					counts.Failed++
 				}
 			}
-			if s, changed := status(p.cache, counts, metav1.ConditionFalse, ReasonPending, p.wait, now); changed {
+			if s, changed := status(p.cache, counts, metav1.ConditionFalse, ReasonPending, p.wait, cc, now); changed {
 				ch.Statuses = append(ch.Statuses, s)
 			}
 			continue
@@ -342,7 +359,7 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 		case counts.Ready == counts.Desired:
 			st, reason = metav1.ConditionTrue, ReasonReady
 		}
-		if s, changed := status(p.cache, counts, st, reason, msg, now); changed {
+		if s, changed := status(p.cache, counts, st, reason, msg, cc, now); changed {
 			ch.Statuses = append(ch.Statuses, s)
 		}
 	}
@@ -351,7 +368,7 @@ func Plan(src v1alpha1.FetchSource, nodes []corev1.Node, caches []v1alpha1.Model
 		if !n.obj.DeletionTimestamp.IsZero() {
 			continue
 		}
-		want := wantedRevisions(src, n, revs)
+		want := wantedRevisions(src, n, revs, compile)
 		if n.nc == nil && len(want) > 0 || n.nc != nil && !slices.EqualFunc(want, normalized(n.nc.Spec.Revisions), sameRevision) {
 			ch.NodeCaches = append(ch.NodeCaches, NodeCacheSpec{Node: n.obj.Name, NodeUID: n.obj.UID, Revisions: want})
 		}
@@ -412,29 +429,107 @@ func unfetchable(src v1alpha1.FetchSource, rev *v1alpha1.ModelRevision) string {
 	return ""
 }
 
-// status returns c's placement status, and whether it differs from what c has.
-func status(c *v1alpha1.ModelCache, counts v1alpha1.NodeCounts, st metav1.ConditionStatus, reason, msg string, now time.Time) (CacheStatus, bool) {
+// status returns c's placement status, with its CompileCache condition when compile is set, and whether it differs
+// from what c has.
+func status(c *v1alpha1.ModelCache, counts v1alpha1.NodeCounts, st metav1.ConditionStatus, reason, msg string, compile *metav1.Condition, now time.Time) (CacheStatus, bool) {
 	conds := slices.Clone(c.Status.Conditions)
+	at := metav1.NewTime(now).Rfc3339Copy()
 	meta.SetStatusCondition(&conds, metav1.Condition{
-		Type: ConditionReady, Status: st, Reason: reason, Message: msg,
-		ObservedGeneration: c.Generation, LastTransitionTime: metav1.NewTime(now).Rfc3339Copy(),
+		Type: ConditionReady, Status: st, Reason: reason, Message: msg, ObservedGeneration: c.Generation, LastTransitionTime: at,
 	})
+	if compile != nil {
+		compile.ObservedGeneration, compile.LastTransitionTime = c.Generation, at
+		meta.SetStatusCondition(&conds, *compile)
+		compile = meta.FindStatusCondition(conds, ConditionCompileCache)
+	}
 	ready := *meta.FindStatusCondition(conds, ConditionReady)
-	old := meta.FindStatusCondition(c.Status.Conditions, ConditionReady)
-	same := old != nil && old.Status == ready.Status && old.Reason == ready.Reason && old.Message == ready.Message &&
-		old.ObservedGeneration == ready.ObservedGeneration && old.LastTransitionTime.Equal(&ready.LastTransitionTime)
 	readyAt := c.Status.ReadyAt
 	if readyAt == nil && st == metav1.ConditionTrue {
 		readyAt = &ready.LastTransitionTime
 	}
-	return CacheStatus{Namespace: c.Namespace, Name: c.Name, Nodes: counts, Ready: ready, ReadyAt: readyAt},
-		!same || c.Status.Nodes != counts || readyAt != c.Status.ReadyAt
+	return CacheStatus{Namespace: c.Namespace, Name: c.Name, Nodes: counts, Ready: ready, CompileCache: compile, ReadyAt: readyAt},
+		!sameCondition(meta.FindStatusCondition(c.Status.Conditions, ConditionReady), &ready) ||
+			!sameCondition(meta.FindStatusCondition(c.Status.Conditions, ConditionCompileCache), compile) ||
+			c.Status.Nodes != counts || readyAt != c.Status.ReadyAt
+}
+
+// sameCondition reports whether a and b say the same. Nil is a missing condition.
+func sameCondition(a, b *metav1.Condition) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Status == b.Status && a.Reason == b.Reason && a.Message == b.Message &&
+		a.ObservedGeneration == b.ObservedGeneration && a.LastTransitionTime.Equal(&b.LastTransitionTime)
+}
+
+// compileNamespaces is, by revision, the sorted namespaces that keep compile caches of it: those with a cache of the
+// revision that says compileCache: Capture, and that the revision authorizes, so each is in the entry's
+// authorizedNamespaces too. Past v1alpha1.MaxCompileNamespaces, the namespaces some NodeCache lists already keep
+// their place, so a new opt-in never takes the trees of a namespace that has them. The rest follow by the creation of
+// their oldest such cache, then by name. A second run over what the first wrote chooses the same namespaces.
+func compileNamespaces(caches []*v1alpha1.ModelCache, revs map[string]*v1alpha1.ModelRevision, nodeCaches []v1alpha1.NodeCache) map[string][]string {
+	type candidate struct {
+		ns     string
+		since  time.Time
+		listed bool
+	}
+	byRev := map[string]map[string]*candidate{}
+	for _, c := range caches {
+		rev := revs[c.Status.ResolvedRevision]
+		if c.Spec.CompileCache != v1alpha1.CompileCacheCapture || !slices.Contains(rev.Status.AuthorizedNamespaces, c.Namespace) {
+			continue
+		}
+		if byRev[rev.Name] == nil {
+			byRev[rev.Name] = map[string]*candidate{}
+		}
+		if n := byRev[rev.Name][c.Namespace]; n == nil || c.CreationTimestamp.Before(&metav1.Time{Time: n.since}) {
+			byRev[rev.Name][c.Namespace] = &candidate{ns: c.Namespace, since: c.CreationTimestamp.Time}
+		}
+	}
+	for _, nc := range nodeCaches {
+		for _, r := range nc.Spec.Revisions {
+			for _, ns := range r.CompileNamespaces {
+				if n := byRev[r.Name][ns]; n != nil {
+					n.listed = true
+				}
+			}
+		}
+	}
+	out := make(map[string][]string, len(byRev))
+	for rev, candidates := range byRev {
+		ranked := slices.SortedFunc(maps.Values(candidates), func(a, b *candidate) int {
+			return cmp.Or(cmp.Compare(btoi(!a.listed), btoi(!b.listed)), a.since.Compare(b.since), cmp.Compare(a.ns, b.ns))
+		})
+		names := make([]string, 0, v1alpha1.MaxCompileNamespaces)
+		for _, n := range ranked[:min(len(ranked), v1alpha1.MaxCompileNamespaces)] {
+			names = append(names, n.ns)
+		}
+		out[rev] = slices.Sorted(slices.Values(names))
+	}
+	return out
+}
+
+// compileCondition is c's CompileCache condition, given kept, the namespaces that keep compile caches of its revision.
+// It is nil when c does not ask for them, or when rev does not authorize c's namespace, which the Resolved condition
+// says.
+func compileCondition(c *v1alpha1.ModelCache, rev *v1alpha1.ModelRevision, kept []string) *metav1.Condition {
+	if c.Spec.CompileCache != v1alpha1.CompileCacheCapture || !slices.Contains(rev.Status.AuthorizedNamespaces, c.Namespace) {
+		return nil
+	}
+	if slices.Contains(kept, c.Namespace) {
+		return &metav1.Condition{Type: ConditionCompileCache, Status: metav1.ConditionTrue, Reason: ReasonEnabled,
+			Message: fmt.Sprintf("this namespace keeps compile caches of ModelRevision %s on the nodes that hold it", rev.Name)}
+	}
+	return &metav1.Condition{Type: ConditionCompileCache, Status: metav1.ConditionFalse, Reason: ReasonTooManyNamespaces,
+		Message: fmt.Sprintf("%d other namespaces already keep compile caches of ModelRevision %s, the most one revision allows; this namespace's pods start without one until one of them opts out",
+			v1alpha1.MaxCompileNamespaces, rev.Name)}
 }
 
 // wantedRevisions is n's planned NodeCache spec, in name order. Each revision carries the namespaces its
-// ModelRevision authorizes, which the CSI driver checks at mount time, whether the agent warms it on mount, and
-// where the agent fetches it from, with the token Secret it sends to the origin.
-func wantedRevisions(src v1alpha1.FetchSource, n *nodeState, revs map[string]*v1alpha1.ModelRevision) []v1alpha1.NodeRevision {
+// ModelRevision authorizes, and of those the ones that keep compile caches of it, which the CSI driver checks at mount
+// time, whether the agent warms it on mount, and where the agent fetches it from, with the token Secret it sends to
+// the origin.
+func wantedRevisions(src v1alpha1.FetchSource, n *nodeState, revs map[string]*v1alpha1.ModelRevision, compile map[string][]string) []v1alpha1.NodeRevision {
 	out := make([]v1alpha1.NodeRevision, 0, len(n.want))
 	for _, name := range slices.Sorted(maps.Keys(n.want)) {
 		r := v1alpha1.NodeRevision{Name: name, Warm: v1alpha1.WarmNone, Source: src}
@@ -445,6 +540,7 @@ func wantedRevisions(src v1alpha1.FetchSource, n *nodeState, revs map[string]*v1
 		if len(rev.Status.AuthorizedNamespaces) > 0 {
 			r.AuthorizedNamespaces = slices.Sorted(slices.Values(rev.Status.AuthorizedNamespaces))
 		}
+		r.CompileNamespaces = slices.Clone(compile[name])
 		// A revision a node keeps before its origin access is in place, as right after the mirror is turned off, is
 		// listed without its Secret: a gated one fails once on the node, and is retried with the Secret.
 		if src == v1alpha1.SourceOrigin && rev.Status.Origin != nil {
@@ -462,6 +558,9 @@ func normalized(rs []v1alpha1.NodeRevision) []v1alpha1.NodeRevision {
 		if len(r.AuthorizedNamespaces) > 0 {
 			out[i].AuthorizedNamespaces = slices.Sorted(slices.Values(r.AuthorizedNamespaces))
 		}
+		if len(r.CompileNamespaces) > 0 {
+			out[i].CompileNamespaces = slices.Sorted(slices.Values(r.CompileNamespaces))
+		}
 	}
 	slices.SortFunc(out, func(a, b v1alpha1.NodeRevision) int { return cmp.Compare(a.Name, b.Name) })
 	return out
@@ -469,7 +568,7 @@ func normalized(rs []v1alpha1.NodeRevision) []v1alpha1.NodeRevision {
 
 func sameRevision(a, b v1alpha1.NodeRevision) bool {
 	return a.Name == b.Name && a.Warm == b.Warm && a.Source == b.Source && a.CredentialsSecret == b.CredentialsSecret &&
-		slices.Equal(a.AuthorizedNamespaces, b.AuthorizedNamespaces)
+		slices.Equal(a.AuthorizedNamespaces, b.AuthorizedNamespaces) && slices.Equal(a.CompileNamespaces, b.CompileNamespaces)
 }
 
 // readyLabels labels the revisions Ready on n that it still holds. Past the cap, the ones that became Ready first

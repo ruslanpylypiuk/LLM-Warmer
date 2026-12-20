@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -97,6 +98,8 @@ type env struct {
 	now  time.Time
 	// inUse answers the reconciler's mount counts; nil means nothing is mounted.
 	inUse func() map[manifest.RevisionName]int32
+	// gpu answers the reconciler's GPU reads; nil means the node has no NVIDIA driver.
+	gpu func() (*v1alpha1.NodeGPU, error)
 	// revisionReads are the reconciler's reads of ModelRevisions: "get <name>", or "list".
 	revisionReads []string
 }
@@ -157,8 +160,14 @@ func newEnvOn(t *testing.T, d disk, objs ...client.Object) *env {
 			return c.List(ctx, list, opts...)
 		},
 	})
+	gpu := func() (*v1alpha1.NodeGPU, error) {
+		if e.gpu == nil {
+			return nil, nil
+		}
+		return e.gpu()
+	}
 	e.r = New(t.Context(), api, api, st, mirror, Config{NodeName: node, Workers: 2, ProbeDisk: d.probe, DiskProbed: d.probed,
-		InUse: inUse, Namespace: agentNS, HF: hf.Client{BaseURL: e.hub.URL}}, func() time.Time { return e.now })
+		InUse: inUse, Namespace: agentNS, HF: hf.Client{BaseURL: e.hub.URL}, GPU: gpu}, func() time.Time { return e.now })
 	t.Cleanup(func() {
 		e.r.fetcher.wait()
 		st.Close()
@@ -722,5 +731,38 @@ func TestOrigin429IsRetriedAfterTheGivenDelay(t *testing.T) {
 	e.reconcile()
 	if got := e.status("hf-qwen"); got.Phase != v1alpha1.PhaseReady {
 		t.Fatalf("after the delay: %+v, want Ready", got)
+	}
+}
+
+// The node's GPUs go out in the one status patch, follow a driver reloaded under the agent, and a read that fails
+// leaves only status.gpu out: the rest of the status is still written, and the pass does not fail.
+func TestStatusReportsTheNodesGPUs(t *testing.T) {
+	e := newEnv(t)
+	a10g := &v1alpha1.NodeGPU{Models: []string{"NVIDIA A10G"}, DriverMajor: "620"}
+	e.gpu = func() (*v1alpha1.NodeGPU, error) { return a10g, nil }
+	e.reconcile()
+	if got := e.nodeCache().Status.GPU; !reflect.DeepEqual(got, a10g) {
+		t.Fatalf("status.gpu = %+v, want %+v", got, a10g)
+	}
+
+	reloaded := &v1alpha1.NodeGPU{Models: []string{"NVIDIA A10G"}, DriverMajor: "630"}
+	e.gpu = func() (*v1alpha1.NodeGPU, error) { return reloaded, nil }
+	e.reconcile()
+	if got := e.nodeCache().Status.GPU; !reflect.DeepEqual(got, reloaded) {
+		t.Fatalf("after a driver reload, status.gpu = %+v, want %+v", got, reloaded)
+	}
+
+	e.gpu = func() (*v1alpha1.NodeGPU, error) {
+		return nil, errors.New("nvidia: a GPU's information has no Model line")
+	}
+	e.reconcile()
+	if st := e.nodeCache().Status; st.GPU != nil || st.CapacityBytes <= 0 {
+		t.Fatalf("after a failed read, status.gpu = %+v and capacity %d, want no gpu and the rest written", st.GPU, st.CapacityBytes)
+	}
+
+	e.gpu = nil
+	e.reconcile()
+	if got := e.nodeCache().Status.GPU; got != nil {
+		t.Errorf("without a driver, status.gpu = %+v, want none", got)
 	}
 }

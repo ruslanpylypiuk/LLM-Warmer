@@ -352,3 +352,41 @@ func TestNodeChangedSkipsHeartbeats(t *testing.T) {
 		})
 	}
 }
+
+// Placement applies compileNamespaces with the rest of the node's revisions, and the CompileCache condition with
+// Ready. An opt-out takes both away.
+func TestReconcileAppliesCompileNamespacesAndCondition(t *testing.T) {
+	n := node("g1", gpu)
+	a := cache("team-a", "qwen", "r1", 4, gpu)
+	a.Spec.CompileCache = v1alpha1.CompileCacheCapture
+	b := cache("team-b", "qwen", "r1", 4, gpu)
+	rev := revision("r1", gb, "team-a", "team-b")
+	e := newEnv(t, &n, &a, &b, &rev)
+	e.reconcile()
+	if r := e.nodeCache("g1").Spec.Revisions; len(r) != 1 || !slices.Equal(r[0].CompileNamespaces, []string{"team-a"}) {
+		t.Fatalf("revisions %+v, want r1 with compileNamespaces [team-a]", r)
+	}
+	if c := meta.FindStatusCondition(e.cache("team-a", "qwen").Status.Conditions, ConditionCompileCache); c == nil || c.Status != metav1.ConditionTrue || c.Reason != ReasonEnabled {
+		t.Errorf("team-a CompileCache = %+v, want True/%s", c, ReasonEnabled)
+	}
+	if c := meta.FindStatusCondition(e.cache("team-b", "qwen").Status.Conditions, ConditionCompileCache); c != nil {
+		t.Errorf("team-b, which did not opt in, has CompileCache %+v", c)
+	}
+	e.reconcile()
+	if len(e.writes) != 0 {
+		t.Errorf("a converged cluster got writes %v", e.writes)
+	}
+
+	optedOut := e.cache("team-a", "qwen")
+	optedOut.Spec.CompileCache = v1alpha1.CompileCacheNone
+	if err := e.c.Update(e.ctx, optedOut); err != nil {
+		t.Fatal(err)
+	}
+	e.reconcile()
+	if r := e.nodeCache("g1").Spec.Revisions; len(r) != 1 || r[0].CompileNamespaces != nil {
+		t.Errorf("after the opt-out, revisions %+v, want r1 without compileNamespaces", r)
+	}
+	if c := meta.FindStatusCondition(e.cache("team-a", "qwen").Status.Conditions, ConditionCompileCache); c != nil {
+		t.Errorf("after the opt-out, team-a has CompileCache %+v", c)
+	}
+}
