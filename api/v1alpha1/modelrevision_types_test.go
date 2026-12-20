@@ -102,11 +102,15 @@ var expanding = []rune("\x01\x02\x03\x04\x05\x06\x07\x0b\x0e\x0f\x10\x11\x12\x13
 
 // bounds is the part of a CRD's OpenAPI schema that bounds an object's size.
 type bounds struct {
-	MaxItems   int               `json:"maxItems"`
-	MaxLength  int               `json:"maxLength"`
-	Pattern    string            `json:"pattern"`
-	Items      *bounds           `json:"items"`
-	Properties map[string]bounds `json:"properties"`
+	MaxItems     int               `json:"maxItems"`
+	MaxLength    int               `json:"maxLength"`
+	Maximum      int               `json:"maximum"`
+	Pattern      string            `json:"pattern"`
+	Items        *bounds           `json:"items"`
+	Properties   map[string]bounds `json:"properties"`
+	XValidations []struct {
+		Rule string `json:"rule"`
+	} `json:"x-kubernetes-validations"`
 }
 
 // schemaOf reads the bounds of the generated CRD in file.

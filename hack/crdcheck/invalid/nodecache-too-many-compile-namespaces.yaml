@@ -1,0 +1,10 @@
+# expect: spec.revisions[0].compileNamespaces: Too many: 9: must have at most 8 items
+apiVersion: modelwarm.io/v1alpha1
+kind: NodeCache
+metadata:
+  name: crdcheck-too-many-compile-namespaces
+spec:
+  revisions:
+    - name: hf-3f9a1c7d2e44b0a1
+      authorizedNamespaces: [ns-1, ns-2, ns-3, ns-4, ns-5, ns-6, ns-7, ns-8, ns-9]
+      compileNamespaces: [ns-1, ns-2, ns-3, ns-4, ns-5, ns-6, ns-7, ns-8, ns-9]

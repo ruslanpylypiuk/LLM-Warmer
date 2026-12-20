@@ -16,3 +16,4 @@ spec:
   rollout: {maxConcurrentNodes: 4}
   integrity: {verify: Checksum}
   warm: OnMount
+  compileCache: Capture

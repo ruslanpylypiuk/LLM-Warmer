@@ -1,0 +1,12 @@
+# expect: spec.captures[0].podUID in body should match
+apiVersion: modelwarm.io/v1alpha1
+kind: NodeCache
+metadata:
+  name: crdcheck-bad-pod-uid
+spec:
+  captures:
+    - podUID: 0B8A3F2E-6C1D-4E5F-9A7B-8C9D0E1F2A3B
+      namespace: team-a
+      serviceAccount: default
+      revision: hf-3f9a1c7d2e44b0a1
+      podKey: sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08

@@ -49,8 +49,153 @@ spec:
             type: object
           spec:
             properties:
+              captures:
+                description: |-
+                  Captures asks the agent to store pods' compile cache volumes as trees, one request per pod that waits at its
+                  readiness gate on this node.
+                items:
+                  description: |-
+                    NodeCapture asks the node's agent to store one pod's compile cache volume as a tree. The agent refuses it unless the
+                    key is the one it recorded from the kubelet when it mounted the volume.
+                  properties:
+                    namespace:
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$
+                      type: string
+                    podKey:
+                      description: PodKey is the sha256 of the engine container's
+                        spec, as the controller computed it from the stored pod.
+                      maxLength: 71
+                      pattern: ^sha256:[0-9a-f]{64}$
+                      type: string
+                    podUID:
+                      description: PodUID is the uid of the pod whose volume the request
+                        names.
+                      maxLength: 36
+                      pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+                      type: string
+                    revision:
+                      description: Revision is the ModelRevision the pod's model volume
+                        names.
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$
+                      type: string
+                    serviceAccount:
+                      maxLength: 253
+                      pattern: ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$
+                      type: string
+                  required:
+                  - namespace
+                  - podKey
+                  - podUID
+                  - revision
+                  - serviceAccount
+                  type: object
+                  x-kubernetes-validations:
+                  - message: a capture request is immutable
+                    rule: self == oldSelf
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - podUID
+                x-kubernetes-list-type: map
+              compileCaches:
+                description: 'CompileCaches are the entries: the trees this node may
+                  hand out.'
+                items:
+                  description: |-
+                    NodeCompileCache is an entry: a tree on this node that the agent may copy into the volume of a pod with the same key.
+                    An entry never changes. A new capture is a new entry, with a new name.
+                  properties:
+                    bytes:
+                      format: int64
+                      minimum: 1
+                      type: integer
+                    capturedFrom:
+                      description: CaptureOrigin is the pod a tree was captured from,
+                        and when its entry was listed.
+                      properties:
+                        at:
+                          format: date-time
+                          type: string
+                        pod:
+                          description: Pod is the pod's name, in the entry's namespace.
+                          maxLength: 253
+                          pattern: ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$
+                          type: string
+                      required:
+                      - at
+                      - pod
+                      type: object
+                    files:
+                      format: int32
+                      maximum: 4096
+                      minimum: 1
+                      type: integer
+                    manifestDigest:
+                      description: ManifestDigest is the sha256 of the tree's canonical
+                        file list.
+                      maxLength: 71
+                      pattern: ^sha256:[0-9a-f]{64}$
+                      type: string
+                    name:
+                      description: |-
+                        Name is the tree's name: cc- and 32 hex digits of the hash of its key, this node's GPU models and driver major
+                        version, and its manifest digest.
+                      maxLength: 35
+                      pattern: ^cc-[0-9a-f]{32}$
+                      type: string
+                    namespace:
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$
+                      type: string
+                    podKey:
+                      description: PodKey is the sha256 of the engine container's
+                        spec, as the controller computed it from the stored pod.
+                      maxLength: 71
+                      pattern: ^sha256:[0-9a-f]{64}$
+                      type: string
+                    revision:
+                      description: Revision is the ModelRevision the pod's model volume
+                        names.
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$
+                      type: string
+                    serviceAccount:
+                      maxLength: 253
+                      pattern: ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$
+                      type: string
+                  required:
+                  - bytes
+                  - capturedFrom
+                  - files
+                  - manifestDigest
+                  - name
+                  - namespace
+                  - podKey
+                  - revision
+                  - serviceAccount
+                  type: object
+                  x-kubernetes-validations:
+                  - message: a compile cache entry is immutable
+                    rule: self == oldSelf
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: a namespace holds at most 8 compile caches on a node
+                  rule: self.all(c, self.filter(d, d.__namespace__ == c.__namespace__).size()
+                    <= 8)
+                - message: a node lists at most one compile cache for a namespace,
+                    service account, revision and pod key
+                  rule: self.all(c, self.exists_one(d, d.__namespace__ == c.__namespace__
+                    && d.serviceAccount == c.serviceAccount && d.revision == c.revision
+                    && d.podKey == c.podKey))
               revisions:
                 items:
+                  description: NodeRevision is a revision this node should hold.
                   properties:
                     authorizedNamespaces:
                       description: |-
@@ -61,6 +206,17 @@ spec:
                         pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$
                         type: string
                       maxItems: 128
+                      type: array
+                      x-kubernetes-list-type: set
+                    compileNamespaces:
+                      description: |-
+                        CompileNamespaces are the authorized namespaces whose ModelCache of this revision says compileCache: Capture.
+                        Only their pods may mount a writable compile cache volume for the revision on this node.
+                      items:
+                        maxLength: 63
+                        pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$
+                        type: string
+                      maxItems: 8
                       type: array
                       x-kubernetes-list-type: set
                     credentialsSecret:
@@ -94,6 +250,10 @@ spec:
                   required:
                   - name
                   type: object
+                  x-kubernetes-validations:
+                  - message: every compileNamespaces entry must be in authorizedNamespaces
+                    rule: '!has(self.compileNamespaces) || (has(self.authorizedNamespaces)
+                      && self.compileNamespaces.all(n, n in self.authorizedNamespaces))'
                 maxItems: 64
                 type: array
                 x-kubernetes-list-map-keys:
@@ -105,6 +265,122 @@ spec:
               capacityBytes:
                 format: int64
                 type: integer
+              captures:
+                description: Captures has the agent's answer to each request in spec.captures.
+                items:
+                  description: |-
+                    NodeCaptureStatus is the agent's answer to a capture request. An answer never changes.
+                    A Done answer for a pod that started empty names the tree the agent stored. A Done answer for a pod that started
+                    from a tree counts the files the pod wrote that the tree did not hold: none is a hit, any is stale. A Refused or
+                    Failed answer says why.
+                  properties:
+                    bytes:
+                      format: int64
+                      minimum: 1
+                      type: integer
+                    files:
+                      format: int32
+                      maximum: 4096
+                      minimum: 1
+                      type: integer
+                    manifestDigest:
+                      maxLength: 71
+                      pattern: ^sha256:[0-9a-f]{64}$
+                      type: string
+                    message:
+                      maxLength: 256
+                      type: string
+                    name:
+                      maxLength: 35
+                      pattern: ^cc-[0-9a-f]{32}$
+                      type: string
+                    newFiles:
+                      description: |-
+                        NewFiles counts the non-empty files, other than *.lock, in the volume's captured subtrees that the seed did not
+                        hold. For a pod that started empty, that is every file.
+                      format: int32
+                      maximum: 4096
+                      minimum: 0
+                      type: integer
+                    phase:
+                      description: |-
+                        CapturePhase is the outcome of a capture request. Done: the agent stored the tree, or checked a seeded pod's
+                        volume against its seed. Refused: the request or the volume broke a capture rule. Failed: an error on the node.
+                      enum:
+                      - Done
+                      - Refused
+                      - Failed
+                      type: string
+                    podUID:
+                      description: PodUID is the uid of the pod whose request this
+                        answers.
+                      maxLength: 36
+                      pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+                      type: string
+                    seed:
+                      description: Seed is the tree the agent copied into the pod's
+                        volume at mount. Empty when the pod started empty.
+                      maxLength: 35
+                      pattern: ^cc-[0-9a-f]{32}$
+                      type: string
+                  required:
+                  - phase
+                  - podUID
+                  type: object
+                  x-kubernetes-validations:
+                  - message: a capture answer is immutable
+                    rule: self == oldSelf
+                  - message: a Done answer for a pod that started empty names its
+                      tree, and no other answer does
+                    rule: has(self.name) == (self.phase == 'Done' && !has(self.seed))
+                  - message: name, manifestDigest, files and bytes are set together
+                    rule: has(self.name) == has(self.manifestDigest) && has(self.name)
+                      == has(self.files) && has(self.name) == has(self.bytes)
+                  - message: a Refused or Failed answer has a message, and a Done
+                      answer none
+                    rule: has(self.message) == (self.phase != 'Done')
+                  - message: only a Done answer counts new files
+                    rule: self.phase == 'Done' || !has(self.newFiles)
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - podUID
+                x-kubernetes-list-type: map
+              compileCaches:
+                description: CompileCaches has one entry per spec.compileCaches entry.
+                items:
+                  description: NodeCompileCacheStatus says whether the tree of a spec.compileCaches
+                    entry is on disk.
+                  properties:
+                    bytes:
+                      description: Bytes is the size of the tree's files.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    name:
+                      maxLength: 35
+                      pattern: ^cc-[0-9a-f]{32}$
+                      type: string
+                    phase:
+                      description: |-
+                        TreePhase is Ready when the entry's tree is on disk with its completion marker and the entry's name is the one this
+                        node computes for it, and Missing otherwise.
+                      enum:
+                      - Ready
+                      - Missing
+                      type: string
+                  required:
+                  - name
+                  - phase
+                  type: object
+                  x-kubernetes-validations:
+                  - message: only a Ready compile cache has bytes
+                    rule: self.phase == 'Ready' || !has(self.bytes)
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
@@ -167,6 +443,34 @@ spec:
               freeBytes:
                 format: int64
                 type: integer
+              gpu:
+                description: GPU is the node's part of a compile cache's key. Absent
+                  on a node without an NVIDIA driver.
+                properties:
+                  driverMajor:
+                    description: DriverMajor is the driver's major version, 570 for
+                      driver 570.86.15.
+                    maxLength: 4
+                    pattern: ^[1-9][0-9]{0,3}$
+                    type: string
+                  models:
+                    description: Models is the sorted set of the node's GPU model
+                      names, such as "NVIDIA A10G".
+                    items:
+                      maxLength: 96
+                      pattern: ^[!-~]([ -~]{0,94}[!-~])?$
+                      type: string
+                    maxItems: 8
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                    x-kubernetes-validations:
+                    - message: models must be sorted
+                      rule: self.isSorted()
+                required:
+                - driverMajor
+                - models
+                type: object
               io:
                 description: |-
                   NodeIO is read throughput the agent measured, in bytes per second: the disk once per store disk, the mirror once
