@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
 	"github.com/prometheus/client_golang/prometheus"
@@ -31,6 +32,9 @@ const (
 	revA = "hf-aaaaaaaaaaaaaaaa"
 	revB = "hf-bbbbbbbbbbbbbbbb"
 	revC = "hf-cccccccccccccccc"
+	revD = "hf-dddddddddddddddd"
+	revE = "hf-eeeeeeeeeeeeeeee"
+	revF = "hf-ffffffffffffffff"
 )
 
 func testScheme(t *testing.T) *runtime.Scheme {
@@ -53,8 +57,16 @@ func modelCache(ns, name, rev string) *v1alpha1.ModelCache {
 	}
 }
 
-// optedIn is a cache whose namespace opted in to the compile cache.
+// optedIn is a cache whose namespace opted in to the compile cache, and that placement listed in the revision's
+// compile namespaces.
 func optedIn(ns, name, rev string) *v1alpha1.ModelCache {
+	c := askedFor(ns, name, rev)
+	c.Status.Conditions = []metav1.Condition{{Type: "CompileCache", Status: metav1.ConditionTrue, Reason: "Enabled"}}
+	return c
+}
+
+// askedFor is a cache that asks for the compile cache, before placement has written its CompileCache condition.
+func askedFor(ns, name, rev string) *v1alpha1.ModelCache {
 	c := modelCache(ns, name, rev)
 	c.Spec.CompileCache = v1alpha1.CompileCacheCapture
 	return c
@@ -70,10 +82,17 @@ func revision(name string, namespaces ...string) *v1alpha1.ModelRevision {
 func cluster(t *testing.T) client.Reader {
 	unresolved := modelCache("team-a", "unresolved", "")
 	unresolved.Status.Conditions = []metav1.Condition{{Type: "Resolved", Status: metav1.ConditionFalse, Reason: "Unauthorized", Message: "the repo is gated"}}
+	// Eight other namespaces keep compile caches of revD.
+	crowded := askedFor("team-a", "crowded", revD)
+	crowded.Status.Conditions = []metav1.Condition{{Type: "CompileCache", Status: metav1.ConditionFalse, Reason: "TooManyNamespaces"}}
+	leaving := optedIn("team-a", "leaving", revF)
+	leaving.DeletionTimestamp, leaving.Finalizers = &metav1.Time{Time: time.Now()}, []string{"example.com/hold"}
 	return fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(
 		modelCache("team-a", "qwen", revA), modelCache("team-a", "fresh", ""), unresolved, modelCache("team-a", "revoked", revB),
 		modelCache("team-b", "theirs", revB), optedIn("team-a", "qwen-cc", revC),
+		crowded, askedFor("team-a", "unplaced", revE), leaving,
 		revision(revA, "team-a"), revision(revB, "team-b"), revision(revC, "team-a"),
+		revision(revD, "team-a"), revision(revE, "team-a"), revision(revF, "team-a"),
 	).Build()
 }
 
@@ -237,6 +256,10 @@ func TestNoCompileCache(t *testing.T) {
 		{"container sets VLLM_CACHE_ROOT", true, "qwen-cc", revC, sets(corev1.EnvVar{Name: "VLLM_CACHE_ROOT", Value: "/cache"})},
 		{"container sets TRITON_CACHE_DIR from a ConfigMap", true, "qwen-cc", revC, sets(fromConfigMap)},
 		{"no engine ModelWarm knows", true, "qwen-cc", revC, func(p *corev1.Pod) { p.Spec.Containers[0].Image = "sglang" }},
+		// The CSI driver would refuse the volume, and the pod would never start.
+		{"left out of the revision's compile namespaces", true, "crowded", revD, func(*corev1.Pod) {}},
+		{"not placed yet", true, "unplaced", revE, func(*corev1.Pod) {}},
+		{"cache being deleted", true, "leaving", revF, func(*corev1.Pod) {}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := annotated(map[string]string{"modelwarm.io/cache": tc.cache}, tc.edit)
@@ -397,6 +420,12 @@ func TestDenied(t *testing.T) {
 		{"hand-written read-write volume of a revision the namespace did not opt in for", annotated(nil, volume(writable("m", revA))),
 			`volume m is read-write, and namespace team-a has no ModelCache of revision "` + revA + `" with compileCache: Capture`},
 		{"hand-written volume without readOnly", annotated(nil, volume(unset)), "volume m is read-write"},
+		{"hand-written read-write volume of a revision the namespace is left out of", annotated(nil, volume(writable("m", revD))),
+			`no ModelCache of revision "` + revD + `" with compileCache: Capture and CompileCache=True`},
+		{"hand-written read-write volume of a revision not placed yet", annotated(nil, volume(writable("m", revE))),
+			`no ModelCache of revision "` + revE + `" with compileCache: Capture and CompileCache=True`},
+		{"hand-written read-write volume of a cache being deleted", annotated(nil, volume(writable("m", revF))),
+			`no ModelCache of revision "` + revF + `" with compileCache: Capture and CompileCache=True`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resp, _ := admit(t, cluster(t), "team-a", mustJSON(t, tc.pod))
