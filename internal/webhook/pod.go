@@ -1,5 +1,6 @@
 // Package webhook is the pod admission webhook. It turns one annotation, modelwarm.io/cache, into a read-only model
-// volume and the scheduling hints that go with it, and refuses pods that name a model their namespace may not use.
+// volume and the scheduling hints that go with it, and, for a namespace that opted in, into a writable compile cache
+// volume for the engine. It refuses pods that name a model their namespace may not use.
 package webhook
 
 import (
@@ -20,6 +21,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/coldstart"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/compilekey"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/modelcache"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/placement"
 )
@@ -31,12 +34,23 @@ const (
 	volumeName   = "modelwarm-model"
 	modelPathEnv = "MODELWARM_MODEL_PATH"
 	offlineEnv   = "HF_HUB_OFFLINE"
+
+	compileVolumeName = "modelwarm-compile-cache"
+	compileMountPath  = "/var/cache/modelwarm"
 )
+
+// compileEnv holds, for each engine, the variables that send its compile caches into the compile cache volume. The
+// engine hashes none of them into its own cache key.
+var compileEnv = map[string][]corev1.EnvVar{
+	"vllm": {{Name: "VLLM_CACHE_ROOT", Value: compileMountPath + "/vllm"}, {Name: "TRITON_CACHE_DIR", Value: compileMountPath + "/triton"}},
+}
 
 // Pods is the admission handler.
 type Pods struct {
-	reader   client.Reader
-	requests *prometheus.CounterVec
+	reader client.Reader
+	// compileCache is the cluster's switch for the compile cache. Off, no pod gets a writable volume.
+	compileCache bool
+	requests     *prometheus.CounterVec
 }
 
 // The results of a request. An error is a failed lookup, which refuses the pod too, but not because of the pod.
@@ -47,8 +61,9 @@ const (
 )
 
 // NewPods returns the handler with its counter registered on reg. reader is the controller's informer cache.
-func NewPods(reader client.Reader, reg prometheus.Registerer) *Pods {
-	p := &Pods{reader: reader, requests: promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
+// compileCache turns the compile cache on for the cluster.
+func NewPods(reader client.Reader, reg prometheus.Registerer, compileCache bool) *Pods {
+	p := &Pods{reader: reader, compileCache: compileCache, requests: promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 		Name: "modelwarm_webhook_requests_total",
 		Help: "Pods the webhook was asked about, by result: allowed, denied, or error when it could not tell.",
 	}, []string{"result"})}
@@ -92,7 +107,7 @@ func (p *Pods) admit(ctx context.Context, pod *corev1.Pod) error {
 			}
 			return apierrors.NewInternalError(err)
 		}
-		if err := mutate(pod, &cache); err != nil {
+		if err := mutate(pod, &cache, p.compileCache); err != nil {
 			return err
 		}
 	}
@@ -102,6 +117,11 @@ func (p *Pods) admit(ctx context.Context, pod *corev1.Pod) error {
 		}
 		if err := p.authorize(ctx, ns, v); err != nil {
 			return err
+		}
+		if !ptr.Deref(v.CSI.ReadOnly, false) {
+			if err := p.authorizeWrite(ctx, ns, v); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -125,9 +145,28 @@ func (p *Pods) authorize(ctx context.Context, ns string, v corev1.Volume) error 
 	return fmt.Errorf("volume %s: namespace %s may not use model revision %q", v.Name, ns, name)
 }
 
-// mutate gives pod the revision cache resolved to. Doing it again, on a pod copied from a running one, changes nothing
-// unless the cache moved on.
-func mutate(pod *corev1.Pod, cache *v1alpha1.ModelCache) error {
+// authorizeWrite admits a writable volume only in a namespace that opted in to the compile cache for the volume's
+// revision, and only while the cluster has the compile cache on.
+func (p *Pods) authorizeWrite(ctx context.Context, ns string, v corev1.Volume) error {
+	if !p.compileCache {
+		return fmt.Errorf("volume %s is read-write, and the compile cache is off in this cluster", v.Name)
+	}
+	rev := v.CSI.VolumeAttributes[v1alpha1.CSIRevisionAttribute]
+	var caches v1alpha1.ModelCacheList
+	if err := p.reader.List(ctx, &caches, client.InNamespace(ns)); err != nil {
+		return apierrors.NewInternalError(err)
+	}
+	if slices.ContainsFunc(caches.Items, func(c v1alpha1.ModelCache) bool {
+		return c.Spec.CompileCache == v1alpha1.CompileCacheCapture && c.Status.ResolvedRevision == rev
+	}) {
+		return nil
+	}
+	return fmt.Errorf("volume %s is read-write, and namespace %s has no ModelCache of revision %q with compileCache: Capture", v.Name, ns, rev)
+}
+
+// mutate gives pod the revision cache resolved to, and the compile cache volume when compileCache is on and the cache
+// opted in. Doing it again, on a pod copied from a running one, changes nothing unless the cache moved on.
+func mutate(pod *corev1.Pod, cache *v1alpha1.ModelCache, compileCache bool) error {
 	rev := cache.Status.ResolvedRevision
 	if rev == "" {
 		why := "it was just created"
@@ -159,7 +198,8 @@ func mutate(pod *corev1.Pod, cache *v1alpha1.ModelCache) error {
 	pod.Labels[v1alpha1.RevisionLabel] = rev
 	// A pod copied from a running one carries that one's breakdown.
 	delete(pod.Annotations, v1alpha1.ColdstartAnnotation)
-	return nil
+	// Last, because the pod key covers the model mount and the variables above.
+	return setCompileCache(pod, rev, compileCache && cache.Spec.CompileCache == v1alpha1.CompileCacheCapture)
 }
 
 func mountPath(pod *corev1.Pod, cache string) (string, error) {
@@ -243,4 +283,93 @@ func addMount(c *corev1.Container, dir string) error {
 	}
 	c.Env = slices.Insert(c.Env, 0, corev1.EnvVar{Name: modelPathEnv, Value: dir})
 	return nil
+}
+
+// setCompileCache gives the engine container the compile cache volume, its mount and the engine's variables when want
+// holds, and takes away what an earlier admission gave the pod otherwise. A container that sets one of the variables
+// itself gets nothing, since the engine would then write elsewhere. The variables keep their place, so one that another
+// webhook added after them can still refer to them.
+func setCompileCache(pod *corev1.Pod, rev string, want bool) error {
+	vi := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == compileVolumeName })
+	if vi >= 0 && !isModelVolume(pod.Spec.Volumes[vi]) {
+		return errors.New("the pod already has a volume named " + compileVolumeName + ", which is reserved for the compile cache")
+	}
+	var engine string
+	var env []corev1.EnvVar
+	if want {
+		engine, env = compileTarget(pod)
+	}
+	for i := range pod.Spec.Containers {
+		c := &pod.Spec.Containers[i]
+		n := len(c.VolumeMounts)
+		if c.VolumeMounts = slices.DeleteFunc(c.VolumeMounts, isCompileMount); len(c.VolumeMounts) < n && c.Name != engine {
+			c.Env = slices.DeleteFunc(c.Env, isCompileEnv)
+		}
+	}
+	if engine == "" {
+		if vi >= 0 {
+			pod.Spec.Volumes = slices.Delete(pod.Spec.Volumes, vi, vi+1)
+		}
+		return nil
+	}
+
+	c := &pod.Spec.Containers[slices.IndexFunc(pod.Spec.Containers, func(c corev1.Container) bool { return c.Name == engine })]
+	for _, m := range c.VolumeMounts {
+		if path.Clean(m.MountPath) == compileMountPath {
+			return fmt.Errorf("container %s already mounts volume %s at %s, where the compile cache goes", c.Name, m.Name, compileMountPath)
+		}
+	}
+	// Last, as addMount puts the model's, so a second admission gives the same order.
+	c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: compileVolumeName, MountPath: compileMountPath})
+	for _, e := range env {
+		if !slices.ContainsFunc(c.Env, func(have corev1.EnvVar) bool { return have.Name == e.Name }) {
+			c.Env = append(c.Env, e)
+		}
+	}
+
+	// The key leaves out every volume with the attribute, whatever its value, so the value can go in after.
+	attrs := map[string]string{v1alpha1.CSIRevisionAttribute: rev, compilekey.Attribute: ""}
+	vol := corev1.Volume{Name: compileVolumeName, VolumeSource: corev1.VolumeSource{CSI: &corev1.CSIVolumeSource{
+		Driver: v1alpha1.CSIDriver, ReadOnly: ptr.To(false), VolumeAttributes: attrs,
+	}}}
+	if vi >= 0 {
+		pod.Spec.Volumes[vi] = vol
+	} else {
+		pod.Spec.Volumes = append(pod.Spec.Volumes, vol)
+	}
+	key, err := compilekey.PodKey(pod, engine)
+	if err != nil {
+		return err
+	}
+	attrs[compilekey.Attribute] = key.String()
+	return nil
+}
+
+// compileTarget names the engine container and the variables it gets. It returns "" when no container runs an engine
+// that ModelWarm knows, or when the engine container sets one of the variables to a value of its own.
+func compileTarget(pod *corev1.Pod) (string, []corev1.EnvVar) {
+	name, engine := coldstart.PickEngine(pod, "")
+	if engine == nil || compileEnv[engine.Name()] == nil {
+		return "", nil
+	}
+	env := compileEnv[engine.Name()]
+	c := pod.Spec.Containers[slices.IndexFunc(pod.Spec.Containers, func(c corev1.Container) bool { return c.Name == name })]
+	if slices.ContainsFunc(c.Env, func(have corev1.EnvVar) bool {
+		return !isCompileEnv(have) && slices.ContainsFunc(env, func(e corev1.EnvVar) bool { return e.Name == have.Name })
+	}) {
+		return "", nil
+	}
+	return name, env
+}
+
+func isCompileMount(m corev1.VolumeMount) bool { return m.Name == compileVolumeName }
+
+// isCompileEnv reports whether e is one of the variables the webhook sets for an engine, with the webhook's value.
+func isCompileEnv(e corev1.EnvVar) bool {
+	for _, vars := range compileEnv {
+		if slices.ContainsFunc(vars, func(v corev1.EnvVar) bool { return v.Name == e.Name && v.Value == e.Value && e.ValueFrom == nil }) {
+			return true
+		}
+	}
+	return false
 }

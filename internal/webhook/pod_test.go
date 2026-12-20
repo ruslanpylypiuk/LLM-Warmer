@@ -24,11 +24,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/compilekey"
 )
 
 const (
 	revA = "hf-aaaaaaaaaaaaaaaa"
 	revB = "hf-bbbbbbbbbbbbbbbb"
+	revC = "hf-cccccccccccccccc"
 )
 
 func testScheme(t *testing.T) *runtime.Scheme {
@@ -51,6 +53,13 @@ func modelCache(ns, name, rev string) *v1alpha1.ModelCache {
 	}
 }
 
+// optedIn is a cache whose namespace opted in to the compile cache.
+func optedIn(ns, name, rev string) *v1alpha1.ModelCache {
+	c := modelCache(ns, name, rev)
+	c.Spec.CompileCache = v1alpha1.CompileCacheCapture
+	return c
+}
+
 func revision(name string, namespaces ...string) *v1alpha1.ModelRevision {
 	return &v1alpha1.ModelRevision{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -63,14 +72,16 @@ func cluster(t *testing.T) client.Reader {
 	unresolved.Status.Conditions = []metav1.Condition{{Type: "Resolved", Status: metav1.ConditionFalse, Reason: "Unauthorized", Message: "the repo is gated"}}
 	return fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(
 		modelCache("team-a", "qwen", revA), modelCache("team-a", "fresh", ""), unresolved, modelCache("team-a", "revoked", revB),
-		modelCache("team-b", "theirs", revB), revision(revA, "team-a"), revision(revB, "team-b"),
+		modelCache("team-b", "theirs", revB), optedIn("team-a", "qwen-cc", revC),
+		revision(revA, "team-a"), revision(revB, "team-b"), revision(revC, "team-a"),
 	).Build()
 }
 
-// admit sends raw through the handler the API server calls, and returns the pod after its patch.
+// admit sends raw through the handler the API server calls, with the compile cache on, and returns the pod after its
+// patch.
 func admit(t *testing.T, r client.Reader, ns string, raw []byte) (admission.Response, *corev1.Pod) {
 	t.Helper()
-	return admitBy(t, NewPods(r, prometheus.NewRegistry()), ns, raw)
+	return admitBy(t, NewPods(r, prometheus.NewRegistry(), true), ns, raw)
 }
 
 func admitBy(t *testing.T, p *Pods, ns string, raw []byte) (admission.Response, *corev1.Pod) {
@@ -125,24 +136,119 @@ func modelVolume(name, rev string) corev1.Volume {
 	}}}
 }
 
+// withModel is what the webhook makes of a pod annotated with cache, resolved to rev, when it adds no compile cache.
+func withModel(cache, rev string) *corev1.Pod {
+	want := annotated(map[string]string{"modelwarm.io/cache": cache})
+	want.Labels = map[string]string{"modelwarm.io/revision": rev}
+	want.Spec.NodeSelector = map[string]string{"gpu": "true"}
+	want.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+		PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{Weight: 100, Preference: corev1.NodeSelectorTerm{
+			MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "rev.modelwarm.io/" + rev, Operator: "In", Values: []string{"ready"}}},
+		}}},
+	}}
+	want.Spec.Volumes = []corev1.Volume{modelVolume("modelwarm-model", rev)}
+	want.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "MODELWARM_MODEL_PATH", Value: "/models/" + cache}, {Name: "HF_HUB_OFFLINE", Value: "1"}}
+	want.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "modelwarm-model", MountPath: "/models/" + cache, ReadOnly: true}}
+	return want
+}
+
 func TestAnnotatedPodGetsTheModel(t *testing.T) {
 	_, got := admit(t, cluster(t), "team-a", mustJSON(t, annotated(map[string]string{"modelwarm.io/cache": "qwen"})))
 	if got == nil {
 		t.Fatal("denied")
 	}
-	want := annotated(map[string]string{"modelwarm.io/cache": "qwen"})
-	want.Labels = map[string]string{"modelwarm.io/revision": revA}
-	want.Spec.NodeSelector = map[string]string{"gpu": "true"}
-	want.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
-		PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{Weight: 100, Preference: corev1.NodeSelectorTerm{
-			MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "rev.modelwarm.io/" + revA, Operator: "In", Values: []string{"ready"}}},
-		}}},
-	}}
-	want.Spec.Volumes = []corev1.Volume{modelVolume("modelwarm-model", revA)}
-	want.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "MODELWARM_MODEL_PATH", Value: "/models/qwen"}, {Name: "HF_HUB_OFFLINE", Value: "1"}}
-	want.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "modelwarm-model", MountPath: "/models/qwen", ReadOnly: true}}
-	if !equality.Semantic.DeepEqual(got, want) {
+	if want := withModel("qwen", revA); !equality.Semantic.DeepEqual(got, want) {
 		t.Errorf("got  %s\nwant %s", mustJSON(t, got), mustJSON(t, want))
+	}
+}
+
+// withCompileCache adds to want, a pod withModel gives, what the webhook adds for a cache that opted in to the
+// compile cache: the volume, its mount and the variables in the vllm container, and the key the controller computes
+// from the pod as the API server stores it.
+func withCompileCache(t *testing.T, want *corev1.Pod, rev string) *corev1.Pod {
+	t.Helper()
+	want.Spec.Volumes = append(want.Spec.Volumes, corev1.Volume{Name: "modelwarm-compile-cache", VolumeSource: corev1.VolumeSource{CSI: &corev1.CSIVolumeSource{
+		Driver: "modelwarm.io", ReadOnly: ptr.To(false), VolumeAttributes: map[string]string{"revision": rev, "compileKey": ""},
+	}}})
+	c := &want.Spec.Containers[slices.IndexFunc(want.Spec.Containers, func(c corev1.Container) bool { return c.Name == "vllm" })]
+	c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "modelwarm-compile-cache", MountPath: "/var/cache/modelwarm"})
+	c.Env = append(c.Env, corev1.EnvVar{Name: "VLLM_CACHE_ROOT", Value: "/var/cache/modelwarm/vllm"}, corev1.EnvVar{Name: "TRITON_CACHE_DIR", Value: "/var/cache/modelwarm/triton"})
+	setKey(t, want)
+	return want
+}
+
+// setKey writes the pod key of p into its compile cache volume.
+func setKey(t *testing.T, p *corev1.Pod) {
+	t.Helper()
+	key, err := compilekey.PodKey(p, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Spec.Volumes[slices.IndexFunc(p.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == "modelwarm-compile-cache" })].CSI.VolumeAttributes["compileKey"] = key.String()
+}
+
+func TestOptedInPodGetsTheCompileCache(t *testing.T) {
+	// The sidecar is the engine container with another name and image, so it has the model as the engine has.
+	sidecar := func(p *corev1.Pod) {
+		proxy := p.Spec.Containers[0]
+		proxy.Name, proxy.Image = "proxy", "envoy"
+		proxy.Env, proxy.VolumeMounts = slices.Clone(proxy.Env), slices.Clone(proxy.VolumeMounts)
+		p.Spec.Containers = slices.Insert(p.Spec.Containers, 0, proxy)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*corev1.Pod)
+	}{
+		{"the template", func(*corev1.Pod) {}},
+		// Only the engine writes compiled code, and capture refuses a pod where another container mounts the volume.
+		{"a sidecar before the engine", sidecar},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := annotated(map[string]string{"modelwarm.io/cache": "qwen-cc"}, tc.edit)
+			_, got := admit(t, cluster(t), "team-a", mustJSON(t, in))
+			if got == nil {
+				t.Fatal("denied")
+			}
+			want := withModel("qwen-cc", revC)
+			tc.edit(want)
+			if want = withCompileCache(t, want, revC); !equality.Semantic.DeepEqual(got, want) {
+				t.Errorf("got  %s\nwant %s", mustJSON(t, got), mustJSON(t, want))
+			}
+		})
+	}
+}
+
+func TestNoCompileCache(t *testing.T) {
+	sets := func(e corev1.EnvVar) func(*corev1.Pod) {
+		return func(p *corev1.Pod) { p.Spec.Containers[0].Env = append(p.Spec.Containers[0].Env, e) }
+	}
+	fromConfigMap := corev1.EnvVar{Name: "TRITON_CACHE_DIR", ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
+		LocalObjectReference: corev1.LocalObjectReference{Name: "triton"}, Key: "dir",
+	}}}
+	for _, tc := range []struct {
+		name  string
+		on    bool
+		cache string
+		rev   string
+		edit  func(*corev1.Pod)
+	}{
+		{"not opted in", true, "qwen", revA, func(*corev1.Pod) {}},
+		{"off in the cluster", false, "qwen-cc", revC, func(*corev1.Pod) {}},
+		{"container sets VLLM_CACHE_ROOT", true, "qwen-cc", revC, sets(corev1.EnvVar{Name: "VLLM_CACHE_ROOT", Value: "/cache"})},
+		{"container sets TRITON_CACHE_DIR from a ConfigMap", true, "qwen-cc", revC, sets(fromConfigMap)},
+		{"no engine ModelWarm knows", true, "qwen-cc", revC, func(p *corev1.Pod) { p.Spec.Containers[0].Image = "sglang" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := annotated(map[string]string{"modelwarm.io/cache": tc.cache}, tc.edit)
+			_, got := admitBy(t, NewPods(cluster(t), prometheus.NewRegistry(), tc.on), "team-a", mustJSON(t, in))
+			if got == nil {
+				t.Fatal("denied")
+			}
+			want := withModel(tc.cache, tc.rev)
+			if tc.edit(want); !equality.Semantic.DeepEqual(got, want) {
+				t.Errorf("got  %s\nwant %s", mustJSON(t, got), mustJSON(t, want))
+			}
+		})
 	}
 }
 
@@ -207,6 +313,48 @@ func TestAdmittingAnAdmittedPod(t *testing.T) {
 	}
 }
 
+// The API server calls the webhook again when another webhook changed the pod after it, and a pod may be copied from
+// a running one. Either way the pod ends with the key of the pod the webhook lets through.
+func TestCompileCacheAdmittedAgain(t *testing.T) {
+	_, first := admit(t, cluster(t), "team-a", mustJSON(t, annotated(map[string]string{"modelwarm.io/cache": "qwen-cc"})))
+	if first == nil {
+		t.Fatal("denied")
+	}
+	if _, again := admit(t, cluster(t), "team-a", mustJSON(t, first)); !equality.Semantic.DeepEqual(first, again) {
+		t.Errorf("second admission changed the pod:\n%s\n%s", mustJSON(t, first), mustJSON(t, again))
+	}
+
+	// An injector that adds a variable after the webhook's may refer to them, so they stay before it.
+	injected := first.DeepCopy()
+	injected.Spec.Containers[0].Env = append(injected.Spec.Containers[0].Env, corev1.EnvVar{Name: "KERNELS", Value: "$(VLLM_CACHE_ROOT)/kernels"})
+	_, again := admit(t, cluster(t), "team-a", mustJSON(t, injected))
+	want := injected.DeepCopy()
+	if setKey(t, want); !equality.Semantic.DeepEqual(again, want) {
+		t.Errorf("after an injector, got  %s\nwant %s", mustJSON(t, again), mustJSON(t, want))
+	}
+	if want.Spec.Volumes[1].CSI.VolumeAttributes["compileKey"] == first.Spec.Volumes[1].CSI.VolumeAttributes["compileKey"] {
+		t.Error("the key did not change with the engine container")
+	}
+	if _, third := admit(t, cluster(t), "team-a", mustJSON(t, again)); !equality.Semantic.DeepEqual(again, third) {
+		t.Errorf("third admission changed the pod:\n%s\n%s", mustJSON(t, again), mustJSON(t, third))
+	}
+
+	optedOut := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(modelCache("team-a", "qwen-cc", revC), revision(revC, "team-a")).Build()
+	_, copied := admit(t, optedOut, "team-a", mustJSON(t, first))
+	if want := withModel("qwen-cc", revC); !equality.Semantic.DeepEqual(copied, want) {
+		t.Errorf("a copy made after the opt-out kept the compile cache:\n%s\nwant %s", mustJSON(t, copied), mustJSON(t, want))
+	}
+
+	own := first.DeepCopy()
+	own.Spec.Containers[0].Env[slices.IndexFunc(own.Spec.Containers[0].Env, func(e corev1.EnvVar) bool { return e.Name == "VLLM_CACHE_ROOT" })].Value = "/cache"
+	_, copied = admit(t, cluster(t), "team-a", mustJSON(t, own))
+	want = withModel("qwen-cc", revC)
+	want.Spec.Containers[0].Env = append(want.Spec.Containers[0].Env, corev1.EnvVar{Name: "VLLM_CACHE_ROOT", Value: "/cache"})
+	if !equality.Semantic.DeepEqual(copied, want) {
+		t.Errorf("a copy whose engine sets VLLM_CACHE_ROOT itself:\n%s\nwant %s", mustJSON(t, copied), mustJSON(t, want))
+	}
+}
+
 func TestDenied(t *testing.T) {
 	cache := func(name string) map[string]string { return map[string]string{"modelwarm.io/cache": name} }
 	at := func(p string) map[string]string {
@@ -215,6 +363,8 @@ func TestDenied(t *testing.T) {
 	volume := func(v corev1.Volume) func(*corev1.Pod) {
 		return func(p *corev1.Pod) { p.Spec.Volumes = append(p.Spec.Volumes, v) }
 	}
+	unset := modelVolume("m", revA)
+	unset.CSI.ReadOnly = nil
 	for _, tc := range []struct {
 		name string
 		pod  *corev1.Pod
@@ -240,6 +390,13 @@ func TestDenied(t *testing.T) {
 		{"hand-written volume of no revision", annotated(nil, volume(modelVolume("m", "hf-0000000000000000"))), "may not use model revision"},
 		{"hand-written volume without a revision", annotated(nil, volume(modelVolume("m", ""))), "may not use model revision"},
 		{"annotated, with another namespace's volume", annotated(cache("qwen"), volume(modelVolume("m", revB))), "volume m: namespace team-a may not use"},
+		{"compile cache volume name in use", annotated(cache("qwen"), volume(corev1.Volume{Name: "modelwarm-compile-cache"})), "reserved for the compile cache"},
+		{"compile cache path in use", annotated(cache("qwen-cc"), func(p *corev1.Pod) {
+			p.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "x", MountPath: "/var/cache/modelwarm/"}}
+		}), "container vllm already mounts volume x at /var/cache/modelwarm"},
+		{"hand-written read-write volume of a revision the namespace did not opt in for", annotated(nil, volume(writable("m", revA))),
+			`volume m is read-write, and namespace team-a has no ModelCache of revision "` + revA + `" with compileCache: Capture`},
+		{"hand-written volume without readOnly", annotated(nil, volume(unset)), "volume m is read-write"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resp, _ := admit(t, cluster(t), "team-a", mustJSON(t, tc.pod))
@@ -253,11 +410,27 @@ func TestDenied(t *testing.T) {
 	}
 }
 
+func writable(name, rev string) corev1.Volume {
+	v := modelVolume(name, rev)
+	v.CSI.ReadOnly = ptr.To(false)
+	return v
+}
+
 func TestHandWrittenVolumeIsLeftAlone(t *testing.T) {
-	in := annotated(nil, func(p *corev1.Pod) { p.Spec.Volumes = []corev1.Volume{modelVolume("m", revA)} })
-	resp, _ := admit(t, cluster(t), "team-a", mustJSON(t, in))
-	if !resp.Allowed || len(resp.Patches) != 0 || resp.Patch != nil {
-		t.Errorf("allowed=%v patches=%v", resp.Allowed, resp.Patches)
+	for name, v := range map[string]corev1.Volume{"read-only": modelVolume("m", revA), "read-write, opted in": writable("m", revC)} {
+		in := annotated(nil, func(p *corev1.Pod) { p.Spec.Volumes = []corev1.Volume{v} })
+		resp, _ := admit(t, cluster(t), "team-a", mustJSON(t, in))
+		if !resp.Allowed || len(resp.Patches) != 0 || resp.Patch != nil {
+			t.Errorf("%s: allowed=%v patches=%v", name, resp.Allowed, resp.Patches)
+		}
+	}
+}
+
+func TestReadWriteVolumeWhileTheCompileCacheIsOff(t *testing.T) {
+	in := annotated(nil, func(p *corev1.Pod) { p.Spec.Volumes = []corev1.Volume{writable("m", revC)} })
+	resp, _ := admitBy(t, NewPods(cluster(t), prometheus.NewRegistry(), false), "team-a", mustJSON(t, in))
+	if resp.Allowed || !strings.Contains(resp.Result.Message, "volume m is read-write, and the compile cache is off in this cluster") {
+		t.Errorf("allowed=%v %q", resp.Allowed, resp.Result.Message)
 	}
 }
 
@@ -290,6 +463,15 @@ func TestLookupFailureIsNotADenial(t *testing.T) {
 			t.Errorf("%s: allowed=%v code=%d, want a 500", name, resp.Allowed, resp.Result.Code)
 		}
 	}
+	noList := interceptor.NewClient(cluster(t).(client.WithWatch), interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return context.DeadlineExceeded
+		},
+	})
+	writer := annotated(nil, func(p *corev1.Pod) { p.Spec.Volumes = []corev1.Volume{writable("m", revC)} })
+	if resp, _ := admit(t, noList, "team-a", mustJSON(t, writer)); resp.Allowed || resp.Result.Code != http.StatusInternalServerError {
+		t.Errorf("opt-in: allowed=%v code=%d, want a 500", resp.Allowed, resp.Result.Code)
+	}
 }
 
 func TestRequestsAreCountedByResult(t *testing.T) {
@@ -301,7 +483,7 @@ func TestRequestsAreCountedByResult(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	p := NewPods(reader, prometheus.NewRegistry())
+	p := NewPods(reader, prometheus.NewRegistry(), true)
 	for _, cache := range []string{"qwen", "nope", "theirs", "broken"} {
 		admitBy(t, p, "team-a", mustJSON(t, annotated(map[string]string{"modelwarm.io/cache": cache})))
 	}
