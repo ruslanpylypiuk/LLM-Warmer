@@ -145,8 +145,8 @@ func (p *Pods) authorize(ctx context.Context, ns string, v corev1.Volume) error 
 	return fmt.Errorf("volume %s: namespace %s may not use model revision %q", v.Name, ns, name)
 }
 
-// authorizeWrite admits a writable volume only in a namespace that opted in to the compile cache for the volume's
-// revision, and only while the cluster has the compile cache on.
+// authorizeWrite admits a writable volume only in a namespace that keeps compile caches of the volume's revision, and
+// only while the cluster has the compile cache on.
 func (p *Pods) authorizeWrite(ctx context.Context, ns string, v corev1.Volume) error {
 	if !p.compileCache {
 		return fmt.Errorf("volume %s is read-write, and the compile cache is off in this cluster", v.Name)
@@ -157,15 +157,23 @@ func (p *Pods) authorizeWrite(ctx context.Context, ns string, v corev1.Volume) e
 		return apierrors.NewInternalError(err)
 	}
 	if slices.ContainsFunc(caches.Items, func(c v1alpha1.ModelCache) bool {
-		return c.Spec.CompileCache == v1alpha1.CompileCacheCapture && c.Status.ResolvedRevision == rev
+		return c.Status.ResolvedRevision == rev && keepsCompileCaches(&c)
 	}) {
 		return nil
 	}
-	return fmt.Errorf("volume %s is read-write, and namespace %s has no ModelCache of revision %q with compileCache: Capture", v.Name, ns, rev)
+	return fmt.Errorf("volume %s is read-write, and namespace %s has no ModelCache of revision %q with compileCache: Capture and CompileCache=True", v.Name, ns, rev)
+}
+
+// keepsCompileCaches reports whether c's pods may mount a compile cache volume: c asks for one, and placement listed
+// its namespace in the revision's compileNamespaces, which the CSI driver checks at mount. A namespace placement left
+// out would get pods that never start.
+func keepsCompileCaches(c *v1alpha1.ModelCache) bool {
+	return c.DeletionTimestamp.IsZero() && c.Spec.CompileCache == v1alpha1.CompileCacheCapture &&
+		meta.IsStatusConditionTrue(c.Status.Conditions, placement.ConditionCompileCache)
 }
 
 // mutate gives pod the revision cache resolved to, and the compile cache volume when compileCache is on and the cache
-// opted in. Doing it again, on a pod copied from a running one, changes nothing unless the cache moved on.
+// keeps compile caches. Doing it again, on a pod copied from a running one, changes nothing unless the cache moved on.
 func mutate(pod *corev1.Pod, cache *v1alpha1.ModelCache, compileCache bool) error {
 	rev := cache.Status.ResolvedRevision
 	if rev == "" {
@@ -199,7 +207,7 @@ func mutate(pod *corev1.Pod, cache *v1alpha1.ModelCache, compileCache bool) erro
 	// A pod copied from a running one carries that one's breakdown.
 	delete(pod.Annotations, v1alpha1.ColdstartAnnotation)
 	// Last, because the pod key covers the model mount and the variables above.
-	return setCompileCache(pod, rev, compileCache && cache.Spec.CompileCache == v1alpha1.CompileCacheCapture)
+	return setCompileCache(pod, rev, compileCache && keepsCompileCaches(cache))
 }
 
 func mountPath(pod *corev1.Pod, cache string) (string, error) {

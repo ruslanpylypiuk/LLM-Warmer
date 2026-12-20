@@ -393,6 +393,8 @@ fi
 step "a namespace that opts in gets a private, capped volume in each pod"
 kubectl -n "$ns" patch modelcache tiny --type=merge -p '{"spec":{"compileCache":"Capture"}}' >/dev/null
 eventually opted_in
+# The webhook admits the volume once the cache says CompileCache=True, which placement writes after the NodeCache.
+kubectl -n "$ns" wait modelcache tiny --for=condition=CompileCache --timeout=30s >/dev/null
 for p in cc-1 cc-2; do writer "$p" | kubectl -n "$ns" apply -f -; done
 kubectl -n "$ns" wait pod/cc-1 pod/cc-2 --for=condition=Ready --timeout=120s
 [ "$(kubectl -n "$ns" exec cc-1 -- sh -c 'echo hello >/cache/f && cat /cache/f')" = hello ] || fail "cc-1 cannot write its volume"
