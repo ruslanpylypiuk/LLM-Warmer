@@ -1,6 +1,6 @@
 # 0004: An image is pulled when its cache is placed, and the pages a start reads from it are read at mount, by a reader pod that mounts the image as a volume
 
-Status: proposed, 21 Dec 2026. Builds on [0001](0001-warm-the-start-path.md), which named image files as the third part of the start path and left open how the agent warms them. Nothing here is built, and no GPU run has checked this design. Each number says whether it is measured, with its source, or inferred. The IW0 probe in [PRs in landing order](#prs-in-landing-order) runs before any code, and its results amend this record, as CC0 amended [0003](0003-compile-cache.md). [Unconfirmed](#unconfirmed) lists what rests on reading and not on a run. [Decisions for the owner](#decisions-for-the-owner) lists what an approval settles.
+Status: proposed, 21 Dec 2026. Builds on [0001](0001-warm-the-start-path.md), which named image files as the third part of the start path and left open how the agent warms them. Nothing here is built, and no GPU run has checked this design. A probe on kind on 21 Dec checked how `image` volumes and `mincore` behave ([What the kind probe showed](#what-the-kind-probe-showed)). Each number says whether it is measured, with its source, or inferred. The IW0 probe in [PRs in landing order](#prs-in-landing-order) runs before any code, and its results amend this record, as CC0 amended [0003](0003-compile-cache.md). [Unconfirmed](#unconfirmed) lists what rests on reading and not on a run. [Decisions for the owner](#decisions-for-the-owner) lists what an approval settles.
 
 ## The question
 
@@ -97,14 +97,27 @@ This record uses four words. The start set is the pages of an image's files that
 
 containerd unpacks each layer into a directory of its overlayfs snapshotter. A container's root filesystem is an overlay mount over those directories. overlayfs keeps no page cache of its own for a file that it has not copied up. A read goes to the layer's file, and the pages belong to that file's inode. Every mount that shares the layer shares the pages.
 
-- **An `image` volume is one more mount of the same layers.** A page that the image reader reads through the volume is the page that the engine reads through its root filesystem. This holds for the overlayfs snapshotter, which is the default of containerd and of k3s. It is inferred from the kernel's design, and IW0 checks it.
+- **An `image` volume is one more mount of the same layers.** A page that the image reader reads through the volume is the page that the engine reads through its root filesystem. This holds for the overlayfs snapshotter, which is the default of containerd and of k3s. It is measured on kind, in the next section.
 - **The whole image is too much.** The image is 9.3 GiB as pulled. Its unpacked size is not recorded. Read whole at the NVMe's 339 MB/s, even 9.3 GiB takes 29 s, and it does not fit in 32 GB beside 15.24 GB of weights and the engine. The reader must read only what a start reads.
 - **Only a real start says what a start reads.** This answers the question [0001](0001-warm-the-start-path.md) left open. Running the image once with a no-op import cannot get arm g's 28 s, because 12 of them are outside the imports. A recorded profile covers them, and needs no knowledge of the engine.
 - **`mincore` records pages, not reads.** It also reports a page that is resident for another reason, such as one the unpack wrote. The byte cap in [The profile](#the-profile) refuses a profile that such pages inflate.
 
+### What the kind probe showed
+
+Measured on 21 Dec 2026 on kind with Kubernetes 1.35.0, containerd 2.2.0, overlayfs and Linux 7.0. One pod ran `alpine:3.22` by digest. A second pod on the same node mounted that image as a volume, with one container as UID 65532 and one as UID 0, both with every capability dropped. The file was the image's `libcrypto.so.3`, 1222 pages, dropped from the page cache first.
+
+| Question | Result |
+|---|---|
+| Does a container's read show through the volume? | Yes. After the first pod read 1 MiB, UID 0 counted 320 resident pages, against 0 before. The 64 pages over 1 MiB are the kernel's readahead (inferred) |
+| Does `mincore` work for a non-root reader? | No. UID 65532 was told that all 1222 pages were resident. Since Linux 5.2 the kernel says so to a caller that neither owns the file nor may write it, and returns no error |
+| Does it need a capability? | No, for a file that root owns. UID 0 had none |
+| Is the volume `noexec`? | No. The mount options have no `noexec`, and a binary of the image ran from the volume |
+
+So a record runs as UID 0 with no capability. A non-root record would list the whole image, and the cap would refuse every profile.
+
 ## The image reader
 
-One pod shape does three jobs, told apart by its arguments. It is the weights reader's shape with other volumes. The example is the read job. A pull has the `image` volume only.
+One pod shape does three jobs, told apart by its arguments. It is the weights reader's shape with other volumes. The example is the read job. A pull has the `image` volume only. A record runs as UID 0, still with every capability dropped.
 
 ```yaml
 apiVersion: v1
@@ -145,6 +158,7 @@ spec:
 - **One name per image and node.** Two jobs for one image never run together. A mount that finds an image reader running starts none, as a mount that finds a weights reader does today.
 - **The reader does not trust the image.** The image is a tenant's data. The reader opens each name without following a symbolic link, without blocking, and checks on the open descriptor that it is a regular file. It skips everything else. It stops at a set number of files, which is set from IW0's count.
 - **The reader does not trust the profile.** A read opens each listed path below the volume's root in the same way, and reads nothing else.
+- **A record skips files that root does not own.** Without `CAP_FOWNER`, `mincore` calls every page of such a file resident. IW0 counts how many of the start set's files that leaves out.
 - **`mincore` reads nothing.** A record maps each file and asks the kernel which pages are resident. It adds no page to the cache.
 
 ## The pull
@@ -284,18 +298,18 @@ On the node, the store gains one directory:
   profiles/<64 hex of the digest>/profile     the profile, written by an image reader
 ```
 
-The agent makes each directory, owned by UID 65532, and deletes it when no row names the digest and no image reader runs. The agent never reads a profile. It checks that the file exists, without following a link.
+The agent makes each directory, owned by root and readable by all, and deletes it when no row names the digest and no image reader runs. The agent never reads a profile. It checks that the file exists, without following a link.
 
 ## Trust and security
 
 - **The agent's RBAC does not change.** It may already create, read and delete pods in the node namespace. The controller's does not change either.
-- **The `modelwarm-readers` policy widens in two places.** A reader's volume may also be an `image` volume whose `reference` ends in `@sha256:` and 64 hex characters. A reader may mount read-write one hostPath, under `<store>/profiles/`. Everything else stays: the agent's own node, the agent image, the `warm` subcommand, no environment, non-root, no capability, no host namespace, no service account token.
+- **The `modelwarm-readers` policy widens in three places.** A reader's volume may also be an `image` volume whose `reference` ends in `@sha256:` and 64 hex characters. A reader may mount read-write one hostPath, under `<store>/profiles/`. A reader whose only volumes are one `image` volume and that hostPath may run as UID 0. Everything else stays: the agent's own node, the agent image, the `warm` subcommand, no environment, non-root for every other reader, no capability, no host namespace, no service account token.
 - **The chart renders the wider rule only with `imageWarm.enabled`.** A CEL expression that names a field the API server's pod schema lacks may not compile, and the policy fails closed, which would stop the weights reader too (inferred). IW2 checks the chart on the oldest Kubernetes it supports.
-- **A stolen agent token gains nothing new.** It can make its own node pull any image by digest and mount it read-only into an unprivileged agent-image container. Root on that node can already pull any image.
-- **Nothing from the image runs.** Kubernetes mounts an `image` volume read-only and `noexec`, by its 1.31 announcement, and IW0 reads the mount's options. The container that reads the volume is the agent image.
+- **A stolen agent token gains nothing new.** It can make its own node pull any image by digest and mount it read-only into an agent-image container that has no capability, as UID 0 at most. The agent itself is a privileged root container. Root on that node can already pull any image.
+- **Nothing from the image runs.** The container that reads the volume is the agent image, and the policy fixes its command. The mount itself does not prevent it: Kubernetes' 1.31 announcement says `noexec`, and containerd 2.2.0 did not set it on kind.
 - **A pre-pulled image gives a tenant no image it could not get.** The node pulled it with the node's credentials, which every pod on the node already pulls with.
 - **A tenant can fill a node's image disk.** Each cache lists at most two images, and nothing counts their bytes against placement's free-space check. A tenant that may create pods on those nodes can already do this. The operator's switch is the control.
-- **A profile is data.** A wrong or forged one makes an unprivileged reader read other pages of the same read-only image, up to the cap. The writable directory holds one image's profile and is owned by the reader's UID. The agent, which is root, never opens the file.
+- **A profile is data.** A wrong or forged one makes an unprivileged reader read other pages of the same read-only image, up to the cap. The writable directory holds one image's profile, and only a record can write it. The agent never opens the file.
 
 ## Page cache and switches
 
@@ -354,9 +368,9 @@ GPU runs needed:
 
 | PR | What lands | Verify |
 |---|---|---|
-| IW0 probe | `hack/baseline` only, written into `baseline.md`. (1) Where containerd keeps the image on gpu1, on which device, that device's read rate with `fio`, and the image's unpacked size and file count. (2) The start set: after a drop and one arm j start, the resident pages of the image's files, in bytes and files, by top directory, and the resident bytes of the host's NVIDIA libraries. (3) The floor: arm j twice with no drop between, which is arm g on ModelWarm's path. `runtime-import` of the second start, `MemAvailable` and `residentBytes` at Ready. (4) Arm m by hand: a pod created with the engine's pod reads the start set from check 2. (5) Arm m0 by hand. (6) After a fresh pull on gpu2, the resident share of the start set, at once and after 10 minutes. (7) On gpu2 with no model and no image, the fetch and a pull started together, each against its time alone. (8) Why the weights reader started late in `untainted`: the kubelet's `serializeImagePulls` and `maxParallelImagePulls`, and its log and containerd's during a repeat. (9) A pod with an `image` volume of the engine image by digest, as UID 65532, on the playground's Kubernetes and containerd and on CI's kind node: that it starts, its mount options, that a read through it makes the page resident for a container of the image, that `mincore` through it shows what a container read, and the time to walk the whole image. (10) The profile's size on disk | Each item that [Unconfirmed](#unconfirmed) says IW0 settles is settled, or this record is amended before IW1. Check 4 meets arm m's mark, or IW3 and IW4 are not built |
+| IW0 probe | `hack/baseline` only, written into `baseline.md`. (1) Where containerd keeps the image on gpu1, on which device, that device's read rate with `fio`, and the image's unpacked size and file count. (2) The start set: after a drop and one arm j start, the resident pages of the image's files, in bytes and files, by top directory, and the resident bytes of the host's NVIDIA libraries. (3) The floor: arm j twice with no drop between, which is arm g on ModelWarm's path. `runtime-import` of the second start, `MemAvailable` and `residentBytes` at Ready. (4) Arm m by hand: a pod created with the engine's pod reads the start set from check 2. (5) Arm m0 by hand. (6) After a fresh pull on gpu2, the resident share of the start set, at once and after 10 minutes. (7) On gpu2 with no model and no image, the fetch and a pull started together, each against its time alone. (8) Why the weights reader started late in `untainted`: the kubelet's `serializeImagePulls` and `maxParallelImagePulls`, and its log and containerd's during a repeat. (9) A pod with an `image` volume of the engine image by digest, as UID 65532, on the playground's Kubernetes and containerd: that it starts, its mount options, that a read through it makes the page resident for a container of the image, that `mincore` through it as UID 0 shows what a container read, how many files root does not own, and the time to walk the whole image. (10) The profile's size on disk | Each item that [Unconfirmed](#unconfirmed) says IW0 settles is settled, or this record is amended before IW1. Check 4 meets arm m's mark, or IW3 and IW4 are not built |
 | IW1 API | `ModelCache.spec.images` and the `Images` condition. `NodeCache` `spec.images`, `spec.imageProfiles` and `status.images`. `api.md` | envtest matrix: an image without a digest, a third image, a 33rd row and a changed request are refused. `make crdcheck` |
-| IW2 pull | Placement writes the rows, sets `Images`, and holds the taint for `Pulling`. The agent's pull reader, its phases and Events. The policy admits an `image` volume by digest. Chart `imageWarm.enabled` and `pullDeadline` | Unit: `Plan` holds the taint for `Pulling`, and not for `Failed` or for a silent agent after 5 minutes. kind e2e: a listed image is `Present` and on the worker, a digest that does not exist is `Failed` and the taint goes, a reader with a tag is refused by the policy, and with the switch off no row is written. `chartcheck`: the agent's rights are unchanged. GPU: arm p |
+| IW2 pull | Placement writes the rows, sets `Images`, and holds the taint for `Pulling`. The agent's pull reader, its phases and Events. The policy admits an `image` volume by digest. Chart `imageWarm.enabled` and `pullDeadline` | Unit: `Plan` holds the taint for `Pulling`, and not for `Failed` or for a silent agent after 5 minutes. kind e2e: a listed image is `Present` and on the worker, a digest that does not exist is `Failed` and the taint goes, a reader with a tag, or a pull reader as UID 0, is refused by the policy, and with the switch off no row is written. `chartcheck`: the agent's rights are unchanged. GPU: arm p |
 | IW3 record | The request from the cold-start reconciler. The reader's walk and `--record`. The profile directory, and the policy's one writable path. `status.images[].profile` | Unit: the walk skips a link, a device and a FIFO, and stops at its bounds. kind e2e with a stand-in engine that reads one file of its image: after Ready the profile lists that file, a pod that restarted causes no request, a record over the cap is `Refused` |
 | IW4 read at mount (review-gated) | `OnPublish` starts the image reader. `--profile` and `--keep-free`. Events `ImageWarmed` and `ImageWarmSkipped`. Chart `imageWarm.maxBytes`. `ARCHITECTURE.md` sections 3, 6 and 8, `api.md`, the quickstart | kind e2e: after a drop, a mount in the listing namespace gives `ImageWarmed` with the profile's bytes, a mount in another namespace starts no image reader, and the weights reader starts while an image reader waits for a missing image. GPU: arms j, m and m0 in `baseline.md` |
 
@@ -380,14 +394,13 @@ IW1 follows IW0. IW2 needs IW1. IW3 needs IW2, and IW4 needs IW3. IW2 is worth i
 
 IW0 settles:
 
-- **That a read through an `image` volume warms the engine's pages,** and that `mincore` through it sees a container's reads. Inferred from overlayfs.
 - **The start set's size, and how much of it is the image.** Nothing in the repo measures it. The cap's default and arm m's allowance depend on it.
 - **That the start set, 15.24 GB of weights and the engine fit in 32 GB.** `newnode` suggests that import pages were evicted.
 - **That a reader which starts after the engine still wins.** This is arm m by hand.
 - **Where the playground keeps the image, and that device's rate.**
 - **Whether a fresh pull leaves the start set resident.** One confounded run says partly.
 - **Why the weights reader started late in `untainted`.**
-- **That `image` volumes work on the playground's k3s and on CI's kind node.** The README names Kubernetes 1.37. The repo does not record the playground's version or its containerd's.
+- **That `image` volumes work on the playground's k3s as they do on kind.** The README names Kubernetes 1.37. The repo does not record the playground's version or its containerd's.
 - **That the fetch and the pull do not slow each other much.**
 
 IW0 does not settle:
@@ -399,12 +412,13 @@ IW0 does not settle:
 
 ## Decisions for the owner
 
-1. **The Kubernetes floor for this feature.** `image` volumes are on by default from Kubernetes 1.35 and need containerd 2.1 or later. The chart's floor stays 1.30 with the feature off. The alternative for older clusters is design 3 with the agent's binary copied into the tenant's image, which widens the reader policy to any image.
-2. **A field or the pods.** This record chooses `ModelCache.spec.images`. The user keeps it in step with the workload by hand.
-3. **The taint waits for the image.** It changes when a new node takes pods, for caches that list an image.
-4. **Whether `warm: Keep` is next.** Without it the playground is expected at about 90 s cold, not 77 s (both inferred). IW0 checks 3 to 5 give the measured numbers to decide on.
-5. **Whether IW3 and IW4 are built if check 4 misses arm m's mark.** This record says no, and keeps IW2.
-6. **The operator switch is off by default,** as `compileCache.enabled` is.
+1. **A record as UID 0.** `mincore` needs it. The pod has no capability, runs the agent image, and mounts one image read-only and one profile directory. Without it there is no profile, and only the pull (IW2) is left.
+2. **The Kubernetes floor for this feature.** `image` volumes are on by default from Kubernetes 1.35 and need containerd 2.1 or later. The chart's floor stays 1.30 with the feature off. The alternative for older clusters is design 3 with the agent's binary copied into the tenant's image, which widens the reader policy to any image.
+3. **A field or the pods.** This record chooses `ModelCache.spec.images`. The user keeps it in step with the workload by hand.
+4. **The taint waits for the image.** It changes when a new node takes pods, for caches that list an image.
+5. **Whether `warm: Keep` is next.** Without it the playground is expected at about 90 s cold, not 77 s (both inferred). IW0 checks 3 to 5 give the measured numbers to decide on.
+6. **Whether IW3 and IW4 are built if check 4 misses arm m's mark.** This record says no, and keeps IW2.
+7. **The operator switch is off by default,** as `compileCache.enabled` is.
 
 ## Sources
 
@@ -418,12 +432,13 @@ Kubernetes and containerd:
 
 - [Kubernetes v1.33: Image Volumes graduate to beta](https://kubernetes.io/blog/2025/04/29/kubernetes-v1-33-image-volume-beta/): the volume source, read-only, and containerd's support from 2.1.
 - [Feature gates](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/): `ImageVolume` is alpha in 1.31, beta and off in 1.33, and on by default from 1.35. A secondary source reports it stable in 1.36.
-- [Kubernetes 1.31: Read Only Volumes Based On OCI Artifacts](https://kubernetes.io/blog/2024/08/16/kubernetes-1-31-image-volume-source/): the volume is mounted read-only and `noexec`.
+- [Kubernetes 1.31: Read Only Volumes Based On OCI Artifacts](https://kubernetes.io/blog/2024/08/16/kubernetes-1-31-image-volume-source/): the volume is mounted read-only and `noexec`. The kind probe found no `noexec`.
 - [KEP-4639: OCI images as VolumeSource](https://www.kubernetes.dev/resources/keps/4639/).
 - [containerd 2.1.0](https://github.com/containerd/containerd/releases/tag/v2.1.0): "Add OCI/Image Volume Source support".
 - [KEP-3673: Kubelet limit of parallel image pulls](https://kep.k8s.io/3673): `serializeImagePulls` and `maxParallelImagePulls`.
 
 Linux:
 
+- `can_do_mincore` in `mm/mincore.c`, added in Linux 5.2: who gets the true answer.
 - [Overlay filesystem](https://docs.kernel.org/filesystems/overlayfs.html) in the kernel documentation.
 - [OverlayFS storage driver](https://docs.docker.com/engine/storage/drivers/overlayfs-driver/) in the Docker documentation: containers that share a layer share the page cache of its files.
