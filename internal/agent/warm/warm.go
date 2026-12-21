@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -90,17 +91,30 @@ type Warmer struct {
 	client client.Client
 	store  Store
 	events events.EventRecorder
-	// notify is called after a reader is deleted, so the agent reports the revision's new residentBytes.
+	// notify is called after a reader is deleted, so the agent reports the revision's new residentBytes, and after a
+	// start that created none, so the agent removes what the start held back.
 	notify func()
 	cfg    Config
 	log    logr.Logger
 	starts sync.WaitGroup
+
+	mu sync.Mutex
+	// holds are the starts the cache does not show a reader for yet.
+	holds map[*hold]struct{}
+}
+
+// hold keeps a revision for one start, from the publish that asked for it, until the start ends without a reader or
+// the cache shows the reader it created. The cache shows a new pod only some time after the API server has it.
+type hold struct {
+	rev manifest.RevisionName
+	// uid is the reader the start created, once it has.
+	uid types.UID
 }
 
 // New returns a Warmer whose starts run until ctx ends. c reads this node's NodeCache and its reader pods, and
 // writes the pods.
 func New(ctx context.Context, c client.Client, st Store, rec events.EventRecorder, notify func(), cfg Config, log logr.Logger) *Warmer {
-	return &Warmer{ctx: ctx, client: c, store: st, events: rec, notify: notify, cfg: cfg, log: log}
+	return &Warmer{ctx: ctx, client: c, store: st, events: rec, notify: notify, cfg: cfg, log: log, holds: map[*hold]struct{}{}}
 }
 
 // PodName is the reader of rev on node. It is the same for every publish, so two publishes start one reader. A pod
@@ -115,61 +129,78 @@ func PodName(node string, rev manifest.RevisionName) string {
 }
 
 // OnPublish starts a reader for rev, unless its NodeCache entry says warm: None, a reader of it runs already, or most
-// of it is in the page cache already. It returns at once.
+// of it is in the page cache already. It returns at once, holding rev until the start ends without a reader or the
+// cache shows the one it created.
 func (w *Warmer) OnPublish(_ context.Context, rev manifest.RevisionName, pod csi.PodInfo) {
+	h := &hold{rev: rev}
+	w.mu.Lock()
+	w.holds[h] = struct{}{}
+	w.mu.Unlock()
 	w.starts.Go(func() {
 		log := w.log.WithValues("revision", rev.String(), "pod", pod.Namespace+"/"+pod.Name)
-		if err := w.start(log, rev); err != nil {
+		uid, err := w.start(log, rev)
+		if err != nil {
 			log.Error(err, "warm not started")
+		}
+		w.mu.Lock()
+		h.uid = uid
+		if uid == "" {
+			delete(w.holds, h)
+		}
+		w.mu.Unlock()
+		if uid == "" {
+			w.notify()
 		}
 	})
 }
 
-func (w *Warmer) start(log logr.Logger, rev manifest.RevisionName) error {
+// start returns the UID of the reader it created, or "" when it created none.
+func (w *Warmer) start(log logr.Logger, rev manifest.RevisionName) (types.UID, error) {
 	var nc v1alpha1.NodeCache
 	if err := w.client.Get(w.ctx, client.ObjectKey{Name: w.cfg.NodeName}, &nc); err != nil {
-		return err
+		return "", err
 	}
 	switch i := slices.IndexFunc(nc.Spec.Revisions, func(r v1alpha1.NodeRevision) bool { return r.Name == rev.String() }); {
 	case i < 0:
 		log.Info("warm skipped", "reason", "not in the NodeCache spec")
-		return nil
+		return "", nil
 	case nc.Spec.Revisions[i].Warm == v1alpha1.WarmNone:
 		log.Info("warm skipped", "reason", "warm is None")
-		return nil
+		return "", nil
 	}
 	name := PodName(w.cfg.NodeName, rev)
 	switch err := w.client.Get(w.ctx, client.ObjectKey{Namespace: w.cfg.Namespace, Name: name}, &corev1.Pod{}); {
 	case err == nil:
 		log.Info("warm skipped", "reason", "a reader runs", "readerPod", name)
-		return nil
+		return "", nil
 	case !apierrors.IsNotFound(err):
-		return err
+		return "", err
 	}
 	resident, total, err := w.store.Resident(rev)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if resident*100 >= total*residentPercent {
 		log.Info("warm skipped", "reason", "resident", "residentBytes", resident, "bytes", total)
-		return nil
+		return "", nil
 	}
 	dir, err := w.store.Path(rev)
 	if err != nil {
-		return err
+		return "", err
 	}
 	rel, err := filepath.Rel(w.cfg.StoreDir, dir)
 	if err != nil {
-		return err
+		return "", err
 	}
-	// A publish that raced this one created it first.
-	if err := w.client.Create(w.ctx, w.readerPod(name, rev, filepath.Join(w.cfg.HostStoreDir, rel))); apierrors.IsAlreadyExists(err) {
-		return nil
+	p := w.readerPod(name, rev, filepath.Join(w.cfg.HostStoreDir, rel))
+	// A publish that raced this one created it first, and holds the revision for it.
+	if err := w.client.Create(w.ctx, p); apierrors.IsAlreadyExists(err) {
+		return "", nil
 	} else if err != nil {
-		return err
+		return "", err
 	}
 	log.Info("warm started", "readerPod", name, "residentBytes", resident, "bytes", total)
-	return nil
+	return p.UID, nil
 }
 
 // readerPod reads hostDir on this node. It has no memory limit, so its reads are never reclaimed to fit one: they
@@ -218,9 +249,12 @@ func (w *Warmer) readerPod(name string, rev manifest.RevisionName, hostDir strin
 	}
 }
 
-// Readers counts the readers on this node that have not finished, by revision. A finished one is deleted, and the
-// agent notified, at once.
+// Readers counts the readers on this node that have not finished, by revision, and those that a start may create or
+// created and the cache does not show yet. A finished one is deleted, and the agent notified, at once.
 func (w *Warmer) Readers() (map[manifest.RevisionName]int32, error) {
+	// Held across the list, so a hold Reconcile drops is either counted here or its reader is in the list.
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	var pods corev1.PodList
 	if err := w.client.List(w.ctx, &pods, client.InNamespace(w.cfg.Namespace), client.MatchingLabels(readerLabels)); err != nil {
 		return nil, err
@@ -231,6 +265,10 @@ func (w *Warmer) Readers() (map[manifest.RevisionName]int32, error) {
 		if err == nil && !finished(&pods.Items[i]) {
 			out[rev]++
 		}
+	}
+	// A revision has one reader at most, and the cache may show it already.
+	for h := range w.holds {
+		out[h.rev] = max(out[h.rev], 1)
 	}
 	return out, nil
 }
@@ -249,6 +287,7 @@ func (w *Warmer) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, 
 	if err := w.client.Get(ctx, req.NamespacedName, &p); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	w.release(p.UID)
 	if p.Labels[LabelRevision] == "" || !finished(&p) || !p.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
@@ -259,6 +298,17 @@ func (w *Warmer) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, 
 	w.report(ctx, &p)
 	w.notify()
 	return ctrl.Result{}, nil
+}
+
+// release drops the hold on the reader uid, which the cache shows now.
+func (w *Warmer) release(uid types.UID) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for h := range w.holds {
+		if h.uid == uid {
+			delete(w.holds, h)
+		}
+	}
 }
 
 func (w *Warmer) report(ctx context.Context, p *corev1.Pod) {
