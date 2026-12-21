@@ -90,7 +90,8 @@ func pending(o client.Object) bool {
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	// A node without a NodeCache has no opt-in, so its gated pods are refused at once, and no NodeCache is created.
+	// A node without a NodeCache has no opt-in, so its gated pods are refused once their containers are ready, and no
+	// NodeCache is created.
 	var nc *v1alpha1.NodeCache
 	got := &v1alpha1.NodeCache{}
 	switch err := r.APIReader.Get(ctx, req.NamespacedName, got); {
@@ -112,7 +113,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 	now := r.Now()
-	p := decide(nc, pods, r.Timeout, now)
+	p := decide(req.Name, nc, pods, r.Timeout, now)
 
 	logger := log.FromContext(ctx)
 	// The spec first: a result is recorded only once the entry it reports is listed.

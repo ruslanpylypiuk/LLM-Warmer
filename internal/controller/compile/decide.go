@@ -120,18 +120,17 @@ const DefaultTimeout = 30 * time.Second
 // pass drops the request. The pod's own update usually comes first.
 const dropDelay = time.Second
 
-// decide plans one pass over nc, the NodeCache of the node that pods run on, which is nil when the node has none.
+// decide plans one pass over node, whose NodeCache is nc, nil when the node has none, and whose pods are pods.
 //
 // The pass is idempotent, and the reconciler applies its spec before it records any result. Each step leaves a state
 // that the next pass reads back from the API server: an entry is added from a Done answer while the answer's request is
 // still in the spec, a result is recorded while the request is still in the spec, and only a pass that finds the result
 // on the pod drops the request. A crash between two steps therefore neither captures again nor records twice.
-func decide(nc *v1alpha1.NodeCache, pods []volumePod, timeout time.Duration, now time.Time) plan {
+func decide(node string, nc *v1alpha1.NodeCache, pods []volumePod, timeout time.Duration, now time.Time) plan {
 	var spec v1alpha1.NodeCacheSpec
 	var status v1alpha1.NodeCacheStatus
-	node := ""
 	if nc != nil {
-		spec, status, node = nc.Spec, nc.Status, nc.Name
+		spec, status = nc.Spec, nc.Status
 	}
 	requests := map[types.UID]bool{}
 	for _, c := range spec.Captures {
@@ -246,6 +245,7 @@ func place(pod volumePod, asked bool, answers map[types.UID]v1alpha1.NodeCapture
 		}
 		return closeNow, "NoReadinessGate: the pod does not have the readiness gate " + v1alpha1.CompileCacheGate
 	}
+	_, hasAnswer := answers[pod.UID]
 	switch {
 	case pod.Restarted != "":
 		return closeNow, "ContainerRestarted: container " + pod.Restarted + " has restarted"
@@ -255,10 +255,13 @@ func place(pod volumePod, asked bool, answers map[types.UID]v1alpha1.NodeCapture
 		return closeNow, pod.NoCapture
 	case pod.Key != pod.VolumeKey:
 		return closeNow, fmt.Sprintf("PodKeyMismatch: the volume's compileKey is %q, and the stored pod's key is %s", pod.VolumeKey, pod.Key)
-	case !optedIn(pod.Namespace, pod.Revision):
+	// Placement can list the namespace on the node after the pod is bound there, and the driver mounts the volume only
+	// once it does, so the opt-in counts from ContainersReady. Once asked, an opt-out closes at once, so the tree of an
+	// opted-out namespace is never listed.
+	case (ready || asked || hasAnswer) && !optedIn(pod.Namespace, pod.Revision):
 		return closeNow, fmt.Sprintf("NotOptedIn: namespace %s is not in the compileNamespaces of revision %s on node %s", pod.Namespace, pod.Revision, node)
 	}
-	if _, ok := answers[pod.UID]; ok {
+	if hasAnswer {
 		return answered, ""
 	}
 	switch {

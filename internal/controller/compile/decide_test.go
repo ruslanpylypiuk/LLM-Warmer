@@ -153,7 +153,12 @@ func TestDecide(t *testing.T) {
 			want{records: []string{"p refused PodKeyMismatch"}}},
 		{"the namespace opted out", nc(asked("p")), []volumePod{pod("p", func(p *volumePod) { p.Namespace = "team-b" })}, later,
 			want{requests: []string{"p"}, records: []string{"p refused NotOptedIn"}, requeue: dropDelay}},
+		{"the namespace opted out while asked, containers no longer ready", nc(asked("p")), []volumePod{pod("p", notReady, func(p *volumePod) { p.Namespace = "team-b" })}, later,
+			want{requests: []string{"p"}, records: []string{"p refused NotOptedIn"}, requeue: dropDelay}},
 		{"the node has no NodeCache", nil, []volumePod{pod("p")}, later, want{records: []string{"p refused NotOptedIn"}}},
+		// Placement can list the namespace on the node after the pod is bound there. The driver mounts the volume only then.
+		{"not opted in yet, containers not ready: waiting", nc(), []volumePod{pod("p", notReady, func(p *volumePod) { p.Namespace = "team-b" })}, later, want{}},
+		{"no NodeCache yet, containers not ready: waiting", nil, []volumePod{pod("p", notReady)}, later, want{}},
 		{"a close rule wins over an answer", nc(asked("p"), answer(storedTree("p"))), []volumePod{pod("p", func(p *volumePod) { p.Restarted = "vllm" })}, later,
 			want{requests: []string{"p"}, records: []string{"p refused ContainerRestarted"}, requeue: dropDelay}},
 
@@ -238,7 +243,7 @@ func TestDecide(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			p := decide(c.nc, c.pods, DefaultTimeout, c.now)
+			p := decide(node, c.nc, c.pods, DefaultTimeout, c.now)
 			if g := got(p); !reflect.DeepEqual(g, c.want) {
 				t.Errorf("plan\n got  %+v\n want %+v", g, c.want)
 			}
@@ -263,7 +268,7 @@ func TestOverTheCapTheOldestEntryOfTheNamespaceGoes(t *testing.T) {
 	n := nc(listed(es...), listed(other), asked("p"), answer(storedTree("p")), func(n *v1alpha1.NodeCache) {
 		n.Spec.Revisions[0].CompileNamespaces = []string{"team-a", "team-b"}
 	})
-	p := decide(n, []volumePod{pod("p")}, DefaultTimeout, t0)
+	p := decide(node, n, []volumePod{pod("p")}, DefaultTimeout, t0)
 	if err := refusal(n, p); err != nil {
 		t.Error(err)
 	}
@@ -296,7 +301,7 @@ func TestAFullNodeRefusesANewTree(t *testing.T) {
 		n.Spec.Revisions[0].CompileNamespaces = append(namespaces, "team-a")
 		n.Spec.Revisions[0].AuthorizedNamespaces = n.Spec.Revisions[0].CompileNamespaces
 	})
-	p := decide(n, []volumePod{pod("p")}, DefaultTimeout, t0)
+	p := decide(node, n, []volumePod{pod("p")}, DefaultTimeout, t0)
 	if err := refusal(n, p); err != nil {
 		t.Error(err)
 	}
@@ -310,19 +315,19 @@ func TestRequestsStopAtTheBound(t *testing.T) {
 	for i := range v1alpha1.MaxCaptures + 2 {
 		pods = append(pods, pod(fmt.Sprintf("p%02d", i), func(p *volumePod) { p.ReadySince = t0.Add(time.Duration(i) * time.Millisecond) }))
 	}
-	p := decide(nc(), pods, DefaultTimeout, t0.Add(time.Second))
+	p := decide(node, nc(), pods, DefaultTimeout, t0.Add(time.Second))
 	if len(p.captures) != v1alpha1.MaxCaptures || p.captures[0].PodUID != uid("p00") {
 		t.Fatalf("%d requests starting with %s, want %d starting with p00", len(p.captures), p.captures[0].PodUID, v1alpha1.MaxCaptures)
 	}
 	// The pods left out time out like the others.
-	p = decide(nc(func(n *v1alpha1.NodeCache) { n.Spec.Captures = p.captures }), pods, DefaultTimeout, t0.Add(time.Minute))
+	p = decide(node, nc(func(n *v1alpha1.NodeCache) { n.Spec.Captures = p.captures }), pods, DefaultTimeout, t0.Add(time.Minute))
 	if len(p.records) != len(pods) {
 		t.Errorf("%d timeouts, want %d", len(p.records), len(pods))
 	}
 }
 
 func TestRequestCarriesTheControllersKey(t *testing.T) {
-	p := decide(nc(), []volumePod{pod("p", func(p *volumePod) { p.ServiceAccount = "engine" })}, DefaultTimeout, t0)
+	p := decide(node, nc(), []volumePod{pod("p", func(p *volumePod) { p.ServiceAccount = "engine" })}, DefaultTimeout, t0)
 	want := v1alpha1.NodeCapture{PodUID: uid("p"), CompileKey: v1alpha1.CompileKey{Namespace: "team-a", ServiceAccount: "engine", Revision: rev, PodKey: key}}
 	if len(p.captures) != 1 || p.captures[0] != want {
 		t.Errorf("requests = %v, want %v", p.captures, want)
@@ -331,7 +336,7 @@ func TestRequestCarriesTheControllersKey(t *testing.T) {
 
 func TestAListedEntryRecordsWhenAndFromWhom(t *testing.T) {
 	now := t0.Add(1500 * time.Millisecond)
-	p := decide(nc(asked("p"), answer(storedTree("p"))), []volumePod{pod("p")}, DefaultTimeout, now)
+	p := decide(node, nc(asked("p"), answer(storedTree("p"))), []volumePod{pod("p")}, DefaultTimeout, now)
 	want := entry(tree, "team-a", "p", t0.Add(time.Second))
 	if !reflect.DeepEqual(p.entries, []v1alpha1.NodeCompileCache{want}) {
 		t.Errorf("entries = %+v, want %+v", p.entries, want)
@@ -353,7 +358,7 @@ func (c *cluster) step(now time.Time, records int) plan {
 	for _, p := range c.pods {
 		pods = append(pods, *p)
 	}
-	p := decide(c.nc, pods, DefaultTimeout, now)
+	p := decide(node, c.nc, pods, DefaultTimeout, now)
 	if err := refusal(c.nc, p); err != nil {
 		c.t.Fatal(err)
 	}

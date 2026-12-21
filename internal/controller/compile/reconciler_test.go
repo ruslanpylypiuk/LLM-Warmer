@@ -242,12 +242,37 @@ func (r racingReader) List(ctx context.Context, list client.ObjectList, opts ...
 func TestANodeWithoutNodeCacheRefusesAndCreatesNone(t *testing.T) {
 	e := newEnv(t, stored("p"))
 	e.mustReconcile()
-	if r, msg, _ := Recorded(e.pod("p")); r != Refused || !strings.HasPrefix(msg, "NotOptedIn") {
-		t.Errorf("recorded %q %q, want refused NotOptedIn", r, msg)
+	if r, msg, _ := Recorded(e.pod("p")); r != Refused || !strings.HasPrefix(msg, "NotOptedIn") || !strings.HasSuffix(msg, "on node "+node) {
+		t.Errorf("recorded %q %q, want refused NotOptedIn on node %s", r, msg, node)
 	}
 	var n v1alpha1.NodeCache
 	if err := e.c.Get(e.ctx, types.NamespacedName{Name: node}, &n); err == nil {
 		t.Error("a NodeCache was created")
+	}
+}
+
+// A pod can be bound to a node before placement lists its namespace there, as on a new node. Its volume mounts once the
+// namespace is listed, and the pod is captured.
+func TestAPodWaitsForItsNamespaceToBeListed(t *testing.T) {
+	notListed := nc(func(n *v1alpha1.NodeCache) { n.Spec.Revisions[0].CompileNamespaces = nil })
+	e := newEnv(t, notListed, stored("p", func(p *corev1.Pod) { p.Status.Conditions = nil }))
+	e.mustReconcile()
+	if r, msg, ok := Recorded(e.pod("p")); ok {
+		t.Fatalf("recorded %q %q before ContainersReady, want nothing", r, msg)
+	}
+	n := e.nodeCache()
+	n.Spec.Revisions[0].CompileNamespaces = []string{"team-a"}
+	if err := e.c.Update(e.ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	p := e.pod("p")
+	p.Status.Conditions = stored("p").Status.Conditions
+	if err := e.c.Status().Update(e.ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	e.mustReconcile()
+	if got := e.nodeCache().Spec.Captures; len(got) != 1 {
+		t.Errorf("requests = %+v, want p's", got)
 	}
 }
 
