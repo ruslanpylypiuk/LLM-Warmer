@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -108,7 +109,29 @@ type env struct {
 	trees         *compile.Store
 	// capture answers the reconciler's capture requests; nil fails them.
 	capture func(v1alpha1.NodeCapture, compilekey.NodeClass) v1alpha1.NodeCaptureStatus
+	// space is the store's filesystem, with the agent's default floor.
+	space *space
 }
+
+// space is a filesystem's size and free space as a test sets them. The store's own writes do not change them.
+type space struct {
+	mu             sync.Mutex
+	capacity, free int64
+}
+
+func (s *space) statfs() (int64, int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.capacity, s.free, nil
+}
+
+func (s *space) setFree(n int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.free = n
+}
+
+func (s *space) floor() int64 { return s.capacity * store.DefaultFloorPercent / 100 }
 
 // disk is the store disk as the agent finds it at startup.
 type disk struct {
@@ -138,10 +161,10 @@ func newEnvOn(t *testing.T, d disk, objs ...client.Object) *env {
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, srv: s3test.NewServer(t, "mirror"), hub: newHub(t), root: t.TempDir(), now: t0}
+	e := &env{t: t, srv: s3test.NewServer(t, "mirror"), hub: newHub(t), root: t.TempDir(), now: t0, space: &space{capacity: 1 << 40, free: 1 << 39}}
 	objs = append(objs, &v1alpha1.NodeCache{ObjectMeta: metav1.ObjectMeta{Name: node}, Status: v1alpha1.NodeCacheStatus{IO: d.io}})
 	e.c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(&v1alpha1.NodeCache{}).Build()
-	st, err := store.Open(e.root)
+	st, err := store.OpenWith(e.root, store.Options{FloorPercent: store.DefaultFloorPercent, Statfs: e.space.statfs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -597,6 +620,71 @@ func TestFailedFetchRetriesAndPartialIsDroppedWithItsRevision(t *testing.T) {
 	}
 	if got := e.status("hf-qwen"); got.Phase != v1alpha1.PhaseReady {
 		t.Errorf("hf-qwen %+v, want still Ready", got)
+	}
+}
+
+// A revision that would take the disk below the floor is not started, and its status says why. It starts on its own
+// once the space is back.
+func TestFetchWaitsForRoomAboveTheFloor(t *testing.T) {
+	rev, m := revisionOf(t, "hf-qwen", true, weights)
+	e := newEnv(t, rev)
+	e.upload(m, weights)
+	e.space.setFree(e.space.floor() + m.Size() - 1)
+	e.setSpec("hf-qwen")
+
+	e.reconcile()
+	want := fmt.Sprintf(msgNoRoom, m.Size(), m.Size()-1, e.space.floor())
+	if got := e.status("hf-qwen"); got.Phase != v1alpha1.PhaseFailed || got.Message != want {
+		t.Fatalf("with one byte too few: %+v, want Failed with %q", got, want)
+	}
+	if tmp := e.tmpEntries(); len(tmp) != 0 {
+		t.Fatalf("tmp holds %v, want nothing: the fetch must not start", tmp)
+	}
+
+	e.space.setFree(e.space.floor() + m.Size())
+	e.reconcile()
+	e.reconcile()
+	if got := e.status("hf-qwen"); got.Phase != v1alpha1.PhaseReady {
+		t.Fatalf("once the space is back: %+v, want Ready", got)
+	}
+}
+
+// Something else that fills the disk mid-fetch stops the fetch at its next file. The agent waits for space, and then
+// resumes the fetch on its own.
+func TestFetchStopsAtTheFloorAndResumes(t *testing.T) {
+	rev, m := revisionOf(t, "hf-qwen", true, weights)
+	e := newEnv(t, rev)
+	e.upload(m, weights)
+	e.setSpec("hf-qwen")
+	reads, release := e.holdReads()
+	e.pass()
+	// Both workers have started a file, config.json and model.safetensors, and wait to read it.
+	<-reads
+	<-reads
+	e.space.setFree(e.space.floor())
+	release()
+	e.r.fetcher.wait()
+	e.now = e.now.Add(progressInterval)
+
+	e.reconcile()
+	if got := e.status("hf-qwen"); got.Phase != v1alpha1.PhaseFailed || !strings.Contains(got.Message, store.ErrBelowFloor.Error()) ||
+		!strings.Contains(got.Message, "tokenizer.json") {
+		t.Fatalf("after the disk filled: %+v, want Failed at the floor, naming tokenizer.json", got)
+	}
+	e.now = e.now.Add(retryBase)
+	e.reconcile()
+	if got := e.status("hf-qwen"); got.Phase != v1alpha1.PhaseFailed || !strings.HasPrefix(got.Message, "waiting for disk space") {
+		t.Fatalf("after the backoff with the disk still full: %+v, want Failed, waiting for disk space", got)
+	}
+	if e.r.fetcher.snapshot()[revName(t, "hf-qwen")].running {
+		t.Fatal("a fetch runs with no room for it")
+	}
+
+	e.space.setFree(e.space.floor() + m.Size())
+	e.reconcile()
+	e.reconcile()
+	if got := e.status("hf-qwen"); got.Phase != v1alpha1.PhaseReady {
+		t.Fatalf("once the space is back: %+v, want Ready", got)
 	}
 }
 

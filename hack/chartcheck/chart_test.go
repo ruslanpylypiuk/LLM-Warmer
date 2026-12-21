@@ -427,7 +427,7 @@ func agentPolicy(t *testing.T, objs rendered, name, group, resource string, op a
 
 // The compile cache is off by default. compileCache.enabled turns it on in the webhook and in the agent, which takes the
 // volume's size in bytes. The webhook is called again after another webhook changes a pod, so the pod key it writes
-// stays current.
+// stays current. The controller takes the gate's timeout whether or not the cache is on.
 func TestCompileCache(t *testing.T) {
 	objs := render(t)
 	hooks := each[admissionv1.MutatingWebhookConfiguration](t, objs, "MutatingWebhookConfiguration")
@@ -467,27 +467,52 @@ func TestCompileCache(t *testing.T) {
 			t.Errorf("%v: the agent's --compile-volume-bytes argument is %q, want %q", tc.sets, got, tc.agent)
 		}
 	}
+	for sets, want := range map[string]string{"": "--compile-capture-timeout=30s", "compileCache.captureTimeout=45s": "--compile-capture-timeout=45s"} {
+		var opts []string
+		if sets != "" {
+			opts = []string{sets}
+		}
+		for _, d := range each[appsv1.Deployment](t, render(t, opts...), "Deployment") {
+			if d.Name == "modelwarm-controller" && !slices.Contains(d.Spec.Template.Spec.Containers[0].Args, want) {
+				t.Errorf("%q: controller args %q, want %s", sets, d.Spec.Template.Spec.Containers[0].Args, want)
+			}
+		}
+	}
 }
 
 // Placement leaves 20% of each node's store free by default, and placement.diskReservePercent sets the share, 0
-// included, for a store on a filesystem of its own.
-func TestDiskReserve(t *testing.T) {
+// included, for a store on a filesystem of its own. The agent keeps 15% free on its own, below the reserve, so that
+// nothing placement adds meets its floor, and agent.diskFloorPercent sets that share.
+func TestDiskReserveAndFloor(t *testing.T) {
 	for _, tc := range []struct {
-		sets []string
-		want string
+		sets              []string
+		controller, agent string
 	}{
-		{nil, "--disk-reserve-percent=20"},
-		{[]string{"placement.diskReservePercent=0"}, "--disk-reserve-percent=0"},
-		{[]string{"placement.diskReservePercent=35"}, "--disk-reserve-percent=35"},
+		{nil, "--disk-reserve-percent=20", "--disk-floor-percent=15"},
+		{[]string{"placement.diskReservePercent=0", "agent.diskFloorPercent=0"}, "--disk-reserve-percent=0", "--disk-floor-percent=0"},
+		{[]string{"placement.diskReservePercent=35", "agent.diskFloorPercent=34"}, "--disk-reserve-percent=35", "--disk-floor-percent=34"},
 	} {
+		objs := render(t, tc.sets...)
 		var args []string
-		for _, d := range each[appsv1.Deployment](t, render(t, tc.sets...), "Deployment") {
+		for _, d := range each[appsv1.Deployment](t, objs, "Deployment") {
 			if d.Name == "modelwarm-controller" {
 				args = d.Spec.Template.Spec.Containers[0].Args
 			}
 		}
-		if !slices.Contains(args, tc.want) {
-			t.Errorf("%v: controller args %q, want %s", tc.sets, args, tc.want)
+		if !slices.Contains(args, tc.controller) {
+			t.Errorf("%v: controller args %q, want %s", tc.sets, args, tc.controller)
+		}
+		if ds := each[appsv1.DaemonSet](t, objs, "DaemonSet"); len(ds) != 1 || !slices.Contains(ds[0].Spec.Template.Spec.Containers[0].Args, tc.agent) {
+			t.Errorf("%v: agent DaemonSets %d, want one with %s", tc.sets, len(ds), tc.agent)
+		}
+	}
+	for _, sets := range [][]string{
+		{"placement.diskReservePercent=0"},
+		{"placement.diskReservePercent=15"},
+		{"agent.diskFloorPercent=25"},
+	} {
+		if _, err := helmTemplate(t, sets...); err == nil || !strings.Contains(err.Error(), "agent.diskFloorPercent") {
+			t.Errorf("%v: render err = %v, want it to name agent.diskFloorPercent, which meets the reserve", sets, err)
 		}
 	}
 }

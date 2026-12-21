@@ -33,7 +33,7 @@ const (
 	WarmingTaint = "modelwarm.io/warming"
 	// MaxRevisionsPerNode is NodeCache.spec.revisions' MaxItems.
 	MaxRevisionsPerNode = 64
-	// AgentTimeout is how long a node's agent may take to report a revision placement wrote to its NodeCache, and
+	// AgentTimeout is how long a node's agent may take to report a revision placement added to its NodeCache, and
 	// to report anything at all once that NodeCache exists. Past it the node is taken to have no working agent: it
 	// keeps what it holds, but holds no slot in a wave and does not count in status.nodes.
 	AgentTimeout = 5 * time.Minute
@@ -60,6 +60,9 @@ type NodeCacheSpec struct {
 	Node      string
 	NodeUID   types.UID
 	Revisions []v1alpha1.NodeRevision
+	// Placed is when placement added each of Revisions, which the NodeCache keeps in its v1alpha1.PlacedAnnotationPrefix
+	// annotations.
+	Placed map[string]time.Time
 }
 
 // NodeLabels is every ready label a node should carry, given only when that differs from what it carries.
@@ -105,9 +108,9 @@ type nodeState struct {
 	cold bool
 	// up is set when the node's kubelet is Ready and the node is not cordoned.
 	up bool
-	// placedAt is when placement last wrote the node's NodeCache spec, or when it was created if that is later.
-	// Zero when there is no NodeCache or neither time is known.
-	placedAt time.Time
+	// placed is when placement added each revision in the NodeCache spec, by its annotation. A revision placed in this
+	// plan, or with no annotation, as one placed by a version that kept none, has no time.
+	placed map[string]time.Time
 	// unheardSince is when the node's NodeCache was created, while its agent has never written its status. Zero
 	// otherwise.
 	unheardSince time.Time
@@ -136,10 +139,11 @@ func (c *clock) passed(since time.Time) bool {
 // AgentTimeout without a status.
 func (n *nodeState) placeable(c *clock) bool { return n.up && !c.passed(n.unheardSince) }
 
-// counts says the node counts in rev's status.nodes: it can take rev, and its agent has reported rev, or rev is
-// placed there in this plan or less than AgentTimeout ago.
+// counts says the node counts in rev's status.nodes: it can take rev, and its agent has reported rev, or placement
+// added rev there less than AgentTimeout ago, or in this plan. Placement writing the NodeCache again, for another
+// revision or another field, does not restart rev's time.
 func (n *nodeState) counts(rev string, c *clock) bool {
-	return n.placeable(c) && (n.phase(rev) != "" || !n.have[rev] || !c.passed(n.placedAt))
+	return n.placeable(c) && (n.phase(rev) != "" || !c.passed(n.placed[rev]))
 }
 
 // progressing says the node holds a slot in rev's wave: it counts, and its agent is fetching rev or about to, or rev
@@ -188,7 +192,7 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, nodes []corev1.Node, cac
 	ns := make([]*nodeState, 0, len(nodes))
 	byName := map[string]*nodeState{}
 	for i := range nodes {
-		n := &nodeState{obj: &nodes[i], have: map[string]bool{}, want: map[string]bool{}, warm: map[string]bool{}, stat: map[string]v1alpha1.NodeRevisionStatus{}}
+		n := &nodeState{obj: &nodes[i], have: map[string]bool{}, want: map[string]bool{}, warm: map[string]bool{}, stat: map[string]v1alpha1.NodeRevisionStatus{}, placed: map[string]time.Time{}}
 		n.up = kubeletReady(n.obj) && !n.obj.Spec.Unschedulable
 		ns = append(ns, n)
 		byName[n.obj.Name] = n
@@ -203,12 +207,14 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, nodes []corev1.Node, cac
 			continue
 		}
 		n.nc = nc
-		n.placedAt = placedAt(nc)
 		if equality.Semantic.DeepEqual(nc.Status, v1alpha1.NodeCacheStatus{}) {
 			n.unheardSince = nc.CreationTimestamp.Time
 		}
 		for _, r := range nc.Spec.Revisions {
 			n.have[r.Name] = true
+			if at, err := time.Parse(time.RFC3339, nc.Annotations[v1alpha1.PlacedAnnotationPrefix+r.Name]); err == nil {
+				n.placed[r.Name] = at
+			}
 		}
 		for _, s := range nc.Status.Revisions {
 			n.stat[s.Name] = s
@@ -372,8 +378,13 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, nodes []corev1.Node, cac
 			continue
 		}
 		want := wantedRevisions(src, n, revs, compile)
-		if n.nc == nil && len(want) > 0 || n.nc != nil && !slices.EqualFunc(want, normalized(n.nc.Spec.Revisions), sameRevision) {
-			ch.NodeCaches = append(ch.NodeCaches, NodeCacheSpec{Node: n.obj.Name, NodeUID: n.obj.UID, Revisions: want})
+		placed := make(map[string]time.Time, len(want))
+		for _, r := range want {
+			placed[r.Name] = cmp.Or(n.placed[r.Name], now)
+		}
+		if n.nc == nil && len(want) > 0 || n.nc != nil && (!slices.EqualFunc(want, normalized(n.nc.Spec.Revisions), sameRevision) ||
+			!maps.EqualFunc(placed, n.placed, time.Time.Equal)) {
+			ch.NodeCaches = append(ch.NodeCaches, NodeCacheSpec{Node: n.obj.Name, NodeUID: n.obj.UID, Revisions: want, Placed: placed})
 		}
 		if l := readyLabels(n); !maps.Equal(l, ownLabels(n.obj.Labels)) {
 			ch.Labels = append(ch.Labels, NodeLabels{Node: n.obj.Name, Labels: l})
@@ -395,17 +406,6 @@ func kubeletReady(n *corev1.Node) bool {
 		}
 	}
 	return false
-}
-
-// placedAt is when placement last wrote nc's spec, by its managedFields entry, or nc's creation if that is later.
-func placedAt(nc *v1alpha1.NodeCache) time.Time {
-	at := nc.CreationTimestamp.Time
-	for _, f := range nc.ManagedFields {
-		if f.Manager == FieldManager && f.Subresource == "" && f.Time != nil && f.Time.After(at) {
-			at = f.Time.Time
-		}
-	}
-	return at
 }
 
 // unbound says why a cache has no revision to place, or "" when it has one. A cache keeps its resolved revision

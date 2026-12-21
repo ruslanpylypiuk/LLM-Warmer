@@ -5,7 +5,7 @@ This page takes a cluster with no ModelWarm to a pod that mounts a model from it
 ## 1. Prerequisites
 
 - **Kubernetes 1.30 or later.** The chart uses `ValidatingAdmissionPolicy`, which is GA from 1.30.
-- **Nodes with local NVMe**, mounted at the path you will give as `agent.storeHostPath` (default `/mnt/nvme/modelwarm`). The agent creates the directory if it is missing, and keeps every model it fetches there. Give the store a filesystem of its own if you can: a path that is not a mount puts it on the root disk, with the kubelet's and containerd's files. Placement adds a model to a node only if `placement.diskReservePercent` of the store's filesystem, 20% by default, stays free once the model is fetched, which keeps a shared disk above the kubelet's default eviction thresholds. A store on a filesystem of its own can use 0. The nodes need Linux 5.12 or later, for the read-only mounts the agent makes.
+- **Nodes with local NVMe**, mounted at the path you will give as `agent.storeHostPath` (default `/mnt/nvme/modelwarm`). The agent creates the directory if it is missing, and keeps every model it fetches there. Give the store a filesystem of its own if you can: a path that is not a mount puts it on the root disk, with the kubelet's and containerd's files. Placement adds a model to a node only if `placement.diskReservePercent` of the store's filesystem, 20% by default, stays free once the model is fetched, which keeps a shared disk above the kubelet's default eviction thresholds. A store on a filesystem of its own can use 0, with `agent.diskFloorPercent` 0 too: the agent keeps a floor of its own, 15% by default, which the chart requires to be 0 or below the reserve. The nodes need Linux 5.12 or later, for the read-only mounts the agent makes.
 - **GPU nodes** with the NVIDIA device plugin, for vLLM. A cluster without GPUs, such as kind, runs the busybox check in step 6.
 - **Helm** 3.8 or later, which installs charts from OCI registries, and `kubectl`.
 - **Network access** to `huggingface.co` from the nodes and the controller.
@@ -260,7 +260,29 @@ These values set the controller's `--mirror-bucket`, `--mirror-prefix`, `--mirro
 - A cache stays `Pending` until its revision is mirrored. `kubectl -n modelwarm-system get jobs` shows the copies, and the revision's `Mirrored` condition their result: `kubectl get modelrevision "$rev" -o jsonpath='{.status.conditions[?(@.type=="Mirrored")]}'`.
 - Turning the mirror on or off deletes nothing the nodes hold.
 
-## 10. Upgrade
+## 10. The compile cache (opt-in)
+
+vLLM compiles the model's graphs and kernels at every start, 22 s of a 104 s start in the [baseline](baseline.md), and keeping what it compiled took 15 s off a start there. With the compile cache, the first pod of a namespace on a node leaves what it compiled on that node, and later pods of the same image, arguments, service account and GPU start with it ([decision 0003](decisions/0003-compile-cache.md)). It comes after v0.1.0. The operator turns it on for the cluster, and each namespace opts in:
+
+```bash
+helm upgrade modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version <version> \
+  --namespace modelwarm-system --reuse-values --set compileCache.enabled=true
+kubectl -n team-a patch modelcache qwen --type=merge -p '{"spec":{"compileCache":"Capture"}}'
+kubectl -n team-a wait modelcache/qwen --for=condition=CompileCache --timeout=2m
+kubectl -n team-a rollout restart deployment/vllm    # pods created before the opt-in have no volume
+```
+
+- **The volume.** Each new engine pod gets a private writable volume at `/var/cache/modelwarm`, of `compileCache.volumeBytes`, and `VLLM_CACHE_ROOT` and `TRITON_CACHE_DIR` point into it. It starts with the tree an earlier pod of the same key left on the node, or empty.
+- **The gate.** A pod is captured only if its engine image holds a digest (`vllm/vllm-openai:v0.35.0@sha256:<digest>`), it has a `readinessProbe`, no other container mounts the volume, and it shares no process namespace. Such a pod gets the readiness gate `modelwarm.io/compile-cache`. Once its containers are ready, the node's agent copies its volume into a tree, and only then is the pod Ready. Without an answer within 30 s (`compileCache.captureTimeout`) the gate opens anyway. A pod that fails a condition gets the volume and no gate, and is never captured. While no controller replica runs, a gated pod stays not Ready.
+- **The result** is the reason of the gate's condition, `compileCache` in the cold-start report, and the metric `modelwarm_compile_cache_starts_total`. The first pod on a node says `Captured` and the next ones `Hit`. [Every result](api.md#the-compile-cache-result).
+
+```bash
+kubectl -n team-a get "$pod" -o jsonpath='{.status.conditions[?(@.type=="modelwarm.io/compile-cache")].reason}{"\n"}'
+```
+
+- **Opting out.** `compileCache: None` removes every tree of the namespace from every node. A pod admitted with the volume before then, and not yet started, fails its mount: delete it, and its controller creates one without the volume.
+
+## 11. Upgrade
 
 `helm upgrade` never updates a chart's CRDs: helm applies them only at install. Apply the new version's CRDs first, or the API server drops the fields the new controller and agent write and refuses the new fields of a `ModelCache`. They then log `the cluster's CRDs are older than the binary` at ERROR.
 
@@ -273,7 +295,7 @@ helm upgrade modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm 
 
 `--force-conflicts` takes the CRDs' fields over from helm, which created them. From a clone of the repository, apply `charts/modelwarm/crds/` instead.
 
-## 11. Uninstall
+## 12. Uninstall
 
 Remove the workloads that mount models, then the caches, so the agents delete the files from the nodes and the controller removes its node labels:
 

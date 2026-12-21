@@ -46,7 +46,7 @@ In mirror mode, a cache places its revision once the revision is mirrored, as be
 - The controller copies the token of one `ModelCache` in an authorized namespace into the Secret `mw-cred-<revision>` in the node namespace, which holds only what agents read and the readers they start. The Secret is owned by the `ModelRevision`.
 - Its name goes into `status.origin.credentialsSecret`, and placement copies it into `NodeCache.spec.revisions[].credentialsSecret`. A public repo has no Secret, and the field stays empty.
 - The agent reads that Secret by name, with `get` only, in the node namespace. It has no `list` or `watch`. The chart grants that rule only when the mirror is off.
-- **Rotation.** The controller compares the copy with its source when it reconciles the revision, and at least every 24 hours, as often as the resolver rechecks access. It updates the copy if the token changed. The agent reads the Secret each time it starts a fetch.
+- **Rotation.** The controller compares the copy with its source when it reconciles the revision, and at least every 10 minutes (`TokenResyncInterval`). It updates the copy if the token changed. The agent reads the Secret each time it starts a fetch.
 - The Secret is deleted when no authorized cache names a token any more, when the revision is mirrored, or with the revision.
 - **In mirror mode nothing changes.** The copy exists only while the mirror Job runs, and only the Job reads it.
 

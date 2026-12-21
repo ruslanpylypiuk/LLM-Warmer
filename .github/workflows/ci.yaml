@@ -144,6 +144,7 @@ jobs:
           cluster_name: e2e
       - run: make images P="$(nproc)" REGISTRY=modelwarm.test VERSION=e2e
       - run: kind load docker-image --name e2e modelwarm.test/controller:e2e modelwarm.test/agent:e2e
+      - run: hack/e2e/engine/load.sh e2e
       - run: >-
           helm install modelwarm charts/modelwarm --namespace modelwarm-system --create-namespace --wait --timeout 3m
           --set image.registry=modelwarm.test --set image.tag=e2e --set agent.storeHostPath=/var/lib/modelwarm

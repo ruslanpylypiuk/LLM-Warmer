@@ -1,6 +1,7 @@
 // Package webhook is the pod admission webhook. It turns one annotation, modelwarm.io/cache, into a read-only model
 // volume and the scheduling hints that go with it, and, for a namespace that opted in, into a writable compile cache
-// volume for the engine. It refuses pods that name a model their namespace may not use.
+// volume for the engine, with a readiness gate when the controller can capture it. It refuses pods that name a model
+// their namespace may not use.
 package webhook
 
 import (
@@ -113,8 +114,13 @@ func (p *Pods) admit(ctx context.Context, pod *corev1.Pod) error {
 			return err
 		}
 	}
-	if err := checkWritable(pod); err != nil {
+	if err := checkVolumes(pod); err != nil {
 		return err
+	}
+	// The controller lists and watches pods through the label, which mutate sets with the gate.
+	if _, ok := pod.Labels[v1alpha1.RevisionLabel]; !ok && slices.ContainsFunc(pod.Spec.ReadinessGates, isCompileGate) {
+		return fmt.Errorf("the pod has the readiness gate %s and no label %s; without the label the controller never opens the gate",
+			v1alpha1.CompileCacheGate, v1alpha1.RevisionLabel)
 	}
 	for _, v := range pod.Spec.Volumes {
 		if !isModelVolume(v) {
@@ -132,17 +138,20 @@ func (p *Pods) admit(ctx context.Context, pod *corev1.Pod) error {
 	return nil
 }
 
-// checkWritable refuses the writable model volumes that the CSI driver refuses at mount whatever the cluster holds. A
-// pod with one would wait in ContainerCreating for good, and with two the driver would make the first volume for it.
-func checkWritable(pod *corev1.Pod) error {
+// checkVolumes refuses the model volumes that the CSI driver refuses at mount whatever the cluster holds. A pod with
+// one would wait in ContainerCreating for good, and with two writable ones the driver would make the first volume for it.
+func checkVolumes(pod *corev1.Pod) error {
 	var names []string
 	for _, v := range pod.Spec.Volumes {
-		if !isModelVolume(v) || ptr.Deref(v.CSI.ReadOnly, false) {
+		if !isModelVolume(v) {
 			continue
 		}
 		rev := v.CSI.VolumeAttributes[v1alpha1.CSIRevisionAttribute]
 		if _, err := manifest.ParseRevisionName(rev); err != nil {
 			return fmt.Errorf("volume %s: volume attribute %q: %w", v.Name, v1alpha1.CSIRevisionAttribute, err)
+		}
+		if ptr.Deref(v.CSI.ReadOnly, false) {
+			continue
 		}
 		if _, err := compilekey.VolumeKey(v.CSI.VolumeAttributes); err != nil {
 			return fmt.Errorf("volume %s: %w", v.Name, err)
@@ -325,7 +334,8 @@ func addMount(c *corev1.Container, dir string) error {
 // setCompileCache gives the engine container the compile cache volume, its mount and the engine's variables when want
 // holds, and takes away what an earlier admission gave the pod otherwise. A container that sets one of the variables
 // itself gets nothing, since the engine would then write elsewhere. The variables keep their place, so one that another
-// webhook added after them can still refer to them.
+// webhook added after them can still refer to them. A pod that gets the volume and can be captured also gets the
+// readiness gate, which the controller opens once the agent has captured the volume or after a timeout.
 func setCompileCache(pod *corev1.Pod, rev string, want bool) error {
 	vi := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == compileVolumeName })
 	if vi >= 0 && !isModelVolume(pod.Spec.Volumes[vi]) {
@@ -347,6 +357,7 @@ func setCompileCache(pod *corev1.Pod, rev string, want bool) error {
 		if vi >= 0 {
 			pod.Spec.Volumes = slices.Delete(pod.Spec.Volumes, vi, vi+1)
 		}
+		setGate(pod, false)
 		return nil
 	}
 
@@ -379,7 +390,26 @@ func setCompileCache(pod *corev1.Pod, rev string, want bool) error {
 		return err
 	}
 	attrs[compilekey.Attribute] = key.String()
+	// The controller checks the same conditions on the stored pod. One that fails them is never captured, and the
+	// controller records it as skipped, with the reason, when its containers are ready.
+	setGate(pod, compilekey.Capturable(pod, engine) == nil)
 	return nil
+}
+
+// setGate gives pod the compile cache readiness gate, or takes it away. A gate the pod has keeps its place, so a
+// second admission changes nothing.
+func setGate(pod *corev1.Pod, want bool) {
+	has := slices.ContainsFunc(pod.Spec.ReadinessGates, isCompileGate)
+	switch {
+	case want && !has:
+		pod.Spec.ReadinessGates = append(pod.Spec.ReadinessGates, corev1.PodReadinessGate{ConditionType: v1alpha1.CompileCacheGate})
+	case !want && has:
+		pod.Spec.ReadinessGates = slices.DeleteFunc(pod.Spec.ReadinessGates, isCompileGate)
+	}
+}
+
+func isCompileGate(g corev1.PodReadinessGate) bool {
+	return g.ConditionType == v1alpha1.CompileCacheGate
 }
 
 // compileTarget names the engine container and the variables it gets. It returns "" when no container runs an engine

@@ -291,19 +291,41 @@ func (s *Store) ensureFile(ctx context.Context, revDir string, f manifest.File, 
 	return s.link(f, revDir)
 }
 
-// startBlob creates tmp/<blob> with a preallocated data file. Chunk markers may be written only after this returns,
-// so any tmp dir holding a marker also holds a durable, full-size data file.
+// startBlob creates tmp/<blob> with a preallocated data file, unless that would take the free space below the floor.
+// Chunk markers may be written only after this returns, so any tmp dir holding a marker also holds a durable,
+// full-size data file.
 func (s *Store) startBlob(f manifest.File, chunkSize int64) (blobState, error) {
 	dir := s.tmpDir(f.Digest)
 	if err := os.RemoveAll(dir); err != nil {
 		return blobState{}, err
 	}
-	if err := os.Mkdir(dir, 0o755); err != nil {
+	if err := s.allocate(dir, f, chunkSize); err != nil {
 		return blobState{}, err
+	}
+	if err := syncDir(dir); err != nil {
+		return blobState{}, err
+	}
+	return blobState{phase: blobPartial, chunkSize: chunkSize, done: make([]bool, numChunks(f.Size, chunkSize))}, nil
+}
+
+// allocate makes dir and its data file, preallocated and synced, if f's size leaves the free space at or above the
+// floor. A refused blob leaves nothing behind.
+func (s *Store) allocate(dir string, f manifest.File, chunkSize int64) error {
+	s.alloc.Lock()
+	defer s.alloc.Unlock()
+	u, err := s.Usage()
+	if err != nil {
+		return err
+	}
+	if f.Size > 0 && u.Free-f.Size < u.Floor {
+		return fmt.Errorf("%w: %s needs %d bytes, and %d are free above the floor of %d", ErrBelowFloor, f.Path, f.Size, max(0, u.Free-u.Floor), u.Floor)
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return err
 	}
 	data, err := os.OpenFile(filepath.Join(dir, dataName(chunkSize)), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
-		return blobState{}, err
+		return err
 	}
 	err = preallocate(data, f.Size)
 	if err == nil {
@@ -312,13 +334,33 @@ func (s *Store) startBlob(f manifest.File, chunkSize int64) (blobState, error) {
 	if cerr := data.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil {
-		err = syncDir(dir)
+	return err
+}
+
+// Unallocated returns the disk space Ensure has still to take for m: the size of each of its blobs that is neither
+// in blobs/ nor started in tmp/, once however many files share it. A started blob took its space when it started.
+// Like Scan, it takes no locks.
+func (s *Store) Unallocated(m manifest.Manifest) (int64, error) {
+	var n int64
+	seen := map[manifest.Digest]bool{}
+	for _, f := range m.Files() {
+		if seen[f.Digest] {
+			continue
+		}
+		seen[f.Digest] = true
+		// A blob of the wrong size takes no more space: the fetch that finds it fails, and says why.
+		if _, err := os.Lstat(s.blobPath(f.Digest)); err == nil {
+			continue
+		}
+		st, err := s.inspectBlob(f)
+		if err != nil {
+			return 0, err
+		}
+		if st.phase == blobAbsent {
+			n += f.Size
+		}
 	}
-	if err != nil {
-		return blobState{}, err
-	}
-	return blobState{phase: blobPartial, chunkSize: chunkSize, done: make([]bool, numChunks(f.Size, chunkSize))}, nil
+	return n, nil
 }
 
 func (s *Store) fetchChunks(ctx context.Context, f manifest.File, st blobState, src source.Source, reads chan struct{}, p *progress) error {

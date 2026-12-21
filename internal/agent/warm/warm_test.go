@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -12,11 +13,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/csi"
@@ -34,6 +37,8 @@ const (
 type fakeStore struct {
 	mu       sync.Mutex
 	resident map[manifest.RevisionName][2]int64 // resident, total
+	// gate, when set, holds every Resident call until it is closed, so a start can be caught halfway.
+	gate chan struct{}
 }
 
 func (s *fakeStore) Path(rev manifest.RevisionName) (string, error) {
@@ -41,6 +46,9 @@ func (s *fakeStore) Path(rev manifest.RevisionName) (string, error) {
 }
 
 func (s *fakeStore) Resident(rev manifest.RevisionName) (int64, int64, error) {
+	if s.gate != nil {
+		<-s.gate
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := s.resident[rev]
@@ -49,11 +57,12 @@ func (s *fakeStore) Resident(rev manifest.RevisionName) (int64, int64, error) {
 
 type env struct {
 	t        *testing.T
+	scheme   *runtime.Scheme
 	c        client.Client
 	st       *fakeStore
 	rec      *events.FakeRecorder
 	w        *Warmer
-	notified int
+	notified atomic.Int32
 }
 
 func rev(t *testing.T, name string) manifest.RevisionName {
@@ -79,14 +88,90 @@ func newEnv(t *testing.T) *env {
 		{Name: "hf-on", AuthorizedNamespaces: []string{"team-a"}, Warm: v1alpha1.WarmOnMount},
 		{Name: "hf-off", AuthorizedNamespaces: []string{"team-a"}, Warm: v1alpha1.WarmNone},
 	}}}
-	e := &env{t: t, rec: events.NewFakeRecorder(10), st: &fakeStore{resident: map[manifest.RevisionName][2]int64{
+	e := &env{t: t, scheme: scheme, rec: events.NewFakeRecorder(10), st: &fakeStore{resident: map[manifest.RevisionName][2]int64{
 		rev(t, "hf-on"): {0, 10e9}, rev(t, "hf-off"): {0, 10e9},
 	}}}
-	e.c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(nc).WithStatusSubresource(&corev1.Pod{}).Build()
-	e.w = New(t.Context(), e.c, e.st, e.rec, func() { e.notified++ },
+	// The API server gives each object it creates a UID.
+	e.c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(nc).WithStatusSubresource(&corev1.Pod{}).
+		WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			obj.SetUID(uuid.NewUUID())
+			return c.Create(ctx, obj, opts...)
+		}}).Build()
+	e.w = e.newWarmer(e.c)
+	return e
+}
+
+// newWarmer is a Warmer that reads and writes through c.
+func (e *env) newWarmer(c client.Client) *Warmer {
+	return New(e.t.Context(), c, e.st, e.rec, func() { e.notified.Add(1) },
 		Config{NodeName: node, Namespace: namespace, Image: "registry.example/agent:v1", StoreDir: storeDir, HostStoreDir: hostDir},
 		logr.Discard())
-	return e
+}
+
+// lagClient writes to the API server and reads from the agent's cache of it, which only sync brings up to date, as
+// an informer trails the API server.
+type lagClient struct {
+	client.Client
+	scheme *runtime.Scheme
+	mu     sync.Mutex
+	cache  client.Client
+}
+
+func (c *lagClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cache.Get(ctx, key, obj, opts...)
+}
+
+func (c *lagClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cache.List(ctx, list, opts...)
+}
+
+// sync makes the cache show what the API server holds.
+func (c *lagClient) sync(t *testing.T) {
+	t.Helper()
+	var pods corev1.PodList
+	var ncs v1alpha1.NodeCacheList
+	if err := c.Client.List(t.Context(), &pods); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Client.List(t.Context(), &ncs); err != nil {
+		t.Fatal(err)
+	}
+	var objs []client.Object
+	for i := range pods.Items {
+		objs = append(objs, &pods.Items[i])
+	}
+	for i := range ncs.Items {
+		objs = append(objs, &ncs.Items[i])
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cache = fake.NewClientBuilder().WithScheme(c.scheme).WithObjects(objs...).Build()
+}
+
+// lag gives the env a Warmer that reads through a cache of the API server that only the returned client's sync
+// brings up to date.
+func (e *env) lag() *lagClient {
+	e.t.Helper()
+	c := &lagClient{Client: e.c, scheme: e.scheme}
+	c.sync(e.t)
+	e.w = e.newWarmer(c)
+	return c
+}
+
+// wantReaders checks how many readers Readers counts for rev.
+func (e *env) wantReaders(name string, want int32, when string) {
+	e.t.Helper()
+	n, err := e.w.Readers()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if n[rev(e.t, name)] != want {
+		e.t.Errorf("Readers %s = %d for %s, want %d", when, n[rev(e.t, name)], name, want)
+	}
 }
 
 // publish tells the warmer of n concurrent publishes of rev and waits for their starts.
@@ -140,6 +225,11 @@ func TestPublishStartsNoReader(t *testing.T) {
 			e.publish(tc.rev, 3)
 			if pods := e.readers(); len(pods) != 0 {
 				t.Errorf("reader pods = %v, want none", names(pods))
+			}
+			// The start held the revision while it ran, which may have kept the agent from removing it.
+			e.wantReaders(tc.rev, 0, "once the starts ended")
+			if e.notified.Load() == 0 {
+				t.Errorf("agent not notified when the starts let go of %s, so a removal they held back waits for the next pass", tc.rev)
 			}
 		})
 	}
@@ -235,7 +325,7 @@ func TestFinishedReaderIsReportedAndDeleted(t *testing.T) {
 			p := e.readers()[0]
 
 			e.reconcile(&p)
-			if len(e.readers()) != 1 || e.notified != 0 {
+			if len(e.readers()) != 1 || e.notified.Load() != 0 {
 				t.Fatalf("a running reader was deleted or reported")
 			}
 
@@ -245,8 +335,8 @@ func TestFinishedReaderIsReportedAndDeleted(t *testing.T) {
 			if pods := e.readers(); len(pods) != 0 {
 				t.Errorf("reader pods = %v, want the finished one deleted", names(pods))
 			}
-			if e.notified != 1 {
-				t.Errorf("agent notified %d times, want once so it reports residentBytes", e.notified)
+			if e.notified.Load() != 1 {
+				t.Errorf("agent notified %d times, want once so it reports residentBytes", e.notified.Load())
 			}
 			select {
 			case ev := <-e.rec.Events:
@@ -259,7 +349,7 @@ func TestFinishedReaderIsReportedAndDeleted(t *testing.T) {
 
 			// A second reconcile of the same reader reports nothing more.
 			e.reconcile(&p)
-			if len(e.rec.Events) != 0 || e.notified != 1 {
+			if len(e.rec.Events) != 0 || e.notified.Load() != 1 {
 				t.Errorf("a deleted reader was reported again")
 			}
 			// Now resident, so the next publish starts no reader.
@@ -271,26 +361,31 @@ func TestFinishedReaderIsReportedAndDeleted(t *testing.T) {
 	}
 }
 
-// A reader holds its revision from its creation, before its container mounts the hostPath, until it finishes.
-func TestReadersCountsUnfinishedReaders(t *testing.T) {
+// A reader holds its revision from the publish that starts it until it finishes: while its start still runs, while
+// the agent's cache does not show it yet, and before its container mounts the hostPath. The agent removes a revision
+// only when Readers has none for it.
+func TestReaderHoldsItsRevisionFromThePublish(t *testing.T) {
 	e := newEnv(t)
-	e.publish("hf-on", 1)
-	readers := func() map[manifest.RevisionName]int32 {
-		t.Helper()
-		n, err := e.w.Readers()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return n
+	cache := e.lag()
+	e.st.gate = make(chan struct{})
+	e.w.OnPublish(t.Context(), rev(t, "hf-on"), csi.PodInfo{Namespace: "team-a", Name: "vllm-a"})
+	e.wantReaders("hf-on", 1, "while the start runs")
+
+	close(e.st.gate)
+	e.w.starts.Wait()
+	pods := e.readers()
+	if len(pods) != 1 {
+		t.Fatalf("reader pods = %v, want 1", names(pods))
 	}
-	if n := readers()[rev(t, "hf-on")]; n != 1 {
-		t.Fatalf("Readers with a reader starting = %d, want 1", n)
-	}
-	p := e.readers()[0]
-	e.finish(&p, corev1.PodFailed, corev1.ContainerStateTerminated{ExitCode: 1})
-	if n := readers()[rev(t, "hf-on")]; n != 0 {
-		t.Errorf("Readers with the reader finished = %d, want 0", n)
-	}
+	e.wantReaders("hf-on", 1, "with the reader created and not in the cache yet")
+
+	cache.sync(t)
+	e.reconcile(&pods[0])
+	e.wantReaders("hf-on", 1, "with the reader in the cache")
+
+	e.finish(&pods[0], corev1.PodFailed, corev1.ContainerStateTerminated{ExitCode: 1})
+	cache.sync(t)
+	e.wantReaders("hf-on", 0, "with the reader finished")
 }
 
 // Readers belong to the node, not to an agent pod: one that a previous agent started is reported and deleted by the
@@ -301,13 +396,13 @@ func TestReaderOfAPreviousAgentIsReportedAndDeleted(t *testing.T) {
 	p := e.readers()[0]
 	e.finish(&p, corev1.PodSucceeded, corev1.ContainerStateTerminated{Message: `{"bytes":10000000000,"seconds":29.5}`})
 
-	e.w = New(t.Context(), e.c, e.st, e.rec, func() { e.notified++ }, e.w.cfg, logr.Discard())
+	e.w = e.newWarmer(e.c)
 	e.reconcile(&p)
 	if pods := e.readers(); len(pods) != 0 {
 		t.Errorf("reader pods = %v, want the previous agent's deleted", names(pods))
 	}
-	if len(e.rec.Events) != 1 || e.notified != 1 {
-		t.Errorf("%d events, notified %d times; want the reader reported once", len(e.rec.Events), e.notified)
+	if len(e.rec.Events) != 1 || e.notified.Load() != 1 {
+		t.Errorf("%d events, notified %d times; want the reader reported once", len(e.rec.Events), e.notified.Load())
 	}
 }
 

@@ -415,7 +415,10 @@ func TestDenied(t *testing.T) {
 		}), "has gpu=false, but ModelCache qwen is placed on nodes with gpu=true"},
 		{"hand-written volume of another namespace's revision", annotated(nil, volume(modelVolume("m", revB))), "may not use model revision"},
 		{"hand-written volume of no revision", annotated(nil, volume(modelVolume("m", "hf-0000000000000000"))), "may not use model revision"},
-		{"hand-written volume without a revision", annotated(nil, volume(modelVolume("m", ""))), "may not use model revision"},
+		{"hand-written volume without a revision", annotated(nil, volume(modelVolume("m", ""))),
+			`volume m: volume attribute "revision": manifest: invalid revision name ""`},
+		{"hand-written volume of a malformed revision", annotated(nil, volume(modelVolume("m", "../hf-a"))),
+			`volume m: volume attribute "revision": manifest: invalid revision name "../hf-a"`},
 		{"annotated, with another namespace's volume", annotated(cache("qwen"), volume(modelVolume("m", revB))), "volume m: namespace team-a may not use"},
 		{"compile cache volume name in use", annotated(cache("qwen"), volume(corev1.Volume{Name: "modelwarm-compile-cache"})), "reserved for the compile cache"},
 		{"compile cache path in use", annotated(cache("qwen-cc"), func(p *corev1.Pod) {
@@ -538,6 +541,114 @@ func TestRequestsAreCountedByResult(t *testing.T) {
 	for result, want := range map[string]float64{"allowed": 1, "denied": 2, "error": 1} {
 		if got := testutil.ToFloat64(p.requests.WithLabelValues(result)); got != want {
 			t.Errorf("%s = %v, want %v", result, got, want)
+		}
+	}
+}
+
+// capturable is a vllm container that can be captured: its image holds a digest and it has a readinessProbe.
+func capturable(p *corev1.Pod) {
+	p.Spec.Containers[0].Image = "vllm/vllm-openai@sha256:" + strings.Repeat("1", 64)
+	p.Spec.Containers[0].ReadinessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"true"}}}}
+}
+
+func gates(p *corev1.Pod) []string {
+	var out []string
+	for _, g := range p.Spec.ReadinessGates {
+		out = append(out, string(g.ConditionType))
+	}
+	return out
+}
+
+func TestACapturablePodGetsTheGate(t *testing.T) {
+	in := annotated(map[string]string{"modelwarm.io/cache": "qwen-cc"}, capturable, func(p *corev1.Pod) {
+		p.Spec.ReadinessGates = []corev1.PodReadinessGate{{ConditionType: "example.com/lb"}}
+	})
+	_, got := admit(t, cluster(t), "team-a", mustJSON(t, in))
+	if got == nil {
+		t.Fatal("denied")
+	}
+	want := withModel("qwen-cc", revC)
+	capturable(want)
+	want = withCompileCache(t, want, revC)
+	want.Spec.ReadinessGates = []corev1.PodReadinessGate{{ConditionType: "example.com/lb"}, {ConditionType: "modelwarm.io/compile-cache"}}
+	if !equality.Semantic.DeepEqual(got, want) {
+		t.Errorf("got  %s\nwant %s", mustJSON(t, got), mustJSON(t, want))
+	}
+	// Reinvoked, or copied from a running pod: one gate, in its place.
+	if _, again := admit(t, cluster(t), "team-a", mustJSON(t, got)); !equality.Semantic.DeepEqual(got, again) {
+		t.Errorf("second admission changed the pod:\n%s\n%s", mustJSON(t, got), mustJSON(t, again))
+	}
+}
+
+// A pod that cannot be captured gets the volume without the gate. The controller records it as skipped.
+func TestAnUncapturablePodGetsNoGate(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*corev1.Pod)
+	}{
+		{"an image tag", func(p *corev1.Pod) { p.Spec.Containers[0].Image = "vllm/vllm-openai:v0.35.0" }},
+		{"no readinessProbe", func(p *corev1.Pod) { p.Spec.Containers[0].ReadinessProbe = nil }},
+		{"an init container mounts the volume", func(p *corev1.Pod) {
+			p.Spec.InitContainers = []corev1.Container{{Name: "peek", Image: "busybox", VolumeMounts: []corev1.VolumeMount{{Name: "modelwarm-compile-cache", MountPath: "/c"}}}}
+		}},
+		{"hostPID", func(p *corev1.Pod) { p.Spec.HostPID = true }},
+		{"shareProcessNamespace", func(p *corev1.Pod) { p.Spec.ShareProcessNamespace = ptr.To(true) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := annotated(map[string]string{"modelwarm.io/cache": "qwen-cc"}, capturable, tc.edit)
+			_, got := admit(t, cluster(t), "team-a", mustJSON(t, in))
+			if got == nil {
+				t.Fatal("denied")
+			}
+			if len(got.Spec.ReadinessGates) != 0 || compilekey.Volume(got) == nil {
+				t.Errorf("gates %v, volume %v; want the volume and no gate", gates(got), compilekey.Volume(got))
+			}
+		})
+	}
+}
+
+// A gate an earlier admission added goes with the reason for it: the volume, or a pod that can be captured.
+func TestTheGateGoesWhenItNoLongerHolds(t *testing.T) {
+	_, first := admit(t, cluster(t), "team-a", mustJSON(t, annotated(map[string]string{"modelwarm.io/cache": "qwen-cc"}, capturable)))
+	if first == nil || len(first.Spec.ReadinessGates) != 1 {
+		t.Fatalf("the first admission gave no gate: %v", first)
+	}
+	tagged := first.DeepCopy()
+	tagged.Spec.Containers[0].Image = "vllm/vllm-openai:latest"
+	if _, again := admit(t, cluster(t), "team-a", mustJSON(t, tagged)); len(again.Spec.ReadinessGates) != 0 {
+		t.Errorf("after another webhook set a tag, gates %v, want none", gates(again))
+	}
+	optedOut := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(modelCache("team-a", "qwen-cc", revC), revision(revC, "team-a")).Build()
+	if _, copied := admit(t, optedOut, "team-a", mustJSON(t, first)); len(copied.Spec.ReadinessGates) != 0 || compilekey.Volume(copied) != nil {
+		t.Errorf("a copy made after the opt-out has gates %v and volume %v, want neither", gates(copied), compilekey.Volume(copied))
+	}
+}
+
+// The webhook leaves a hand-written volume, and a hand-written gate on a pod with the revision label, to the pod's
+// author: the controller sees the pod through the label, and refuses a gated pod whose key it does not compute itself.
+func TestHandWrittenGateIsLeftAlone(t *testing.T) {
+	in := annotated(nil, capturable, func(p *corev1.Pod) {
+		p.Labels = map[string]string{"modelwarm.io/revision": revC}
+		p.Spec.Volumes = []corev1.Volume{writable("m", revC)}
+		p.Spec.ReadinessGates = []corev1.PodReadinessGate{{ConditionType: "modelwarm.io/compile-cache"}}
+	})
+	if resp, _ := admit(t, cluster(t), "team-a", mustJSON(t, in)); !resp.Allowed || len(resp.Patches) != 0 {
+		t.Errorf("a pod without the annotation: allowed=%v patches=%v", resp.Allowed, resp.Patches)
+	}
+}
+
+// The controller lists and watches pods through the revision label, so it would never open the gate of a pod without it.
+func TestAGateWithoutTheRevisionLabelIsRefused(t *testing.T) {
+	for name, edit := range map[string]func(*corev1.Pod){
+		"with a compile cache volume": func(p *corev1.Pod) { p.Spec.Volumes = []corev1.Volume{writable("m", revC)} },
+		"alone":                       func(*corev1.Pod) {},
+	} {
+		in := annotated(nil, capturable, edit, func(p *corev1.Pod) {
+			p.Spec.ReadinessGates = []corev1.PodReadinessGate{{ConditionType: "modelwarm.io/compile-cache"}}
+		})
+		resp, _ := admit(t, cluster(t), "team-a", mustJSON(t, in))
+		if resp.Allowed || !strings.Contains(resp.Result.Message, "modelwarm.io/revision") {
+			t.Errorf("%s: allowed=%v %q, want refused for want of the label", name, resp.Allowed, resp.Result.Message)
 		}
 	}
 }
