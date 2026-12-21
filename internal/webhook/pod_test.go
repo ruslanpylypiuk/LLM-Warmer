@@ -415,7 +415,10 @@ func TestDenied(t *testing.T) {
 		}), "has gpu=false, but ModelCache qwen is placed on nodes with gpu=true"},
 		{"hand-written volume of another namespace's revision", annotated(nil, volume(modelVolume("m", revB))), "may not use model revision"},
 		{"hand-written volume of no revision", annotated(nil, volume(modelVolume("m", "hf-0000000000000000"))), "may not use model revision"},
-		{"hand-written volume without a revision", annotated(nil, volume(modelVolume("m", ""))), "may not use model revision"},
+		{"hand-written volume without a revision", annotated(nil, volume(modelVolume("m", ""))),
+			`volume m: volume attribute "revision": manifest: invalid revision name ""`},
+		{"hand-written volume of a malformed revision", annotated(nil, volume(modelVolume("m", "../hf-a"))),
+			`volume m: volume attribute "revision": manifest: invalid revision name "../hf-a"`},
 		{"annotated, with another namespace's volume", annotated(cache("qwen"), volume(modelVolume("m", revB))), "volume m: namespace team-a may not use"},
 		{"compile cache volume name in use", annotated(cache("qwen"), volume(corev1.Volume{Name: "modelwarm-compile-cache"})), "reserved for the compile cache"},
 		{"compile cache path in use", annotated(cache("qwen-cc"), func(p *corev1.Pod) {

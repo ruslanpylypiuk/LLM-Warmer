@@ -114,7 +114,7 @@ func (p *Pods) admit(ctx context.Context, pod *corev1.Pod) error {
 			return err
 		}
 	}
-	if err := checkWritable(pod); err != nil {
+	if err := checkVolumes(pod); err != nil {
 		return err
 	}
 	// The controller lists and watches pods through the label, which mutate sets with the gate.
@@ -138,17 +138,20 @@ func (p *Pods) admit(ctx context.Context, pod *corev1.Pod) error {
 	return nil
 }
 
-// checkWritable refuses the writable model volumes that the CSI driver refuses at mount whatever the cluster holds. A
-// pod with one would wait in ContainerCreating for good, and with two the driver would make the first volume for it.
-func checkWritable(pod *corev1.Pod) error {
+// checkVolumes refuses the model volumes that the CSI driver refuses at mount whatever the cluster holds. A pod with
+// one would wait in ContainerCreating for good, and with two writable ones the driver would make the first volume for it.
+func checkVolumes(pod *corev1.Pod) error {
 	var names []string
 	for _, v := range pod.Spec.Volumes {
-		if !isModelVolume(v) || ptr.Deref(v.CSI.ReadOnly, false) {
+		if !isModelVolume(v) {
 			continue
 		}
 		rev := v.CSI.VolumeAttributes[v1alpha1.CSIRevisionAttribute]
 		if _, err := manifest.ParseRevisionName(rev); err != nil {
 			return fmt.Errorf("volume %s: volume attribute %q: %w", v.Name, v1alpha1.CSIRevisionAttribute, err)
+		}
+		if ptr.Deref(v.CSI.ReadOnly, false) {
+			continue
 		}
 		if _, err := compilekey.VolumeKey(v.CSI.VolumeAttributes); err != nil {
 			return fmt.Errorf("volume %s: %w", v.Name, err)
