@@ -285,28 +285,121 @@ func TestOverTheCapTheOldestEntryOfTheNamespaceGoes(t *testing.T) {
 	}
 }
 
-func TestAFullNodeRefusesANewTree(t *testing.T) {
+// The cap never removes a tree listed in the same pass, whose pod is recorded captured with it: the ninth capture of a
+// namespace in one pass waits for the next, which removes the oldest.
+func TestTheCapRemovesNoTreeOfItsOwnPass(t *testing.T) {
+	c := &cluster{t: t, nc: nc(), pods: map[string]*volumePod{}, recorded: map[string][]Result{}, asked: map[string]int{}}
+	for i := range v1alpha1.MaxCompileCachesPerNamespace + 1 {
+		name := fmt.Sprintf("p%d", i)
+		p := pod(name, func(p *volumePod) {
+			p.Key = fmt.Sprintf("sha256:%064x", i)
+			p.VolumeKey = p.Key
+			p.ReadySince = t0.Add(time.Duration(i) * time.Millisecond)
+		})
+		c.pods[name] = &p
+	}
+	now := t0.Add(5 * time.Second)
+	c.step(now, 99)
+	c.answer()
+	p := c.step(now, 99)
+	listed := map[string]bool{}
+	for _, e := range p.entries {
+		listed[e.CapturedFrom.Pod] = true
+	}
+	for _, r := range p.records {
+		if r.Result == Captured && !listed[r.Name] {
+			t.Errorf("%s is recorded captured, and its tree is not listed", r.Name)
+		}
+	}
+	if len(p.records) != v1alpha1.MaxCompileCachesPerNamespace || p.requeueAfter != dropDelay {
+		t.Errorf("%d records, requeue %v; want %d and %v", len(p.records), p.requeueAfter, v1alpha1.MaxCompileCachesPerNamespace, dropDelay)
+	}
+	c.step(now, 99)
+	c.step(now, 99)
+	for name := range c.pods {
+		if r := c.recorded[name]; !reflect.DeepEqual(r, []Result{Captured}) {
+			t.Errorf("%s recorded %v, want captured once", name, r)
+		}
+	}
+	if es := c.nc.Spec.CompileCaches; len(es) != v1alpha1.MaxCompileCachesPerNamespace || slices.ContainsFunc(es, func(e v1alpha1.NodeCompileCache) bool { return e.CapturedFrom.Pod == "p0" }) {
+		t.Errorf("entries = %+v, want %d without p0's, the oldest", es, v1alpha1.MaxCompileCachesPerNamespace)
+	}
+}
+
+// fullNode lists MaxCompileCaches entries: held of team-a, each an hour older than the one before, and the rest of
+// other namespaces, older than all of them.
+func fullNode(held int) *v1alpha1.NodeCache {
 	var es []v1alpha1.NodeCompileCache
-	var namespaces []string
-	for i := range v1alpha1.MaxCompileCaches {
+	namespaces := []string{"team-a"}
+	for i := range held {
+		e := entry(treeName(200+i), "team-a", fmt.Sprintf("a-%d", i), t0.Add(-time.Duration(i+1)*time.Hour))
+		e.PodKey = fmt.Sprintf("sha256:%064x", 1000+i)
+		es = append(es, e)
+	}
+	for i := range v1alpha1.MaxCompileCaches - held {
 		ns := fmt.Sprintf("ns-%d", i/v1alpha1.MaxCompileCachesPerNamespace)
-		e := entry(treeName(100+i), ns, "x", t0)
+		e := entry(treeName(100+i), ns, "x", t0.Add(-100*time.Hour))
 		e.PodKey = fmt.Sprintf("sha256:%064x", i)
 		es = append(es, e)
 		if !slices.Contains(namespaces, ns) {
 			namespaces = append(namespaces, ns)
 		}
 	}
-	n := nc(listed(es...), asked("p"), answer(storedTree("p")), func(n *v1alpha1.NodeCache) {
-		n.Spec.Revisions[0].CompileNamespaces = append(namespaces, "team-a")
-		n.Spec.Revisions[0].AuthorizedNamespaces = n.Spec.Revisions[0].CompileNamespaces
+	return nc(listed(es...), func(n *v1alpha1.NodeCache) {
+		n.Spec.Revisions[0].CompileNamespaces = namespaces
+		n.Spec.Revisions[0].AuthorizedNamespaces = namespaces
 	})
-	p := decide(node, n, []volumePod{pod("p")}, DefaultTimeout, t0)
+}
+
+// A full node makes room only from the namespace's own trees, and refuses a namespace that holds none.
+func TestAFullNode(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		held   int
+		record string
+		gone   string
+	}{
+		{"the namespace holds no tree: refused", 0, "p refused NodeFull", ""},
+		{"the namespace holds trees: its oldest goes", 3, "p captured listed tree " + tree, treeName(202)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := fullNode(tc.held)
+			asked("p")(n)
+			answer(storedTree("p"))(n)
+			p := decide(node, n, []volumePod{pod("p")}, DefaultTimeout, t0)
+			if err := refusal(n, p); err != nil {
+				t.Error(err)
+			}
+			if w := got(p); len(p.entries) != v1alpha1.MaxCompileCaches || len(w.records) != 1 || w.records[0] != tc.record {
+				t.Errorf("%d entries, records %v; want %d and %s", len(p.entries), w.records, v1alpha1.MaxCompileCaches, tc.record)
+			}
+			for _, e := range n.Spec.CompileCaches {
+				kept := slices.ContainsFunc(p.entries, func(have v1alpha1.NodeCompileCache) bool { return have.Name == e.Name })
+				if kept == (e.Name == tc.gone) {
+					t.Errorf("entry %s of %s kept: %v", e.Name, e.Namespace, kept)
+				}
+			}
+		})
+	}
+}
+
+// A full node never removes a tree the same pass listed: a second capture of the namespace waits for the next pass.
+func TestAFullNodeRemovesNoTreeOfItsOwnPass(t *testing.T) {
+	n := fullNode(0)
+	n.Spec.CompileCaches = n.Spec.CompileCaches[1:]
+	second := storedTree("q")
+	second.Name = treeName(2)
+	asked("p", "q")(n)
+	answer(storedTree("p"))(n)
+	answer(second)(n)
+	p := decide(node, n, []volumePod{pod("p"), pod("q", func(p *volumePod) {
+		p.Key, p.VolumeKey, p.ReadySince = key2, key2, t0.Add(time.Second)
+	})}, DefaultTimeout, t0.Add(5*time.Second))
 	if err := refusal(n, p); err != nil {
 		t.Error(err)
 	}
-	if w := got(p); len(p.entries) != v1alpha1.MaxCompileCaches || w.records[0] != "p refused NodeFull" {
-		t.Errorf("%d entries, records %v; want %d and p refused NodeFull", len(p.entries), w.records, v1alpha1.MaxCompileCaches)
+	if w := got(p); len(p.entries) != v1alpha1.MaxCompileCaches || !reflect.DeepEqual(w.records, []string{"p captured listed tree " + tree}) || p.requeueAfter != dropDelay {
+		t.Errorf("%d entries, records %v, requeue %v; want %d, p captured and %v", len(p.entries), w.records, p.requeueAfter, v1alpha1.MaxCompileCaches, dropDelay)
 	}
 }
 

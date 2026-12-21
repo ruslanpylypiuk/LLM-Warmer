@@ -289,8 +289,8 @@ type listing struct {
 }
 
 // reply turns the agent's answer into the pod's result, and lists the tree of a Done answer for a pod that started
-// empty unless the node lists a tree of that scope and key already. It returns false when the answer waits for the
-// next pass.
+// empty unless the node lists a tree of that scope and key already. Over the namespace's cap, or on a full node, the
+// namespace's oldest tree makes room. It returns false when the answer waits for the next pass.
 func (l *listing) reply(pod volumePod, a v1alpha1.NodeCaptureStatus, now time.Time) (record, bool) {
 	switch {
 	case a.Phase == v1alpha1.CaptureRefused:
@@ -320,14 +320,21 @@ func (l *listing) reply(pod volumePod, a v1alpha1.NodeCaptureStatus, now time.Ti
 		return record{}, false
 	}
 	mine := slices.DeleteFunc(slices.Clone(l.entries), func(e v1alpha1.NodeCompileCache) bool { return e.Namespace != pod.Namespace })
-	switch {
-	case len(mine) >= v1alpha1.MaxCompileCachesPerNamespace:
-		oldest := slices.MinFunc(mine, func(a, b v1alpha1.NodeCompileCache) int {
-			return cmp.Or(a.CapturedFrom.At.Compare(b.CapturedFrom.At.Time), cmp.Compare(a.Name, b.Name))
-		})
-		l.entries = slices.DeleteFunc(l.entries, func(e v1alpha1.NodeCompileCache) bool { return e.Name == oldest.Name })
-	case len(l.entries) >= v1alpha1.MaxCompileCaches:
-		return recordOf(pod, Refused, fmt.Sprintf("NodeFull: the node lists %d compile caches, the most it may", len(l.entries))), true
+	if len(mine) >= v1alpha1.MaxCompileCachesPerNamespace || len(l.entries) >= v1alpha1.MaxCompileCaches {
+		// Room comes from the namespace's own trees, never from one this pass listed, whose pod is recorded with it.
+		older := slices.DeleteFunc(slices.Clone(mine), func(e v1alpha1.NodeCompileCache) bool { return !l.inSpec[e.Name] })
+		switch {
+		case len(older) > 0:
+			oldest := slices.MinFunc(older, func(a, b v1alpha1.NodeCompileCache) int {
+				return cmp.Or(a.CapturedFrom.At.Compare(b.CapturedFrom.At.Time), cmp.Compare(a.Name, b.Name))
+			})
+			l.entries = slices.DeleteFunc(l.entries, func(e v1alpha1.NodeCompileCache) bool { return e.Name == oldest.Name })
+		case len(mine) > 0:
+			return record{}, false
+		default:
+			return recordOf(pod, Refused, fmt.Sprintf("NodeFull: the node lists %d compile caches, the most it may, and none of namespace %s",
+				len(l.entries), pod.Namespace)), true
+		}
 	}
 	l.entries = append(l.entries, v1alpha1.NodeCompileCache{
 		Name: a.Name, CompileKey: key, ManifestDigest: a.ManifestDigest, Files: a.Files, Bytes: a.Bytes,
