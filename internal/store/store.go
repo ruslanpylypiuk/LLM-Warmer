@@ -8,6 +8,9 @@
 //	.lock                          flock held by the one Store that owns the root
 //
 // Every operation derives its work from what is on disk, so it converges when run again after a crash at any point.
+//
+// A blob takes its disk space whole when its download starts, since its data file is preallocated. That start is where
+// the store keeps its floor: it starts no blob whose size would take the filesystem's free space below it.
 package store
 
 import (
@@ -21,6 +24,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -34,22 +38,45 @@ var (
 	ErrNotReady       = errors.New("store: revision is not complete")
 	ErrDigestMismatch = errors.New("store: digest mismatch")
 	ErrCrossDevice    = errors.New("store: blobs, revisions and tmp must be on one filesystem")
+	ErrBelowFloor     = errors.New("store: below the disk floor")
 )
+
+// DefaultFloorPercent is the agent's floor: the kubelet's default imagefs.available eviction threshold, which a store
+// on the node's root disk shares, so the store never itself pushes that disk into DiskPressure.
+const DefaultFloorPercent = 15
 
 const completeName = manifest.ReservedPrefix
 
 type Store struct {
 	root  string
 	lockf *os.File
+	opts  Options
 	revs  keyedMutex[manifest.RevisionName]
 	blobs keyedMutex[manifest.Digest]
+	// alloc is held from the floor check to the preallocation it allows, so two blobs that each fit alone never start
+	// together past the floor.
+	alloc sync.Mutex
 }
 
-// Open takes ownership of root, creating it if needed, and clears what a crashed owner left behind: trash, temp
+type Options struct {
+	// FloorPercent is the share of the filesystem, 0 to 100, that the store keeps free. It starts no blob whose size
+	// would take the free space below it. 0 lets blobs take every free byte.
+	FloorPercent int
+	// Statfs, if set, reads the filesystem's size and free space in place of statfs(2), as a test's fake disk does.
+	Statfs func() (capacity, free int64, err error)
+}
+
+// Open is OpenWith and no floor.
+func Open(root string) (*Store, error) { return OpenWith(root, Options{}) }
+
+// OpenWith takes ownership of root, creating it if needed, and clears what a crashed owner left behind: trash, temp
 // dirs of blobs that are already committed, and blobs no revision links. Partial downloads stay for Ensure to resume.
 // It refuses a root whose subdirectories span filesystems, since commits rename tmp/ into blobs/ and revisions
 // hardlink blobs/.
-func Open(root string) (*Store, error) {
+func OpenWith(root string, opts Options) (*Store, error) {
+	if opts.FloorPercent < 0 || opts.FloorPercent > 100 {
+		return nil, fmt.Errorf("store: floor of %d percent, want 0 to 100", opts.FloorPercent)
+	}
 	var dev uint64
 	for i, d := range []string{"blobs", "revisions", "tmp"} {
 		p := filepath.Join(root, d)
@@ -77,7 +104,7 @@ func Open(root string) (*Store, error) {
 		}
 		return nil, fmt.Errorf("store: lock %s: %w", root, err)
 	}
-	s := &Store{root: root, lockf: f}
+	s := &Store{root: root, lockf: f, opts: opts}
 	if err := s.sweepTmp(); err != nil {
 		f.Close()
 		return nil, err
@@ -320,13 +347,25 @@ func (s *Store) dropPartial(d manifest.Digest) (bool, error) {
 	return true, os.RemoveAll(dir)
 }
 
-// Usage returns the size and the free space, for an unprivileged writer, of the store's filesystem.
-func (s *Store) Usage() (capacity, free int64, err error) {
-	var st unix.Statfs_t
-	if err := unix.Statfs(s.root, &st); err != nil {
-		return 0, 0, err
+// Usage is the store's filesystem: its size, its free space for an unprivileged writer, and the floor, the free space
+// below which the store starts no blob.
+type Usage struct{ Capacity, Free, Floor int64 }
+
+func (s *Store) Usage() (Usage, error) {
+	var capacity, free int64
+	if s.opts.Statfs != nil {
+		var err error
+		if capacity, free, err = s.opts.Statfs(); err != nil {
+			return Usage{}, err
+		}
+	} else {
+		var st unix.Statfs_t
+		if err := unix.Statfs(s.root, &st); err != nil {
+			return Usage{}, err
+		}
+		capacity, free = int64(st.Blocks)*int64(st.Bsize), int64(st.Bavail)*int64(st.Bsize)
 	}
-	return int64(st.Blocks) * int64(st.Bsize), int64(st.Bavail) * int64(st.Bsize), nil
+	return Usage{Capacity: capacity, Free: free, Floor: capacity * int64(s.opts.FloorPercent) / 100}, nil
 }
 
 // Reserved returns the space partial downloads hold beyond their finished chunks: preallocated for chunks still to

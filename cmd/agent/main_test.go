@@ -28,12 +28,12 @@ func TestFlagsAsTheChartPassesThem(t *testing.T) {
 	o := parse(t, map[string]string{"NODE_NAME": "gpu-node-1"},
 		"--store-dir=/var/lib/modelwarm", "--workers=32", "--csi-socket=/csi/csi.sock", "--kubelet-dir=/var/lib/kubelet",
 		"--hf-endpoint=https://hf-proxy.example", "--warm-image=registry.example/agent:v1", "--store-host-dir=/var/lib/modelwarm",
-		"--namespace=modelwarm-system-node", "--compile-volume-bytes=21474836480")
+		"--namespace=modelwarm-system-node", "--compile-volume-bytes=21474836480", "--disk-floor-percent=10")
 	want := options{
 		healthAddr: ":8081", metricsAddr: ":8080", storeDir: "/var/lib/modelwarm", nodeName: "gpu-node-1",
 		csiSocket: "/csi/csi.sock", kubeletDir: "/var/lib/kubelet", workers: 32, warmImage: "registry.example/agent:v1",
 		storeHostDir: "/var/lib/modelwarm", namespace: "modelwarm-system-node", hfEndpoint: "https://hf-proxy.example",
-		compileVolumeBytes: 20 << 30,
+		compileVolumeBytes: 20 << 30, diskFloorPercent: 10,
 	}
 	if o != want {
 		t.Errorf("options = %+v\nwant      %+v", o, want)

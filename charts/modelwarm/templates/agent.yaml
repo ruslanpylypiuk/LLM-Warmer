@@ -167,6 +167,7 @@ spec:
             - --store-host-dir={{ .Values.agent.storeHostPath }}
             # Reader pods go in this namespace, and the token Secrets the controller copies for nodes are there.
             - --namespace={{ include "modelwarm.nodeNamespace" . }}
+            - --disk-floor-percent={{ include "modelwarm.diskFloorPercent" . }}
             {{- if .Values.compileCache.enabled }}
             # The size of each pod's compile cache volume. Without the flag the agent refuses every one.
             - --compile-volume-bytes={{ int64 .Values.compileCache.volumeBytes }}

@@ -40,10 +40,10 @@ func (r *Reconciler) Collect(ch chan<- prometheus.Metric) {
 	r.fetcher.fetchedBytes.Collect(ch)
 	r.fetcher.verifyFailures.Collect(ch)
 	logger := ctrl.Log.WithName("metrics")
-	if _, free, err := r.store.Usage(); err != nil {
+	if u, err := r.store.Usage(); err != nil {
 		logger.Error(err, "read the store's disk usage")
 	} else {
-		ch <- prometheus.MustNewConstMetric(freeDesc, prometheus.GaugeValue, float64(free))
+		ch <- prometheus.MustNewConstMetric(freeDesc, prometheus.GaugeValue, float64(u.Free))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), scrapeTimeout)
 	defer cancel()

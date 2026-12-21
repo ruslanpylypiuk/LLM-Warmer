@@ -7,6 +7,7 @@ package nodecache
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"time"
@@ -38,6 +39,7 @@ const (
 	msgKept       = "not in spec; kept until no pod mounts it"
 	msgDiskProbe  = "waiting for the disk throughput probe"
 	msgNoGPU      = "cannot read the node's GPUs, which a tree's name holds"
+	msgNoRoom     = "waiting for disk space: needs %d bytes, and %d are free above the disk floor of %d"
 )
 
 // observed is everything decide reads.
@@ -53,6 +55,11 @@ type observed struct {
 	// inUse is how many pods mount each revision.
 	inUse          map[manifest.RevisionName]int32
 	capacity, free int64
+	// floor is the free space below which the store starts no file.
+	floor int64
+	// unallocated is the disk space each revision in revisions has still to take, by name. A blob that two of them
+	// share counts for each until it starts.
+	unallocated map[string]int64
 	// reserved is the space partial downloads hold beyond their fetched chunks.
 	reserved int64
 	// io is what was measured so far, nil if nothing was.
@@ -150,6 +157,15 @@ func decide(o observed) plan {
 	for _, f := range o.fetches {
 		running = running || f.running
 	}
+	// room is the free space above the floor that running fetches will not take. A revision starts only if the space
+	// it has still to take fits, so the store, which keeps the floor at each file it starts, refuses one only when
+	// something else takes the space meanwhile.
+	room := o.free - o.floor
+	for name, f := range o.fetches {
+		if f.running {
+			room -= o.unallocated[name.String()]
+		}
+	}
 	requeue := idleInterval
 	statuses := make([]v1alpha1.NodeRevisionStatus, 0, len(o.spec))
 	add := func(st v1alpha1.NodeRevisionStatus) { statuses = append(statuses, st) }
@@ -222,7 +238,12 @@ func decide(o observed) plan {
 			st.Phase, st.Message = v1alpha1.PhasePending, msgNoMirror
 		case o.diskProbing:
 			st.Phase, st.Message = v1alpha1.PhasePending, msgDiskProbe
+		// One whose files have all started takes no more space, so it starts even below the floor.
+		case o.unallocated[want.Name] > max(room, 0):
+			st.Phase, st.Bytes = v1alpha1.PhaseFailed, max(d.Bytes, f.done)
+			st.Message = fmt.Sprintf(msgNoRoom, o.unallocated[want.Name], max(room, 0), o.floor)
 		default:
+			room -= o.unallocated[want.Name]
 			st.Phase = v1alpha1.PhaseFetching
 			j := job{name: name, manifest: m, mirror: mirror}
 			if !fromMirror {

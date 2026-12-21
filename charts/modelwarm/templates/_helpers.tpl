@@ -27,3 +27,13 @@ modelwarm.io
 {{- end -}}
 {{- $ns -}}
 {{- end -}}
+
+{{/* The agent's disk floor, which must be below placement's reserve, or 0. */}}
+{{- define "modelwarm.diskFloorPercent" -}}
+{{- $floor := int .Values.agent.diskFloorPercent -}}
+{{- $reserve := int .Values.placement.diskReservePercent -}}
+{{- if and (gt $floor 0) (ge $floor $reserve) -}}
+{{- fail (printf "agent.diskFloorPercent is %d, and must be 0 or below placement.diskReservePercent, %d: the agent would refuse revisions that placement adds" $floor $reserve) -}}
+{{- end -}}
+{{- $floor -}}
+{{- end -}}

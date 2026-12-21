@@ -141,9 +141,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if o.disk, err = r.store.Scan(); err != nil {
 		return ctrl.Result{}, err
 	}
-	if o.capacity, o.free, err = r.store.Usage(); err != nil {
+	// Read before the free space, so a file that starts between the two reads is counted twice rather than never.
+	o.unallocated = make(map[string]int64, len(revs))
+	for name, rev := range revs {
+		m, err := rev.Spec.Manifest()
+		if err != nil {
+			continue
+		}
+		if o.unallocated[name], err = r.store.Unallocated(m); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	u, err := r.store.Usage()
+	if err != nil {
 		return ctrl.Result{}, err
 	}
+	o.capacity, o.free, o.floor = u.Capacity, u.Free, u.Floor
 	if o.reserved, err = r.store.Reserved(); err != nil {
 		return ctrl.Result{}, err
 	}
