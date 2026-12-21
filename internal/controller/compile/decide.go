@@ -187,21 +187,27 @@ func decide(nc *v1alpha1.NodeCache, pods []volumePod, timeout time.Duration, now
 		}
 	}
 
-	entries := slices.DeleteFunc(slices.Clone(spec.CompileCaches), func(e v1alpha1.NodeCompileCache) bool {
+	l := listing{status: status, inSpec: map[string]bool{}}
+	for _, e := range spec.CompileCaches {
+		l.inSpec[e.Name] = true
+	}
+	l.entries = slices.DeleteFunc(slices.Clone(spec.CompileCaches), func(e v1alpha1.NodeCompileCache) bool {
 		return !optedIn(e.Namespace, e.Revision) || treePhase(status, e.Name) == v1alpha1.TreeMissing
 	})
 	// Stale trees go first, so a pod of their key that answers in the same pass can take their place.
 	for _, pod := range replies {
 		if a := answers[pod.UID]; a.Phase == v1alpha1.CaptureDone && a.Seed != "" && a.NewFiles > 0 {
-			entries = slices.DeleteFunc(entries, func(e v1alpha1.NodeCompileCache) bool { return e.Name == a.Seed })
+			l.entries = slices.DeleteFunc(l.entries, func(e v1alpha1.NodeCompileCache) bool { return e.Name == a.Seed })
 		}
 	}
 	for _, pod := range replies {
-		var r record
-		r, entries = reply(pod, answers[pod.UID], entries, now)
-		p.records = append(p.records, r)
+		if r, ok := l.reply(pod, answers[pod.UID], now); ok {
+			p.records = append(p.records, r)
+		} else {
+			deadline(now.Add(dropDelay))
+		}
 	}
-	p.entries = entries
+	p.entries = l.entries
 
 	for _, c := range spec.Captures {
 		if keep[c.PodUID] {
@@ -266,43 +272,61 @@ func place(pod volumePod, asked bool, answers map[types.UID]v1alpha1.NodeCapture
 	return unrequested, ""
 }
 
-// reply turns the agent's answer into the pod's result, and adds the tree of a Done answer for a pod that started
-// empty to entries unless the node lists a tree of that scope and key already.
-func reply(pod volumePod, a v1alpha1.NodeCaptureStatus, entries []v1alpha1.NodeCompileCache, now time.Time) (record, []v1alpha1.NodeCompileCache) {
+// listing is the entries as one pass changes them.
+type listing struct {
+	entries []v1alpha1.NodeCompileCache
+	// inSpec holds the names the spec listed when the pass began. An entry never changes, and the API server refuses an
+	// apply that changes one, so the pass never lists one of these names again.
+	inSpec map[string]bool
+	status v1alpha1.NodeCacheStatus
+}
+
+// reply turns the agent's answer into the pod's result, and lists the tree of a Done answer for a pod that started
+// empty unless the node lists a tree of that scope and key already. It returns false when the answer waits for the
+// next pass.
+func (l *listing) reply(pod volumePod, a v1alpha1.NodeCaptureStatus, now time.Time) (record, bool) {
 	switch {
 	case a.Phase == v1alpha1.CaptureRefused:
-		return recordOf(pod, Refused, "AgentRefused: "+a.Message), entries
+		return recordOf(pod, Refused, "AgentRefused: "+a.Message), true
 	case a.Phase == v1alpha1.CaptureFailed:
-		return recordOf(pod, Refused, "AgentFailed: "+a.Message), entries
+		return recordOf(pod, Refused, "AgentFailed: "+a.Message), true
 	case a.Seed != "" && a.NewFiles > 0:
-		return recordOf(pod, Stale, fmt.Sprintf("started from tree %s and wrote %d new files; the tree is removed", a.Seed, a.NewFiles)), entries
+		return recordOf(pod, Stale, fmt.Sprintf("started from tree %s and wrote %d new files; the tree is removed", a.Seed, a.NewFiles)), true
 	case a.Seed != "":
-		return recordOf(pod, Hit, "started from tree "+a.Seed), entries
+		return recordOf(pod, Hit, "started from tree "+a.Seed), true
 	}
 	key := v1alpha1.CompileKey{Namespace: pod.Namespace, ServiceAccount: pod.ServiceAccount, Revision: pod.Revision, PodKey: pod.Key}
-	if i := slices.IndexFunc(entries, func(e v1alpha1.NodeCompileCache) bool { return e.CompileKey == key }); i >= 0 {
-		e := entries[i]
+	if i := slices.IndexFunc(l.entries, func(e v1alpha1.NodeCompileCache) bool { return e.CompileKey == key }); i >= 0 {
+		e := l.entries[i]
 		if e.Name == a.Name && e.CapturedFrom.Pod == pod.Name {
 			// This pass, or one that crashed before it recorded, listed it.
-			return recordOf(pod, Captured, "listed tree "+a.Name), entries
+			return recordOf(pod, Captured, "listed tree "+a.Name), true
 		}
-		return recordOf(pod, Miss, fmt.Sprintf("tree %s of pod %s was listed first", e.Name, e.CapturedFrom.Pod)), entries
+		return recordOf(pod, Miss, fmt.Sprintf("tree %s of pod %s was listed first", e.Name, e.CapturedFrom.Pod)), true
 	}
-	mine := slices.DeleteFunc(slices.Clone(entries), func(e v1alpha1.NodeCompileCache) bool { return e.Namespace != pod.Namespace })
+	if l.inSpec[a.Name] {
+		// This pass removed the entry. A missing tree is not worth listing again, and a stale one is listed from this
+		// answer by the next pass, which no longer finds the name in the spec.
+		if treePhase(l.status, a.Name) == v1alpha1.TreeMissing {
+			return recordOf(pod, Refused, "TreeMissing: the agent reports tree "+a.Name+" missing"), true
+		}
+		return record{}, false
+	}
+	mine := slices.DeleteFunc(slices.Clone(l.entries), func(e v1alpha1.NodeCompileCache) bool { return e.Namespace != pod.Namespace })
 	switch {
 	case len(mine) >= v1alpha1.MaxCompileCachesPerNamespace:
 		oldest := slices.MinFunc(mine, func(a, b v1alpha1.NodeCompileCache) int {
 			return cmp.Or(a.CapturedFrom.At.Compare(b.CapturedFrom.At.Time), cmp.Compare(a.Name, b.Name))
 		})
-		entries = slices.DeleteFunc(entries, func(e v1alpha1.NodeCompileCache) bool { return e.Name == oldest.Name })
-	case len(entries) >= v1alpha1.MaxCompileCaches:
-		return recordOf(pod, Refused, fmt.Sprintf("NodeFull: the node lists %d compile caches, the most it may", len(entries))), entries
+		l.entries = slices.DeleteFunc(l.entries, func(e v1alpha1.NodeCompileCache) bool { return e.Name == oldest.Name })
+	case len(l.entries) >= v1alpha1.MaxCompileCaches:
+		return recordOf(pod, Refused, fmt.Sprintf("NodeFull: the node lists %d compile caches, the most it may", len(l.entries))), true
 	}
-	entries = append(entries, v1alpha1.NodeCompileCache{
+	l.entries = append(l.entries, v1alpha1.NodeCompileCache{
 		Name: a.Name, CompileKey: key, ManifestDigest: a.ManifestDigest, Files: a.Files, Bytes: a.Bytes,
 		CapturedFrom: v1alpha1.CaptureOrigin{Pod: pod.Name, At: metav1.NewTime(now).Rfc3339Copy()},
 	})
-	return recordOf(pod, Captured, "listed tree "+a.Name), entries
+	return recordOf(pod, Captured, "listed tree "+a.Name), true
 }
 
 func recordOf(pod volumePod, r Result, message string) record {

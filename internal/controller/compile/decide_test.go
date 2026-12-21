@@ -213,13 +213,39 @@ func TestDecide(t *testing.T) {
 			return e
 		}())), nil, later, want{}},
 		{"Missing: an entry whose tree is missing goes", nc(listed(entry(tree, "team-a", "p", t0)), treeStatus(tree, v1alpha1.TreeMissing)), nil, later, want{}},
-		{"Ready, and not yet reported: kept", nc(listed(entry(tree, "team-a", "p", t0), entry(treeName(2), "team-a", "q", t0)), treeStatus(tree, v1alpha1.TreeReady)), nil, later,
+		{"Ready, and not yet reported: kept", nc(listed(entry(tree, "team-a", "p", t0), func() v1alpha1.NodeCompileCache {
+			e := entry(treeName(2), "team-a", "q", t0)
+			e.PodKey = key2
+			return e
+		}()), treeStatus(tree, v1alpha1.TreeReady)), nil, later,
 			want{entries: []string{tree, treeName(2)}}},
+
+		// An entry never changes, so a name the spec holds is never listed again in the pass that removes it.
+		{"a stale seed and a capture of the same files: the capture waits for the next pass",
+			nc(asked("p", "q"), listed(entry(tree, "team-a", "old", t0)),
+				answer(v1alpha1.NodeCaptureStatus{PodUID: uid("p"), Phase: v1alpha1.CaptureDone, Seed: tree, NewFiles: 1}),
+				answer(storedTree("q"))),
+			[]volumePod{pod("q", func(p *volumePod) { p.ReadySince = t0.Add(-time.Second) }), pod("p")}, later,
+			want{requests: []string{"p", "q"}, records: []string{"p stale started from tree " + tree + " and wrote 1 new files; the tree is removed"}, requeue: dropDelay}},
+		{"listed, then Missing before the result: refused, not listed again",
+			nc(asked("p"), answer(storedTree("p")), listed(entry(tree, "team-a", "p", t0)), treeStatus(tree, v1alpha1.TreeMissing)),
+			[]volumePod{pod("p")}, later,
+			want{requests: []string{"p"}, records: []string{"p refused TreeMissing"}, requeue: dropDelay}},
+		{"Missing, and another pod captures the same files: refused",
+			nc(asked("q"), answer(storedTree("q")), listed(entry(tree, "team-a", "p", t0)), treeStatus(tree, v1alpha1.TreeMissing)),
+			[]volumePod{pod("q")}, later,
+			want{requests: []string{"q"}, records: []string{"q refused TreeMissing"}, requeue: dropDelay}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if g := got(decide(c.nc, c.pods, DefaultTimeout, c.now)); !reflect.DeepEqual(g, c.want) {
+			p := decide(c.nc, c.pods, DefaultTimeout, c.now)
+			if g := got(p); !reflect.DeepEqual(g, c.want) {
 				t.Errorf("plan\n got  %+v\n want %+v", g, c.want)
+			}
+			if c.nc != nil {
+				if err := refusal(c.nc, p); err != nil {
+					t.Error(err)
+				}
 			}
 		})
 	}
@@ -238,6 +264,9 @@ func TestOverTheCapTheOldestEntryOfTheNamespaceGoes(t *testing.T) {
 		n.Spec.Revisions[0].CompileNamespaces = []string{"team-a", "team-b"}
 	})
 	p := decide(n, []volumePod{pod("p")}, DefaultTimeout, t0)
+	if err := refusal(n, p); err != nil {
+		t.Error(err)
+	}
 	var names []string
 	for _, e := range p.entries {
 		names = append(names, e.Name)
@@ -265,8 +294,12 @@ func TestAFullNodeRefusesANewTree(t *testing.T) {
 	}
 	n := nc(listed(es...), asked("p"), answer(storedTree("p")), func(n *v1alpha1.NodeCache) {
 		n.Spec.Revisions[0].CompileNamespaces = append(namespaces, "team-a")
+		n.Spec.Revisions[0].AuthorizedNamespaces = n.Spec.Revisions[0].CompileNamespaces
 	})
 	p := decide(n, []volumePod{pod("p")}, DefaultTimeout, t0)
+	if err := refusal(n, p); err != nil {
+		t.Error(err)
+	}
 	if w := got(p); len(p.entries) != v1alpha1.MaxCompileCaches || w.records[0] != "p refused NodeFull" {
 		t.Errorf("%d entries, records %v; want %d and p refused NodeFull", len(p.entries), w.records, v1alpha1.MaxCompileCaches)
 	}
@@ -308,6 +341,7 @@ func TestAListedEntryRecordsWhenAndFromWhom(t *testing.T) {
 // cluster is what the API server holds: one NodeCache and the pods' records. step runs one pass, and stops after the
 // apply or after n of its records, as a crash would.
 type cluster struct {
+	t        *testing.T
 	nc       *v1alpha1.NodeCache
 	pods     map[string]*volumePod
 	recorded map[string][]Result
@@ -320,6 +354,9 @@ func (c *cluster) step(now time.Time, records int) plan {
 		pods = append(pods, *p)
 	}
 	p := decide(c.nc, pods, DefaultTimeout, now)
+	if err := refusal(c.nc, p); err != nil {
+		c.t.Fatal(err)
+	}
 	for _, r := range p.captures {
 		if !slices.ContainsFunc(c.nc.Spec.Captures, func(have v1alpha1.NodeCapture) bool { return have.PodUID == r.PodUID }) {
 			c.asked[string(r.PodUID)]++
@@ -358,7 +395,7 @@ func (c *cluster) answer() {
 func TestCrashBetweenStepsConverges(t *testing.T) {
 	for crash := range 4 {
 		t.Run(fmt.Sprintf("records written before the crash: %d", crash), func(t *testing.T) {
-			c := &cluster{nc: nc(), pods: map[string]*volumePod{}, recorded: map[string][]Result{}, asked: map[string]int{}}
+			c := &cluster{t: t, nc: nc(), pods: map[string]*volumePod{}, recorded: map[string][]Result{}, asked: map[string]int{}}
 			for i, name := range []string{"p1", "p2", "p3"} {
 				p := pod(name, func(p *volumePod) { p.ReadySince = t0.Add(time.Duration(i) * time.Second) })
 				c.pods[name] = &p
@@ -386,9 +423,56 @@ func TestCrashBetweenStepsConverges(t *testing.T) {
 	}
 }
 
+// A pod that started empty and stored the files of a tree that another pod found stale is listed one pass later, as a
+// new entry of the same name.
+func TestAStaleNameIsListedAgainFromTheNextPass(t *testing.T) {
+	c := &cluster{t: t, nc: nc(asked("p", "q"), listed(entry(tree, "team-a", "old", t0)),
+		answer(v1alpha1.NodeCaptureStatus{PodUID: uid("p"), Phase: v1alpha1.CaptureDone, Seed: tree, NewFiles: 1}),
+		answer(storedTree("q"))), pods: map[string]*volumePod{}, recorded: map[string][]Result{}, asked: map[string]int{}}
+	for _, name := range []string{"p", "q"} {
+		p := pod(name)
+		c.pods[name] = &p
+	}
+	now := t0.Add(5 * time.Second)
+	for range 3 {
+		c.step(now, 99)
+	}
+	if want := map[string][]Result{"p": {Stale}, "q": {Captured}}; !reflect.DeepEqual(c.recorded, want) {
+		t.Errorf("records = %v, want %v", c.recorded, want)
+	}
+	if es := c.nc.Spec.CompileCaches; len(es) != 1 || es[0].Name != tree || es[0].CapturedFrom.Pod != "q" || len(c.nc.Spec.Captures) != 0 {
+		t.Errorf("spec = %+v, want q's tree and no request", c.nc.Spec)
+	}
+}
+
+// A crash after a tree is listed and before its pod's result leaves the pod to a later pass. If the tree is missing by
+// then, the pod is refused and the entry goes.
+func TestATreeMissingAfterACrashIsRefused(t *testing.T) {
+	c := &cluster{t: t, nc: nc(), pods: map[string]*volumePod{}, recorded: map[string][]Result{}, asked: map[string]int{}}
+	p := pod("c")
+	c.pods["c"] = &p
+	now := t0.Add(5 * time.Second)
+	c.step(now, 0)
+	c.answer()
+	c.step(now, 0)
+	if len(c.nc.Spec.CompileCaches) != 1 {
+		t.Fatalf("entries = %+v, want c's tree", c.nc.Spec.CompileCaches)
+	}
+	treeStatus(c.nc.Spec.CompileCaches[0].Name, v1alpha1.TreeMissing)(c.nc)
+	for range 2 {
+		c.step(now, 99)
+	}
+	if r := c.recorded["c"]; len(r) != 1 || r[0] != Refused {
+		t.Errorf("c recorded %v, want refused", r)
+	}
+	if len(c.nc.Spec.CompileCaches) != 0 || len(c.nc.Spec.Captures) != 0 {
+		t.Errorf("spec = %+v, want empty", c.nc.Spec)
+	}
+}
+
 // A pass over its own result changes nothing.
 func TestDecideIsAFixedPoint(t *testing.T) {
-	c := &cluster{nc: nc(), pods: map[string]*volumePod{}, recorded: map[string][]Result{}, asked: map[string]int{}}
+	c := &cluster{t: t, nc: nc(), pods: map[string]*volumePod{}, recorded: map[string][]Result{}, asked: map[string]int{}}
 	p := pod("p")
 	c.pods["p"] = &p
 	c.step(t0, 99)
