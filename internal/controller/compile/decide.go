@@ -120,7 +120,7 @@ type plan struct {
 const DefaultTimeout = 30 * time.Second
 
 // dropDelay is how soon decide looks again after it records the result of a pod that holds a request, so the next
-// pass drops the request. The pod's own update usually comes first.
+// pass drops the request, or leaves an answer to the next pass. The pod's or the NodeCache's update usually comes first.
 const dropDelay = time.Second
 
 // decide plans one pass over node, whose NodeCache is nc, nil when the node has none, and whose pods are pods.
