@@ -216,7 +216,7 @@ The pod is refused, with the reason in the event of its ReplicaSet or Job, when:
 - it has a `modelwarm.io` volume, written by hand, of a revision its namespace may not use;
 - it has a `modelwarm.io` volume without `readOnly: true`, and the compile cache is off in the cluster or the namespace has no `ModelCache` of that revision with `compileCache: Capture` and `CompileCache=True`;
 - it has the readiness gate `modelwarm.io/compile-cache` without the label `modelwarm.io/revision`, by which the controller finds the pods whose gates it opens;
-- it has a `modelwarm.io` volume without `readOnly: true` whose `revision` attribute is not a valid revision name, or whose `compileKey` attribute is missing or not `sha256:<64 lowercase hex>`, or it has two such volumes, counting the one the webhook adds. The agent would refuse to mount them, and the pod would wait in `ContainerCreating` for good;
+- it has a `modelwarm.io` volume whose `revision` attribute is not a valid revision name, or one without `readOnly: true` whose `compileKey` attribute is missing or not `sha256:<64 lowercase hex>`, or two without `readOnly: true`, counting the one the webhook adds. The agent would refuse to mount them, and the pod would wait in `ContainerCreating` for good;
 - no controller replica answers. Pods that use no model never reach the webhook.
 
 Changing the source of a `ModelCache` that pods use is not supported yet: pods of one Deployment would mix revisions, and one created just before the change may never start. Create a new cache and point the Deployment at it.
