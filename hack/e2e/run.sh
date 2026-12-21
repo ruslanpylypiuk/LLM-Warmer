@@ -3,8 +3,9 @@
 # has the chart installed. Creates the namespaces mw-e2e and mw-e2e-other and the NodeCache mw-e2e-not-a-node, and
 # deletes them at the end.
 # Scales the controller to 0 for a moment to check what an outage does, drops the page cache of a node running the
-# agent to check a warm, and, with the chart's compileCache.enabled, restarts that agent and writes compile cache
-# requests and entries into its NodeCache by hand, so do not run it on a cluster others rely on.
+# agent to check a warm, and, with the chart's compileCache.enabled, restarts that agent, stops it for half a minute,
+# and writes compile cache requests into its NodeCache by hand, so do not run it on a cluster others rely on. The
+# compile cache steps run a stand-in engine, which hack/e2e/engine/load.sh loads into kind.
 set -euo pipefail
 
 system=${SYSTEM_NAMESPACE:-modelwarm-system}
@@ -35,12 +36,20 @@ cleanup() {
 	kubectl -n "$system" scale deploy modelwarm-controller --replicas="$replicas" >/dev/null || true
 	kubectl delete ns "$ns" "$ns-other" --ignore-not-found --wait=false >/dev/null || true
 	kubectl delete nodecache "$fake_node" --ignore-not-found --wait=false >/dev/null || true
+	if [ -n "${agent_stopped:-}" ]; then start_agent || true; fi
+	# The controller drops its own requests and entries once the namespaces are gone, but not the ones written by hand.
 	if [ -n "${gpu:-}" ]; then
-		kubectl patch nodecache "$gpu" --type=merge -p '{"spec":{"captures":null,"compileCaches":null}}' >/dev/null 2>&1 || true
+		kubectl patch nodecache "$gpu" --type=merge -p '{"spec":{"captures":null}}' >/dev/null 2>&1 || true
 	fi
 	exit "$code"
 }
 trap cleanup EXIT
+
+start_agent() { # runs the agent on its nodes again, after the step that stops it
+	kubectl -n "$system" patch ds modelwarm-agent --type=json \
+		-p '[{"op": "remove", "path": "/spec/template/spec/nodeSelector/mw-e2e-stopped"}]' >/dev/null
+	agent_stopped=
+}
 
 pod() { # name, extra metadata, extra spec
 	local meta=${2:+, $2}
@@ -238,6 +247,68 @@ sys.exit(not t or t[0]["phase"] != "Ready")' "$1"
 on_node() { local out; out=$(node_state) && [[ $out == *"$1"* ]]; }
 
 off_node() { local out; out=$(node_state) && [[ $out != *"$1"* ]]; }
+
+engine() { # name, extra metadata, extra container fields, extra spec: a pod of the cache tiny that runs the stand-in
+	# engine, by default by digest, so that it can be captured
+	cat <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: $1, annotations: {modelwarm.io/cache: tiny}${2:+, $2}}
+spec:
+  tolerations: [{operator: Exists}]
+  terminationGracePeriodSeconds: 1
+  securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+  ${4:-}
+  containers:
+    - name: engine
+      image: ${engine_ref:-$engine_image}
+      readinessProbe: {exec: {command: [test, -e, /tmp/ready]}, periodSeconds: 1}
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      ${3:-}
+YAML
+}
+
+result() { # pod, then namespace: the pod's compile cache result, the reason and message of its condition
+	kubectl -n "${2:-$ns}" get pod "$1" -o json | python3 -c '
+import json, sys
+c = [c for c in json.load(sys.stdin)["status"].get("conditions", []) if c["type"] == "modelwarm.io/compile-cache" and c["status"] == "True"]
+assert c, "no result"
+print(c[0]["reason"] + ": " + c[0].get("message", ""))'
+}
+
+result_is() { local got; got=$(result "$1" "${3:-$ns}") && [[ $got == "$2: "* ]]; } # pod, reason, then namespace
+
+gate_seconds() { # pod: seconds from ContainersReady to the gate's condition, less than 0 if it came first, once the
+	# gate came no later than Ready
+	kubectl -n "$ns" get pod "$1" -o json | python3 -c '
+import json, sys
+from datetime import datetime
+when = lambda s: datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ")
+c = {c["type"]: when(c["lastTransitionTime"]) for c in json.load(sys.stdin)["status"]["conditions"]}
+gate, ready, containers = c["modelwarm.io/compile-cache"], c["Ready"], c["ContainersReady"]
+assert gate <= ready, f"gate {gate}, Ready {ready}"
+print(int((gate - containers).total_seconds()))'
+}
+
+entries() { # the GPU node's entries, one a line: namespace, service account, the pod it was captured from, tree
+	kubectl get nodecache "$gpu" -o json | python3 -c '
+import json, sys
+for e in json.load(sys.stdin)["spec"].get("compileCaches", []):
+    print(e["namespace"], e["serviceAccount"], e["capturedFrom"]["pod"], e["name"])'
+}
+
+tree_of() { entries | awk -v n="$1" -v p="$2" '$1 == n && $3 == p {print $4}'; } # namespace, pod
+
+none_of() { ! entries | awk -v n="$1" '$1 == n {found = 1} END {exit !found}'; } # namespace: it has no entry
+
+no_requests() { [ -z "$(kubectl get nodecache "$gpu" -o jsonpath='{.spec.captures[*].podUID}')" ]; }
+
+reported_as() { # pod, result: its cold-start annotation reports that compile cache result
+	kubectl -n "$ns" get pod "$1" -o json | python3 -c '
+import json, sys
+a = json.load(sys.stdin)["metadata"]["annotations"]["modelwarm.io/coldstart"]
+assert json.loads(a)["compileCache"]["result"] == sys.argv[1], a' "$2"
+}
 
 step "a ModelCache becomes Ready"
 for n in "$ns" "$ns-other"; do
@@ -487,46 +558,154 @@ for u in $(kubectl -n "$ns" get pod cc-1 cc-2 -o jsonpath='{.items[*].metadata.u
 done
 echo "cc-1 still writes its volume after $old was replaced by $agent_pod, and the scratch of both pods is kept"
 
-step "a capture request written by hand stores a volume as a tree, which a new volume of the same key starts from"
-# What the controller does in CC5b, written here by hand: a request for cc-1, then its tree listed as an entry.
-kubectl -n "$ns" exec cc-1 -- sh -c 'mkdir -p /cache/vllm/torch_compile_cache/h/rank_0_0 /cache/triton/K &&
-	echo graph >/cache/vllm/torch_compile_cache/h/rank_0_0/g.py && echo kernel >/cache/triton/K/k.cubin'
-uid=$(request cc-1)
-a=$(answered "$uid" 'a["phase"] == "Done" and a["files"] == 2 and a["bytes"] == 13 and a["newFiles"] == 2 and "seed" not in a')
-read -r tree digest < <(python3 -c 'import json, sys; a = json.loads(sys.argv[1]); print(a["name"], a["manifestDigest"])' "$a")
-eventually on_node "$tree"
-echo "cc-1 was captured as $tree: $a"
-kubectl patch nodecache "$gpu" --type=merge -p "{\"spec\":{\"captures\":null,\"compileCaches\":[{\"name\":\"$tree\",
-	\"namespace\":\"$ns\",\"serviceAccount\":\"default\",\"revision\":\"$rev\",\"podKey\":\"$compile_key\",
-	\"manifestDigest\":\"$digest\",\"files\":2,\"bytes\":13,
-	\"capturedFrom\":{\"pod\":\"cc-1\",\"at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}}]}}" >/dev/null
-eventually tree_ready "$tree"
-eventually unanswered "$uid"
-writer cc-3 | kubectl -n "$ns" apply -f -
-kubectl -n "$ns" wait pod/cc-3 --for=condition=Ready --timeout=120s
-[ "$(kubectl -n "$ns" exec cc-3 -- cat /cache/triton/K/k.cubin)" = kernel ] || fail "cc-3 did not start from $tree"
-kubectl -n "$ns" exec cc-3 -- test ! -e /cache/f || fail "cc-3 got cc-1's /cache/f, which is outside the captured subtrees"
-kubectl -n "$ns" exec cc-3 -- sh -c 'echo more >>/cache/triton/K/k.cubin' || fail "cc-3 cannot write the files it started with"
-uid=$(request cc-3)
-answered "$uid" 'a["phase"] == "Done" and a["seed"] == "'"$tree"'" and "name" not in a and "newFiles" not in a'
-echo "cc-3 started from $tree and wrote no new file: a hit"
-
-step "the agent refuses a request of another scope, a volume with a symlink, and deletes a tree no entry lists"
+step "the agent refuses a request of another scope, and a volume with a symlink"
+# Requests written by hand: the controller asks only for pods with the gate, and leaves these alone.
 uid=$(request cc-2 other)
 answered "$uid" 'a["phase"] == "Refused" and "service account" in a["message"]'
+# A request never changes, so the next one waits until this one and its answer are gone.
 kubectl patch nodecache "$gpu" --type=merge -p '{"spec":{"captures":null}}' >/dev/null
 eventually unanswered "$uid"
 kubectl -n "$ns" exec cc-2 -- sh -c 'mkdir -p /cache/triton/K && echo k >/cache/triton/K/k.cubin && ln -s /etc/passwd /cache/triton/K/passwd'
 uid=$(request cc-2)
 answered "$uid" 'a["phase"] == "Refused" and "symlink" in a["message"]'
-kubectl patch nodecache "$gpu" --type=merge -p '{"spec":{"captures":null,"compileCaches":null}}' >/dev/null
-eventually off_node "$tree"
-echo "$tree is gone from $gpu once no entry lists it"
+kubectl patch nodecache "$gpu" --type=merge -p '{"spec":{"captures":null}}' >/dev/null
+eventually unanswered "$uid"
 
-step "a pod admitted before its namespace opted out cannot mount the volume"
+step "a pod that can be captured gets the gate, and is Ready only once its volume is captured"
+read -r engine_image engine_tag < <(kubectl get node "$gpu" -o json | python3 -c '
+import json, sys
+names = [n for i in json.load(sys.stdin)["status"]["images"] for n in i.get("names") or []]
+pick = lambda s: next((n for n in names if s in n), "-")
+print(pick("/vllm-standin@sha256:"), pick("/vllm-standin:"))')
+[ "$engine_image" != - ] && [ "$engine_tag" != - ] || fail "$gpu has no stand-in engine by digest and by tag: run hack/e2e/engine/load.sh"
+kubectl -n "$ns" create serviceaccount other >/dev/null
+engine e-1 | kubectl -n "$ns" apply -f -
+kubectl -n "$ns" wait pod/e-1 --for=condition=Ready --timeout=120s
+[ "$(kubectl -n "$ns" get pod e-1 -o jsonpath='{.spec.readinessGates[*].conditionType}')" = modelwarm.io/compile-cache ] || fail "e-1 has no gate"
+result_is e-1 Captured || fail "e-1: $(result e-1), want Captured"
+waited=$(gate_seconds e-1) || fail "e-1 was Ready before its volume was captured"
+[ "$waited" -ge 0 ] || fail "e-1's gate opened $((-waited)) s before ContainersReady"
+[ "$(kubectl -n "$ns" logs e-1)" = compiled ] || fail "e-1 did not start empty"
+tree=$(tree_of "$ns" e-1)
+[ -n "$tree" ] || fail "no entry lists e-1's tree: $(entries)"
+eventually tree_ready "$tree"
+eventually on_node "$tree"
+eventually no_requests
+echo "e-1 started empty, its gate opened $waited s after ContainersReady, and Ready came after: $(result e-1)"
+
+step "a pod of the same key starts from the tree, without a file written after the capture: a hit"
+kubectl -n "$ns" exec e-1 -- sh -c 'echo late >"$TRITON_CACHE_DIR/K/late.cubin"'
+engine e-2 | kubectl -n "$ns" apply -f -
+kubectl -n "$ns" wait pod/e-2 --for=condition=Ready --timeout=120s
+result_is e-2 Hit || fail "e-2: $(result e-2), want Hit"
+[ "$(kubectl -n "$ns" logs e-2)" = "started from a tree" ] || fail "e-2 did not start from $tree"
+[ "$(kubectl -n "$ns" exec e-2 -- sh -c 'cat "$TRITON_CACHE_DIR/K/k.cubin"')" = kernel ] || fail "e-2 lacks the kernel e-1 wrote"
+kubectl -n "$ns" exec e-2 -- sh -c 'test ! -e "$TRITON_CACHE_DIR/K/late.cubin"' || fail "e-2 got the file e-1 wrote after its capture"
+kubectl -n "$ns" exec e-2 -- sh -c 'echo more >>"$TRITON_CACHE_DIR/K/k.cubin"' || fail "e-2 cannot write the files it started with"
+eventually reported_as e-2 hit
+echo "e-2 started from $tree without late.cubin, and its cold-start annotation says hit: $(result e-2)"
+
+step "a pod of another service account, or of another namespace, starts empty"
+engine e-sa '' '' 'serviceAccountName: other' | kubectl -n "$ns" apply -f -
+kubectl -n "$ns-other" apply -f - <<YAML
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelCache
+metadata: {name: tiny}
+spec:
+  source: {huggingFace: {repo: $repo, include: ["*.json", "*.safetensors"]}}
+  placement: {nodeSelector: {$selector_key: "true"}}
+  compileCache: Capture
+YAML
+kubectl -n "$ns-other" wait modelcache tiny --for=condition=CompileCache --timeout=120s >/dev/null
+engine e-other | kubectl -n "$ns-other" apply -f -
+kubectl -n "$ns" wait pod/e-sa --for=condition=Ready --timeout=120s
+kubectl -n "$ns-other" wait pod/e-other --for=condition=Ready --timeout=120s
+result_is e-sa Captured || fail "e-sa: $(result e-sa), want Captured"
+result_is e-other Captured "$ns-other" || fail "e-other: $(result e-other "$ns-other"), want Captured"
+[ "$(kubectl -n "$ns" logs e-sa)" = compiled ] || fail "e-sa, of service account other, started from a tree"
+[ "$(kubectl -n "$ns-other" logs e-other)" = compiled ] || fail "e-other, of $ns-other, started from a tree"
+tree_sa=$(tree_of "$ns" e-sa)
+tree_other=$(tree_of "$ns-other" e-other)
+[ -n "$tree_sa" ] && [ -n "$tree_other" ] && [ "$tree_sa" != "$tree" ] && [ "$tree_other" != "$tree" ] || fail "entries: $(entries)"
+echo "e-sa and e-other started empty, and each has a tree of its own: $tree_sa, $tree_other"
+
+step "a pod with a hand-written key is refused at once, and not captured"
+# The webhook does not write this pod. Its revision label lets the controller see it, and its gate is hand-written.
+kubectl -n "$ns" apply -f - <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: e-forged, labels: {modelwarm.io/revision: $rev}}
+spec:
+  nodeSelector: {$selector_key: "true"}
+  tolerations: [{operator: Exists}]
+  terminationGracePeriodSeconds: 1
+  securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+  readinessGates: [{conditionType: modelwarm.io/compile-cache}]
+  containers:
+    - name: engine
+      image: $engine_image
+      env: [{name: VLLM_CACHE_ROOT, value: /var/cache/modelwarm/vllm}, {name: TRITON_CACHE_DIR, value: /var/cache/modelwarm/triton}]
+      readinessProbe: {exec: {command: [test, -e, /tmp/ready]}, periodSeconds: 1}
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      volumeMounts: [{name: cc, mountPath: /var/cache/modelwarm}]
+  volumes:
+    - {name: cc, csi: {driver: modelwarm.io, readOnly: false, volumeAttributes: {revision: $rev, compileKey: "$compile_key"}}}
+YAML
+kubectl -n "$ns" wait pod/e-forged --for=condition=Ready --timeout=120s
+[[ $(result e-forged) == "Refused: PodKeyMismatch"* ]] || fail "e-forged: $(result e-forged), want Refused: PodKeyMismatch"
+waited=$(gate_seconds e-forged)
+[ "$waited" -le 5 ] || fail "e-forged's gate opened $waited s after ContainersReady, want at once"
+[ -z "$(tree_of "$ns" e-forged)" ] || fail "e-forged's volume was listed: $(entries)"
+echo "e-forged's gate opened $waited s from ContainersReady: $(result e-forged)"
+
+step "a pod whose image is a tag gets the volume and no gate, and is skipped"
+engine_ref=$engine_tag engine e-tag | kubectl -n "$ns" apply -f -
+kubectl -n "$ns" wait pod/e-tag --for=condition=Ready --timeout=120s
+[ -z "$(kubectl -n "$ns" get pod e-tag -o jsonpath='{.spec.readinessGates}')" ] || fail "e-tag has a readiness gate"
+kubectl -n "$ns" exec e-tag -- sh -c 'test -s "$TRITON_CACHE_DIR/K/k.cubin"' || fail "e-tag has no compile cache volume"
+eventually result_is e-tag Skipped
+[[ $(result e-tag) == "Skipped: ImageNotPinned"* ]] || fail "e-tag: $(result e-tag), want Skipped: ImageNotPinned"
+eventually reported_as e-tag skipped
+echo "e-tag: $(result e-tag)"
+
+step "with the agent stopped, a gate opens after the timeout"
+# The engine waits for /tmp/go, so its volume is mounted before the agent stops, and its probe passes after.
+engine e-hold '' 'env: [{name: HOLD, value: "1"}]' | kubectl -n "$ns" apply -f -
+kubectl -n "$ns" wait pod/e-hold --for=jsonpath='{.status.containerStatuses[0].started}'=true --timeout=120s
+old=$agent_pod
+agent_stopped=1
+kubectl -n "$system" patch ds modelwarm-agent -p '{"spec":{"template":{"spec":{"nodeSelector":{"mw-e2e-stopped":"true"}}}}}' >/dev/null
+kubectl -n "$system" wait pod "$old" --for=delete --timeout=90s
+kubectl -n "$ns" exec e-hold -- touch /tmp/go
+kubectl -n "$ns" wait pod/e-hold --for=condition=Ready --timeout=90s
+result_is e-hold Timeout || fail "e-hold: $(result e-hold), want Timeout"
+waited=$(gate_seconds e-hold)
+[ "$waited" -ge 29 ] && [ "$waited" -le 35 ] || fail "e-hold's gate opened $waited s after ContainersReady, want about 30"
+echo "with no agent on $gpu, e-hold's gate opened $waited s after ContainersReady: $(result e-hold)"
+start_agent
+for _ in $(seq 90); do new_agent && break; sleep 1; done
+new_agent || fail "the agent did not come back on $gpu"
+kubectl -n "$system" wait pod "$agent_pod" --for=condition=Ready --timeout=120s
+eventually serving
+eventually no_requests
+
+step "every start is counted by what became of its volume"
+of_tiny_compile="cache=\"tiny\",namespace=\"$ns\""
+for r in captured:2 hit:1 skipped:1 timeout:1 miss:0 stale:0; do
+	eventually metric modelwarm-controller "modelwarm_compile_cache_starts_total{$of_tiny_compile,result=\"${r%:*}\"}" -eq "${r#*:}"
+done
+# e-forged names no cache, so it is in no series.
+eventually metric modelwarm-controller "modelwarm_compile_cache_starts_total{$of_tiny_compile,result=\"refused\"}" -eq 0
+
+step "turning the opt-in off removes the namespace's trees, and a pod admitted before cannot mount its volume"
 writer cc-late "schedulingGates: [{name: modelwarm.io/e2e}]" | kubectl -n "$ns" apply -f -
 kubectl -n "$ns" patch modelcache tiny --type=merge -p '{"spec":{"compileCache":"None"}}' >/dev/null
 eventually opted_out
+eventually none_of "$ns"
+eventually off_node "$tree"
+eventually off_node "$tree_sa"
+on_node "$tree_other" || fail "the opt-out of $ns removed $ns-other's tree $tree_other"
+echo "$tree and $tree_sa left $gpu, and $tree_other of $ns-other stays"
 kubectl -n "$ns" patch pod cc-late --type=json -p '[{"op": "remove", "path": "/spec/schedulingGates"}]' >/dev/null
 for _ in $(seq 60); do
 	refused=$(kubectl -n "$ns" get events --field-selector "reason=FailedMount,involvedObject.name=cc-late" -o jsonpath='{.items[*].message}')
@@ -537,7 +716,9 @@ done
 echo "refused: ${refused##*desc = }"
 
 step "nothing is left on the node once the pods are gone"
-kubectl -n "$ns" delete pod cc-1 cc-2 cc-3 cc-late >/dev/null
+kubectl -n "$ns" delete pod cc-1 cc-2 cc-late e-1 e-2 e-sa e-forged e-tag e-hold >/dev/null
+kubectl -n "$ns-other" delete modelcache tiny >/dev/null
+kubectl -n "$ns-other" delete pod e-other >/dev/null
 eventually node_clean
 echo "no scratch dir, no loop device bound to a volume file, and no tree on $gpu"
 echo
