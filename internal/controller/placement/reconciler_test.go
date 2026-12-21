@@ -176,6 +176,9 @@ func TestReconcilePlacesLabelsUntaintsAndRemoves(t *testing.T) {
 		if !slices.Equal(nc.OwnerReferences, want) {
 			t.Errorf("%s ownerReferences = %+v, want %+v", name, nc.OwnerReferences, want)
 		}
+		if want := map[string]string{v1alpha1.PlacedAnnotationPrefix + "r1": "2026-12-14T12:00:00Z"}; !maps.Equal(nc.Annotations, want) {
+			t.Errorf("%s annotations = %v, want %v", name, nc.Annotations, want)
+		}
 	}
 	var ncs v1alpha1.NodeCacheList
 	if err := e.c.List(e.ctx, &ncs); err != nil || len(ncs.Items) != 2 {
@@ -226,8 +229,8 @@ func TestReconcilePlacesLabelsUntaintsAndRemoves(t *testing.T) {
 	}
 	e.reconcile()
 	for _, name := range []string{"g1", "g2"} {
-		if got := revisionNames(e.nodeCache(name)); len(got) != 0 {
-			t.Errorf("%s revisions = %v after the cache went, want none", name, got)
+		if nc := e.nodeCache(name); len(nc.Spec.Revisions) != 0 || len(nc.Annotations) != 0 {
+			t.Errorf("%s revisions = %v and annotations %v after the cache went, want none", name, revisionNames(nc), nc.Annotations)
 		}
 		if want := map[string]string{"gpu": "true", "team": "ml"}; !maps.Equal(e.node(name).Labels, want) {
 			t.Errorf("%s labels = %v, want only the labels placement does not own", name, e.node(name).Labels)
