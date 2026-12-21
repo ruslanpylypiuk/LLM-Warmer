@@ -148,6 +148,14 @@ func nodeCacheApply(s NodeCacheSpec) runtime.ApplyConfiguration {
 	u.SetName(s.Node)
 	// The NodeCache goes when its Node does.
 	u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: s.Node, UID: s.NodeUID}})
+	// Applied with the revisions, so an annotation goes when its revision does.
+	if len(s.Placed) > 0 {
+		placed := make(map[string]string, len(s.Placed))
+		for name, at := range s.Placed {
+			placed[v1alpha1.PlacedAnnotationPrefix+name] = at.UTC().Format(time.RFC3339)
+		}
+		u.SetAnnotations(placed)
+	}
 	revs := make([]any, 0, len(s.Revisions))
 	for _, rev := range s.Revisions {
 		m := map[string]any{"name": rev.Name, "warm": string(rev.Warm), "source": string(rev.Source)}
