@@ -77,12 +77,13 @@ type PodInfo struct {
 	ServiceAccount string `json:"serviceAccount"`
 }
 
-// Warmer is told of every successful publish, including a repeated one, so it must be idempotent. It runs before
-// NodePublishVolume returns, so it must not block.
+// Warmer is told of every successful publish, including a repeated one, so it must be idempotent. It is told under
+// the revision's lock, so it must not block.
 type Warmer interface {
 	OnPublish(ctx context.Context, rev manifest.RevisionName, pod PodInfo)
 	// Readers counts the pods it runs that still read each revision. They read it through a hostPath, which the
-	// agent's mount table does not show.
+	// agent's mount table does not show. A revision counts from the OnPublish that may start its reader, so a Remove
+	// that takes the lock after the publish finds it held, even once the publishing pod has unmounted.
 	Readers() (map[manifest.RevisionName]int32, error)
 }
 
@@ -110,7 +111,7 @@ type Config struct {
 }
 
 // Server is the Identity and Node service. Publishing a revision holds the store's lock on it, and so does removing
-// it, so a revision is never removed while a publish of it is half done.
+// it, so a revision is never removed while a publish of it is half done, nor before the warmer holds it.
 type Server struct {
 	csi.UnimplementedIdentityServer
 	csi.UnimplementedNodeServer
@@ -241,12 +242,14 @@ func (s *Server) publish(ctx context.Context, req *csi.NodePublishVolumeRequest,
 		return status.FromContextError(err).Err()
 	}
 	err = s.mountLocked(ctx, rev, pod.Namespace, target)
+	if err == nil {
+		s.warmer.OnPublish(ctx, rev, pod)
+	}
 	unlock()
 	if err != nil {
 		return err
 	}
 	s.notify()
-	s.warmer.OnPublish(ctx, rev, pod)
 	return nil
 }
 
