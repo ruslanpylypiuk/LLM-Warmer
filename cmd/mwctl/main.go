@@ -20,7 +20,7 @@ func main() {
 	var err error
 	switch os.Args[1] {
 	case "coldstart":
-		err = runColdstart(os.Args[2:])
+		err = runColdstart(os.Args[2:], os.Stdout)
 	case "version":
 		fmt.Println(version)
 	default:
