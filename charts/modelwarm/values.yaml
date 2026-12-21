@@ -71,8 +71,9 @@ coldstart:
 
 # The compile cache (decision 0003): a namespace whose ModelCache says compileCache: Capture gets a private writable
 # volume in each engine pod, for the engine's compile caches. Off, the webhook adds no such volume and refuses every
-# writable modelwarm.io volume, and the agent refuses to mount one. On, the volume starts empty in this version: nothing
-# captures a cache yet, so each start compiles as before.
+# writable modelwarm.io volume, and the agent refuses to mount one. On, a pod that can be captured waits, once its
+# containers are ready, for the node's agent to store its volume as a tree, and later pods of the same key on that node
+# start from it.
 compileCache:
   enabled: false
   # The size of each pod's volume, a hard cap the kernel enforces: an ext4 filesystem in a sparse file in the node
