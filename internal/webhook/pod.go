@@ -117,6 +117,11 @@ func (p *Pods) admit(ctx context.Context, pod *corev1.Pod) error {
 	if err := checkWritable(pod); err != nil {
 		return err
 	}
+	// The controller lists and watches pods through the label, which mutate sets with the gate.
+	if _, ok := pod.Labels[v1alpha1.RevisionLabel]; !ok && slices.ContainsFunc(pod.Spec.ReadinessGates, isCompileGate) {
+		return fmt.Errorf("the pod has the readiness gate %s and no label %s; without the label the controller never opens the gate",
+			v1alpha1.CompileCacheGate, v1alpha1.RevisionLabel)
+	}
 	for _, v := range pod.Spec.Volumes {
 		if !isModelVolume(v) {
 			continue

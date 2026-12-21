@@ -621,14 +621,31 @@ func TestTheGateGoesWhenItNoLongerHolds(t *testing.T) {
 	}
 }
 
-// The webhook leaves a hand-written volume, and a hand-written gate, to the pod's author: the controller refuses a
-// gated pod whose key it does not compute itself.
+// The webhook leaves a hand-written volume, and a hand-written gate on a pod with the revision label, to the pod's
+// author: the controller sees the pod through the label, and refuses a gated pod whose key it does not compute itself.
 func TestHandWrittenGateIsLeftAlone(t *testing.T) {
 	in := annotated(nil, capturable, func(p *corev1.Pod) {
+		p.Labels = map[string]string{"modelwarm.io/revision": revC}
 		p.Spec.Volumes = []corev1.Volume{writable("m", revC)}
 		p.Spec.ReadinessGates = []corev1.PodReadinessGate{{ConditionType: "modelwarm.io/compile-cache"}}
 	})
 	if resp, _ := admit(t, cluster(t), "team-a", mustJSON(t, in)); !resp.Allowed || len(resp.Patches) != 0 {
 		t.Errorf("a pod without the annotation: allowed=%v patches=%v", resp.Allowed, resp.Patches)
+	}
+}
+
+// The controller lists and watches pods through the revision label, so it would never open the gate of a pod without it.
+func TestAGateWithoutTheRevisionLabelIsRefused(t *testing.T) {
+	for name, edit := range map[string]func(*corev1.Pod){
+		"with a compile cache volume": func(p *corev1.Pod) { p.Spec.Volumes = []corev1.Volume{writable("m", revC)} },
+		"alone":                       func(*corev1.Pod) {},
+	} {
+		in := annotated(nil, capturable, edit, func(p *corev1.Pod) {
+			p.Spec.ReadinessGates = []corev1.PodReadinessGate{{ConditionType: "modelwarm.io/compile-cache"}}
+		})
+		resp, _ := admit(t, cluster(t), "team-a", mustJSON(t, in))
+		if resp.Allowed || !strings.Contains(resp.Result.Message, "modelwarm.io/revision") {
+			t.Errorf("%s: allowed=%v %q, want refused for want of the label", name, resp.Allowed, resp.Result.Message)
+		}
 	}
 }
