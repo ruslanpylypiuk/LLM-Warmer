@@ -58,6 +58,7 @@ type options struct {
 	warmImage, storeHostDir, namespace        string
 	hfEndpoint                                string
 	compileVolumeBytes                        int64
+	diskFloorPercent                          int
 }
 
 func main() {
@@ -82,6 +83,7 @@ func main() {
 	flag.StringVar(&o.warmImage, "warm-image", "", "agent image that reader pods run to warm a mounted revision; empty turns warming off")
 	flag.StringVar(&o.storeHostDir, "store-host-dir", "", "--store-dir as a path on the node, which reader pods mount; required with --warm-image")
 	flag.Int64Var(&o.compileVolumeBytes, "compile-volume-bytes", 0, "size of each pod's compile cache volume, a cap the kernel enforces; 0 refuses every compile cache volume")
+	flag.IntVar(&o.diskFloorPercent, "disk-floor-percent", store.DefaultFloorPercent, "share of the store's filesystem, 0 to 100, that the agent keeps free: it starts no fetch that would take the free space below it. Keep it below the controller's --disk-reserve-percent, or 0, which lets fetches take every free byte")
 	flag.StringVar(&o.namespace, "namespace", "", "namespace that holds the reader pods and the credentials Secrets its NodeCache names. The agent may create pods there, so it must not be the controller's")
 	flag.Parse()
 	if err := run(o); err != nil {
@@ -103,7 +105,7 @@ func run(o options) error {
 	if o.compileVolumeBytes != 0 && o.compileVolumeBytes < minCompileVolumeBytes {
 		return fmt.Errorf("--compile-volume-bytes must be 0 or at least %d", minCompileVolumeBytes)
 	}
-	st, err := store.Open(o.storeDir)
+	st, err := store.OpenWith(o.storeDir, store.Options{FloorPercent: o.diskFloorPercent})
 	if err != nil {
 		return err
 	}
@@ -192,7 +194,7 @@ func run(o options) error {
 	}
 	slog.Info("modelwarm agent starting", "version", version, "node", o.nodeName, "storeDir", o.storeDir, "workers", o.workers,
 		"csiSocket", o.csiSocket, "kubeletDir", o.kubeletDir, "warmImage", o.warmImage, "storeHostDir", o.storeHostDir,
-		"hfEndpoint", o.hfEndpoint, "compileVolumeBytes", o.compileVolumeBytes)
+		"hfEndpoint", o.hfEndpoint, "compileVolumeBytes", o.compileVolumeBytes, "diskFloorPercent", o.diskFloorPercent)
 	return mgr.Start(ctx)
 }
 

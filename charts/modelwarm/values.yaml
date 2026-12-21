@@ -35,7 +35,7 @@ nodeNamespace: ""
 # Placement leaves this percent of each node's store filesystem free: a node gets a model only if it fits beside the
 # reserve. Where the store shares a filesystem with the kubelet or containerd, keep it above the kubelet's eviction
 # thresholds (nodefs.available 10% and imagefs.available 15% by default), or a full store evicts the node's other pods.
-# A node whose store has a filesystem of its own can use 0.
+# A node whose store has a filesystem of its own can use 0, with agent.diskFloorPercent 0.
 placement:
   diskReservePercent: 20
 
@@ -47,6 +47,14 @@ agent:
   storeHostPath: /mnt/nvme/modelwarm
   # Concurrent range reads from Hugging Face or the mirror, across every revision the node fetches.
   workers: 8
+  # The agent's own floor, in percent of the store's filesystem, for what placement cannot see: a stale disk report, a
+  # NodeCache edited by hand, or other writers on the disk. The agent starts no fetch whose files would take the free
+  # space below it, and a fetch that something else crowds out stops before its next file. The revision is then Failed
+  # on the node, and its fetch starts again on its own once the space is back. 15 is the kubelet's default
+  # imagefs.available eviction threshold, so the agent never itself pushes a shared disk into DiskPressure. It must be
+  # below placement.diskReservePercent, so that nothing placement adds meets it, or 0, which lets fetches take every
+  # free byte.
+  diskFloorPercent: 15
   # The kubelet's root dir. The agent mounts its pods/ dir at the same path, and the CSI socket goes in its plugins/.
   kubeletDir: /var/lib/kubelet
   registrarImage: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.1
