@@ -2,6 +2,7 @@ package placement
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
@@ -106,10 +107,23 @@ type held struct {
 
 func failed(name string) held { return held{name: name, phase: v1alpha1.PhaseFailed} }
 
-// written says placement wrote nc's spec at, and created nc then.
+// written says placement created nc at, and added each of its revisions then.
 func written(nc v1alpha1.NodeCache, at time.Time) v1alpha1.NodeCache {
 	nc.CreationTimestamp = metav1.NewTime(at)
-	nc.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: FieldManager, Operation: metav1.ManagedFieldsOperationApply, Time: &metav1.Time{Time: at}}}
+	for _, r := range nc.Spec.Revisions {
+		nc = placedAt(nc, r.Name, at)
+	}
+	return nc
+}
+
+// placedAt says placement added rev to nc at.
+func placedAt(nc v1alpha1.NodeCache, rev string, at time.Time) v1alpha1.NodeCache {
+	a := maps.Clone(nc.Annotations)
+	if a == nil {
+		a = map[string]string{}
+	}
+	a[v1alpha1.PlacedAnnotationPrefix+rev] = at.UTC().Format(time.RFC3339)
+	nc.Annotations = a
 	return nc
 }
 
@@ -117,7 +131,8 @@ func ready(name string) held { return held{name: name, phase: v1alpha1.PhaseRead
 
 func fetching(name string) held { return held{name: name, phase: v1alpha1.PhaseFetching} }
 
-// nodeCache is a node's NodeCache. free < 0 means the agent has not reported its disk yet.
+// nodeCache is a node's NodeCache, with its revisions placed at t0. free < 0 means the agent has not reported its disk
+// yet.
 func nodeCache(name string, free int64, revs ...held) v1alpha1.NodeCache {
 	nc := v1alpha1.NodeCache{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	if free >= 0 {
@@ -126,6 +141,7 @@ func nodeCache(name string, free int64, revs ...held) v1alpha1.NodeCache {
 	for _, h := range revs {
 		// As placement writes it for the mirror.
 		nc.Spec.Revisions = append(nc.Spec.Revisions, v1alpha1.NodeRevision{Name: h.name, Warm: v1alpha1.WarmOnMount, Source: v1alpha1.SourceMirror})
+		nc = placedAt(nc, h.name, t0)
 		if h.phase == "" {
 			continue
 		}
@@ -708,6 +724,204 @@ func TestAgentTimeout(t *testing.T) {
 	}
 }
 
+// Whether a node counts for a revision at a time, so is in its status.nodes and may hold a slot in its wave.
+func TestANodeCountsForARevision(t *testing.T) {
+	long, recent := t0.Add(-AgentTimeout), t0.Add(-time.Minute)
+	unplaced := nodeCache("a", 100*gb, held{name: "r1"})
+	unplaced.Annotations = nil
+	for _, tc := range []struct {
+		name   string
+		node   corev1.Node
+		nc     []v1alpha1.NodeCache
+		counts bool
+	}{
+		{"reported, placed long ago", node("a", gpu), []v1alpha1.NodeCache{written(nodeCache("a", 100*gb, fetching("r1")), long)}, true},
+		{"unreported, placed less than AgentTimeout ago", node("a", gpu), []v1alpha1.NodeCache{written(nodeCache("a", 100*gb, held{name: "r1"}), recent)}, true},
+		{"unreported, placed AgentTimeout ago", node("a", gpu), []v1alpha1.NodeCache{written(nodeCache("a", 100*gb, held{name: "r1"}), long)}, false},
+		{
+			"unreported, placed AgentTimeout ago, with another revision placed since", node("a", gpu),
+			[]v1alpha1.NodeCache{placedAt(written(nodeCache("a", 100*gb, held{name: "r1"}, held{name: "r2"}), long), "r2", recent)}, false,
+		},
+		{
+			"unreported, placed less than AgentTimeout ago, with another revision placed long before", node("a", gpu),
+			[]v1alpha1.NodeCache{placedAt(written(nodeCache("a", 100*gb, held{name: "r1"}, held{name: "r2"}), long), "r1", recent)}, true,
+		},
+		{"unreported, with no placement time, as placed by a version that kept none", node("a", gpu), []v1alpha1.NodeCache{unplaced}, true},
+		{"placed in this plan", node("a", gpu), []v1alpha1.NodeCache{written(nodeCache("a", 100*gb), long)}, true},
+		{"placed in this plan, with no NodeCache yet", node("a", gpu), nil, true},
+		{"reported, kubelet not Ready", unready(node("a", gpu), corev1.ConditionFalse), []v1alpha1.NodeCache{nodeCache("a", 100*gb, ready("r1"))}, false},
+		{"reported, cordoned", cordoned(node("a", gpu)), []v1alpha1.NodeCache{nodeCache("a", 100*gb, ready("r1"))}, false},
+		{"no status since its NodeCache was created less than AgentTimeout ago", node("a", gpu), []v1alpha1.NodeCache{written(nodeCache("a", -1), recent)}, true},
+		{"no status since its NodeCache was created AgentTimeout ago", node("a", gpu), []v1alpha1.NodeCache{written(nodeCache("a", -1), long)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := world{
+				nodes:  []corev1.Node{tc.node},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 1, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+				ncs:    tc.nc,
+			}
+			ch := w.plan()
+			if got := ch.Statuses[0].Nodes.Desired == 1; got != tc.counts {
+				t.Errorf("counts = %v, want %v (status %+v)", got, tc.counts, ch.Statuses[0].Nodes)
+			}
+		})
+	}
+}
+
+// A NodeCache placed by a version that kept no placement times gets them once, as of the first plan that reads it.
+func TestPlacementTimesAreAddedOnce(t *testing.T) {
+	nc := nodeCache("a", 100*gb, ready("r1"))
+	nc.Annotations = nil
+	w := world{
+		nodes:  []corev1.Node{node("a", labelled(gpu, "r1"))},
+		caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 1, gpu)},
+		revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+		ncs:    []v1alpha1.NodeCache{nc},
+	}
+	ch := w.reconcile(t, t0)
+	want := []NodeCacheSpec{{Node: "a", NodeUID: "uid-a", Revisions: nc.Spec.Revisions, Placed: map[string]time.Time{"r1": t0}}}
+	if !reflect.DeepEqual(ch.NodeCaches, want) {
+		t.Errorf("NodeCaches = %+v, want %+v", ch.NodeCaches, want)
+	}
+	if ch := w.reconcile(t, t0.Add(time.Hour)); len(ch.NodeCaches) != 0 {
+		t.Errorf("NodeCaches = %+v once the times are kept, want none", ch.NodeCaches)
+	}
+}
+
+// reconcile runs Plan at now and stores its writes in w as the API server would: each NodeCache as the reconciler
+// applies it, with the time of placement's managedFields entry moved to now when what placement owns changed, and each
+// cache's placement status.
+func (w *world) reconcile(t *testing.T, now time.Time) Changes {
+	t.Helper()
+	ch := Plan(cmp.Or(w.src, v1alpha1.SourceMirror), w.reserve, w.nodes, w.caches, w.revs, w.ncs, now)
+	for _, s := range ch.NodeCaches {
+		b, err := json.Marshal(nodeCacheApply(s))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var applied v1alpha1.NodeCache
+		if err := json.Unmarshal(b, &applied); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(w.ncs, func(nc v1alpha1.NodeCache) bool { return nc.Name == s.Node })
+		if i < 0 {
+			w.ncs = append(w.ncs, v1alpha1.NodeCache{ObjectMeta: metav1.ObjectMeta{Name: s.Node, CreationTimestamp: metav1.NewTime(now)}})
+			i = len(w.ncs) - 1
+		}
+		nc := &w.ncs[i]
+		if reflect.DeepEqual(nc.Spec.Revisions, applied.Spec.Revisions) && maps.Equal(nc.Annotations, applied.Annotations) {
+			continue
+		}
+		nc.Spec.Revisions, nc.Annotations = applied.Spec.Revisions, applied.Annotations
+		nc.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: FieldManager, Operation: metav1.ManagedFieldsOperationApply, Time: &metav1.Time{Time: now}}}
+	}
+	for _, s := range ch.Statuses {
+		i := slices.IndexFunc(w.caches, func(c v1alpha1.ModelCache) bool { return c.Namespace == s.Namespace && c.Name == s.Name })
+		c := &w.caches[i]
+		c.Status.Nodes, c.Status.ReadyAt, c.Status.Conditions = s.Nodes, s.ReadyAt, []metav1.Condition{s.Ready}
+		if s.CompileCache != nil {
+			c.Status.Conditions = append(c.Status.Conditions, *s.CompileCache)
+		}
+	}
+	return ch
+}
+
+// report has node's agent write revs as its status, and its disk.
+func (w *world) report(node string, revs ...held) {
+	i := slices.IndexFunc(w.ncs, func(nc v1alpha1.NodeCache) bool { return nc.Name == node })
+	w.ncs[i].Status = nodeCache(node, 100*gb, revs...).Status
+}
+
+// A node whose agent stopped keeps the revisions placed there, and leaves a revision's count and wave once its agent
+// has not reported it for AgentTimeout. Placement writing the node's NodeCache again, for another cache, does not bring
+// the node back into the first cache's count, so that cache stays Ready.
+func TestATimedOutRevisionStaysOutWhenItsNodeCacheIsWrittenAgain(t *testing.T) {
+	w := world{
+		nodes:  []corev1.Node{node("a", gpu), node("b", gpu)},
+		caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 1, gpu)},
+		revs:   []v1alpha1.ModelRevision{revision("r1", gb), revision("r2", gb)},
+		// a's agent reported its disk an hour ago, then stopped.
+		ncs: []v1alpha1.NodeCache{written(nodeCache("a", 100*gb), t0.Add(-time.Hour))},
+	}
+	now := t0
+	if s := summarize(w.reconcile(t, now)); s.Specs["a"] != "r1" {
+		t.Fatalf("got %+v, want r1 placed on a", s)
+	}
+	now = now.Add(AgentTimeout)
+	if s := summarize(w.reconcile(t, now)); s.Specs["b"] != "r1" {
+		t.Fatalf("after r1's timeout on a got %+v, want r1 placed on b", s)
+	}
+	w.report("b", ready("r1"))
+	now = now.Add(time.Minute)
+	if s := summarize(w.reconcile(t, now)); s.Statuses["team-a/qwen"] != "1/1/0/0 Ready=True/Ready" {
+		t.Fatalf("with r1 Ready on b got %+v, want qwen Ready on b alone", s)
+	}
+
+	w.caches = append(w.caches, cache("team-a", "later", "r2", 1, gpu))
+	if s := summarize(w.reconcile(t, now)); s.Specs["a"] != "r1,r2" {
+		t.Fatalf("got %+v, want r2 placed on a", s)
+	}
+	now = now.Add(time.Minute)
+	if got, ok := summarize(w.reconcile(t, now)).Statuses["team-a/qwen"]; ok {
+		t.Errorf("after placement wrote r2 to a, qwen's status became %s, want it to stay 1/1/0/0 Ready=True/Ready", got)
+	}
+}
+
+// A revision's time to be reported starts when placement puts it on the node. Placing another revision there later
+// does not extend it, so a cache's wave moves past a stopped agent AgentTimeout after it reached it.
+func TestALaterPlacementDoesNotExtendARevisionsTimeout(t *testing.T) {
+	w := world{
+		nodes:  []corev1.Node{node("a", gpu), node("b", gpu)},
+		caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 1, gpu)},
+		revs:   []v1alpha1.ModelRevision{revision("r1", gb), revision("r2", gb)},
+		ncs:    []v1alpha1.NodeCache{written(nodeCache("a", 100*gb), t0.Add(-time.Hour))},
+	}
+	w.reconcile(t, t0)
+	w.caches = append(w.caches, cache("team-a", "later", "r2", 1, gpu))
+	if s := summarize(w.reconcile(t, t0.Add(3*time.Minute))); s.Specs["a"] != "r1,r2" {
+		t.Fatalf("got %+v, want r2 placed on a", s)
+	}
+
+	ch := w.reconcile(t, t0.Add(AgentTimeout))
+	if s := summarize(ch); !maps.Equal(s.Specs, map[string]string{"b": "r1"}) {
+		t.Errorf("at r1's timeout on a got specs %v, want r1 placed on b, and r2 left on a until its own timeout", s.Specs)
+	}
+	if want := 3 * time.Minute; ch.Recheck != want {
+		t.Errorf("Recheck = %v, want %v, when r2's timeout on a ends", ch.Recheck, want)
+	}
+	if s := summarize(w.reconcile(t, t0.Add(3*time.Minute+AgentTimeout))); s.Specs["b"] != "r1,r2" {
+		t.Errorf("at r2's timeout on a got %+v, want r2 placed on b", s)
+	}
+}
+
+// An agent that comes back before its revisions time out keeps their slots: no other node gets them.
+func TestAnAgentBackWithinTheTimeoutKeepsItsSlots(t *testing.T) {
+	w := world{
+		nodes:  []corev1.Node{node("a", gpu), node("b", gpu)},
+		caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 1, gpu)},
+		revs:   []v1alpha1.ModelRevision{revision("r1", gb), revision("r2", gb)},
+		ncs:    []v1alpha1.NodeCache{written(nodeCache("a", 100*gb), t0.Add(-time.Hour))},
+	}
+	w.reconcile(t, t0)
+	w.caches = append(w.caches, cache("team-a", "later", "r2", 1, gpu))
+	w.reconcile(t, t0.Add(2*time.Minute))
+	w.report("a", fetching("r1"), fetching("r2"))
+
+	ch := w.reconcile(t, t0.Add(2*time.Minute+AgentTimeout+time.Minute))
+	if s := summarize(ch); len(s.Specs) != 0 {
+		t.Errorf("got specs %v, want none: a keeps both slots", s.Specs)
+	}
+	for _, c := range w.caches {
+		if want := (v1alpha1.NodeCounts{Desired: 2, Fetching: 1}); c.Status.Nodes != want {
+			t.Errorf("%s counts %+v, want %+v: a fetching, b waiting", c.Name, c.Status.Nodes, want)
+		}
+	}
+	if ch.Recheck != 0 {
+		t.Errorf("Recheck = %v, want 0: the agent reported every revision", ch.Recheck)
+	}
+}
+
 func TestLabelCapKeepsTheOldestReady(t *testing.T) {
 	var w world
 	n := node("a", gpu)
@@ -748,7 +962,7 @@ func TestNodeCacheSpecCarriesOwnerAndAuthorizedNamespaces(t *testing.T) {
 	ch := w.plan()
 	want := []NodeCacheSpec{{Node: "a", NodeUID: "uid-a", Revisions: []v1alpha1.NodeRevision{
 		{Name: "r1", AuthorizedNamespaces: []string{"team-a", "team-b"}, Warm: v1alpha1.WarmOnMount, Source: v1alpha1.SourceMirror},
-	}}}
+	}, Placed: map[string]time.Time{"r1": t0}}}
 	if !reflect.DeepEqual(ch.NodeCaches, want) {
 		t.Errorf("NodeCaches = %+v, want %+v", ch.NodeCaches, want)
 	}
@@ -794,8 +1008,8 @@ func TestAMissingRevisionStaysOnTheNodesThatHoldIt(t *testing.T) {
 	w.revs[0].Status.AuthorizedNamespaces = []string{"team-b", "team-c"}
 	r2.AuthorizedNamespaces = []string{"team-b", "team-c"}
 	wantSpecs := []NodeCacheSpec{
-		{Node: "a", NodeUID: "uid-a", Revisions: []v1alpha1.NodeRevision{r1, r2}},
-		{Node: "b", NodeUID: "uid-b", Revisions: []v1alpha1.NodeRevision{r2}},
+		{Node: "a", NodeUID: "uid-a", Revisions: []v1alpha1.NodeRevision{r1, r2}, Placed: map[string]time.Time{"r1": t0, "r2": t0}},
+		{Node: "b", NodeUID: "uid-b", Revisions: []v1alpha1.NodeRevision{r2}, Placed: map[string]time.Time{"r2": t0}},
 	}
 	if ch := w.plan(); !reflect.DeepEqual(ch.NodeCaches, wantSpecs) {
 		t.Errorf("NodeCaches = %+v\nwant %+v", ch.NodeCaches, wantSpecs)
@@ -817,7 +1031,8 @@ func TestANamespaceThatLostAccessKeepsTheFilesButCannotMount(t *testing.T) {
 			nc.Spec.Revisions[0].Source = src
 			w := world{src: src, nodes: []corev1.Node{node("a", gpu)}, caches: []v1alpha1.ModelCache{cache("team-a", "llama", "r1", 4, gpu)},
 				revs: []v1alpha1.ModelRevision{rev}, ncs: []v1alpha1.NodeCache{nc}}
-			want := []NodeCacheSpec{{Node: "a", NodeUID: "uid-a", Revisions: []v1alpha1.NodeRevision{{Name: "r1", Warm: v1alpha1.WarmOnMount, Source: src}}}}
+			want := []NodeCacheSpec{{Node: "a", NodeUID: "uid-a", Revisions: []v1alpha1.NodeRevision{{Name: "r1", Warm: v1alpha1.WarmOnMount, Source: src}},
+				Placed: map[string]time.Time{"r1": t0}}}
 			if ch := w.plan(); !reflect.DeepEqual(ch.NodeCaches, want) {
 				t.Errorf("NodeCaches = %+v, want %+v", ch.NodeCaches, want)
 			}
@@ -896,10 +1111,10 @@ func TestConvergedClusterGetsNoWrites(t *testing.T) {
 		},
 		revs: []v1alpha1.ModelRevision{revision("r1", gb, "team-a"), revision("r2", gb)},
 		ncs: []v1alpha1.NodeCache{
-			{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: v1alpha1.NodeCacheSpec{Revisions: []v1alpha1.NodeRevision{
+			written(v1alpha1.NodeCache{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: v1alpha1.NodeCacheSpec{Revisions: []v1alpha1.NodeRevision{
 				{Name: "r2", Warm: v1alpha1.WarmOnMount, Source: v1alpha1.SourceMirror},
 				{Name: "r1", AuthorizedNamespaces: []string{"team-a"}, Warm: v1alpha1.WarmOnMount, Source: v1alpha1.SourceMirror},
-			}}},
+			}}}, t0),
 		},
 	}
 	w.ncs[0].Status.Revisions = []v1alpha1.NodeRevisionStatus{

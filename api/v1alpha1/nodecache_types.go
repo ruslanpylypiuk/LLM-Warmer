@@ -20,6 +20,10 @@ type NodeCache struct {
 	Status NodeCacheStatus `json:"status,omitempty"`
 }
 
+// PlacedAnnotationPrefix starts the annotation placement keeps on a NodeCache for each revision in its spec,
+// placed.modelwarm.io/<revision>: when placement added the revision, in RFC 3339.
+const PlacedAnnotationPrefix = "placed.modelwarm.io/"
+
 type NodeCacheSpec struct {
 	// +optional
 	// +listType=map

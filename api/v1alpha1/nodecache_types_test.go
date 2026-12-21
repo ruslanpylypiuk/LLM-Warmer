@@ -115,7 +115,7 @@ func TestLargestNodeCacheFitsInEtcd(t *testing.T) {
 
 	size := func(n int) int {
 		managed := fieldpath.NewSet(fieldpath.MakePathOrDie("metadata", "ownerReferences", fieldpath.KeyByFields("uid", string(nodeUID))))
-		nc.Spec.Revisions = nil
+		nc.Spec.Revisions, nc.Annotations = nil, map[string]string{}
 		for i := range revisions.MaxItems {
 			authorized := namespaces(n)
 			rev := NodeRevision{
@@ -124,6 +124,9 @@ func TestLargestNodeCacheFitsInEtcd(t *testing.T) {
 			}
 			nc.Spec.Revisions = append(nc.Spec.Revisions, rev)
 			addObject(t, managed, fieldpath.MakePathOrDie("spec", "revisions", fieldpath.KeyByFields("name", rev.Name)), rev)
+			placed := PlacedAnnotationPrefix + rev.Name
+			nc.Annotations[placed] = "2026-12-21T12:00:00Z"
+			managed.Insert(fieldpath.MakePathOrDie("metadata", "annotations", placed))
 		}
 		placement := managedEntry(t, managed, "")
 		placement.Manager, placement.Operation = "modelwarm-placement", metav1.ManagedFieldsOperationApply
