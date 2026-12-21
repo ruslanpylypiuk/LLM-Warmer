@@ -31,7 +31,7 @@ The module is Go. Three binaries are built from `cmd/`. Everything else is under
 | [charts/modelwarm](../../charts/modelwarm/values.yaml) | The Helm chart: generated CRDs, RBAC, admission policies, the DaemonSet and the Deployment |
 | `hack/` | Check scripts and test fixtures: `crdcheck`, `chartcheck`, `e2e`, and the scripts behind the baseline |
 
-Two rules of dependency keep this readable. The store, the manifest package and the sources know nothing about Kubernetes. The packages under `internal/controller` and `internal/agent` do not import each other.
+Two rules of dependency keep this readable. The store, the manifest package and the sources know nothing about Kubernetes. Outside tests, the controller's packages never import the agent's, and the agent's never import the controller's. What both need is in `api/v1alpha1`, `internal/manifest` and `internal/compilekey`.
 
 ## The pattern of a pure decision and a thin reconciler
 

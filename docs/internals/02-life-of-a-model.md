@@ -25,7 +25,7 @@ sequenceDiagram
     C->>A: ModelCache status says Ready
 ```
 
-Every arrow from the controller is a separate reconciler. None of them calls another. They cooperate only through the objects in the API server.
+The controller's arrows belong to three reconcilers: the resolver, the one that sets where nodes fetch from, and placement. None of them calls another. They cooperate only through the objects in the API server.
 
 ## Step 1: resolve the branch to a commit
 

@@ -123,7 +123,7 @@ A reconciler in the controller, [internal/controller/coldstart](../../internal/c
 
 The reconciler writes the result once, as the annotation `modelwarm.io/coldstart` on the pod. It then updates two Prometheus histograms, `modelwarm_coldstart_seconds` and `modelwarm_coldstart_phase_seconds`. It writes no breakdown for a pod whose container restarted, or one it first saw more than an hour after the engine started, because the numbers would not describe a cold start.
 
-You read the report with `mwctl coldstart -n team-a pod/vllm`. [The API reference](../api.md#how-long-a-pod-took-to-start) describes the format.
+You read the report from the annotation. `mwctl coldstart -n team-a pod/vllm` works out the same breakdown from the pod, its events and its log, so it also works for a pod without a model. [The API reference](../api.md#how-long-a-pod-took-to-start) describes the format.
 
 ## When the pod goes away
 

@@ -75,6 +75,7 @@ stateDiagram-v2
     unrequested --> requested: request written
     requested --> answered: agent answers
     requested --> timedOut: no answer in 30 s
+    unrequested --> timedOut: no free request slot in 30 s
     waiting --> closeNow: a rule forbids capture
     requested --> closeNow: a rule forbids capture
     answered --> done: result recorded
@@ -111,7 +112,7 @@ Compiled code is executable. A tree written by one tenant must never reach anoth
 
 ## Cleanup
 
-The controller removes an entry from `spec.compileCaches` in four cases: the namespace is no longer opted in, the agent reports the tree missing, a pod's result was `stale`, or a limit is reached. A namespace has at most 8 trees on a node and a node has at most 64. A new tree past a limit replaces the oldest tree of the same namespace. It never displaces another namespace's tree.
+The controller removes an entry from `spec.compileCaches` in four cases: the namespace is no longer opted in, the agent reports the tree missing, a pod's result was `stale`, or a limit is reached. A namespace has at most 8 trees on a node and a node has at most 64. A new tree past a limit replaces the oldest tree of the same namespace. It never displaces another namespace's tree. If the node is full and the namespace has no tree there, the capture is `refused` with the reason `NodeFull`.
 
 The agent deletes every tree on disk that no entry and no open request names. When it starts, it deletes the volume files that are no longer mounted. A crash during a capture leaves a temporary directory or a tree without a marker, and the same pruning removes both. [The compile crash test](../../internal/agent/compile/crash_test.go) kills a capturing process repeatedly to check this.
 

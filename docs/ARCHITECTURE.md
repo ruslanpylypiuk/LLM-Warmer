@@ -34,7 +34,7 @@ There are two binaries and one CLI. Nothing else runs in the cluster.
 |---|---|---|
 | `modelwarm-controller` | Deployment, 2 replicas | Revision resolution, authorization, the optional regional mirror (one Job per revision) or the token copies nodes read without it, placement, node labels and taints, pod webhook, cold-start reporting |
 | `modelwarm-agent` | DaemonSet on nodes matching any placement (privileged, mount propagation `Bidirectional`, from PR7) | Node store, fetching from the origin or the mirror, verification, CSI node service, warm-on-mount reader pods, inventory status |
-| `mwctl` | Laptop or CI | Cold-start tracing, status, explain |
+| `mwctl` | Laptop or CI | Cold-start tracing |
 
 ## 2. Two shapes considered
 
