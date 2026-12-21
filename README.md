@@ -230,6 +230,12 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 
 &nbsp;
 
+### How it is built
+
+The code is written with the help of AI coding tools, Claude and Antigravity. A person designs the architecture: every design decision in [docs/decisions](docs/decisions) is the author's. Every change is reviewed by hand, and also by other models acting as judges, before it merges, and has to pass the same CI as any other change.
+
+&nbsp;
+
 ### License
 
 ModelWarm is released under the [Apache 2.0](LICENSE) license.
