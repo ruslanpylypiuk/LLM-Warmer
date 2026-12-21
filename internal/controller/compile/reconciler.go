@@ -117,14 +117,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	logger := log.FromContext(ctx)
 	// The spec first: a result is recorded only once the entry it reports is listed.
+	var applyErr error
 	if nc != nil {
-		if err := r.Client.Apply(ctx, nodeCacheApply(nc.Name, p), client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-			return ctrl.Result{}, err
+		if applyErr = r.Client.Apply(ctx, nodeCacheApply(nc.Name, p), client.FieldOwner(FieldManager), client.ForceOwnership); applyErr == nil {
+			logChanges(logger, nc, p)
 		}
-		logChanges(logger, nc, p)
 	}
-	var errs []error
+	errs := []error{applyErr}
 	for _, rec := range p.records {
+		if applyErr != nil && rec.AfterApply {
+			continue
+		}
 		pod := stored[rec.UID]
 		if err := r.record(ctx, pod, rec, now); err != nil {
 			if !apierrors.IsNotFound(err) {

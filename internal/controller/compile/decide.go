@@ -101,6 +101,9 @@ type record struct {
 	Name      string
 	Result    Result
 	Message   string
+	// AfterApply: the result answers the agent, and may report an entry of this pass, so it is written only once the
+	// spec is applied. A timeout or a closing rule needs no entry, so a failing apply does not hold its gate.
+	AfterApply bool
 }
 
 // plan is one pass over a node: the whole of the two lists the compile reconciler owns in NodeCache.spec, the results
@@ -201,6 +204,7 @@ func decide(node string, nc *v1alpha1.NodeCache, pods []volumePod, timeout time.
 	}
 	for _, pod := range replies {
 		if r, ok := l.reply(pod, answers[pod.UID], now); ok {
+			r.AfterApply = true
 			p.records = append(p.records, r)
 		} else {
 			deadline(now.Add(dropDelay))

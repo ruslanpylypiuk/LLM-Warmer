@@ -208,6 +208,28 @@ func TestNoResultBeforeItsEntryIsListed(t *testing.T) {
 	}
 }
 
+// A result that reports no entry needs no apply, so an apply that keeps failing does not hold its gate past the timeout.
+func TestAFailedApplyStillRecordsTimeoutsAndRefusals(t *testing.T) {
+	restarted := stored("r", func(p *corev1.Pod) {
+		p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "engine", RestartCount: 1}}
+	})
+	e := newEnv(t, nc(asked("p", "q"), answer(storedTree("p"))), stored("p"), stored("q"), restarted)
+	e.now = t0.Add(DefaultTimeout)
+	e.applyErr = errors.New("conflict")
+	if _, err := e.reconcile(); err == nil {
+		t.Fatal("reconcile succeeded with a failed apply")
+	}
+	if r, _, ok := Recorded(e.pod("p")); ok {
+		t.Errorf("p recorded %q before its entry was listed", r)
+	}
+	if r, _, _ := Recorded(e.pod("q")); r != Timeout {
+		t.Errorf("q recorded %q, want timeout", r)
+	}
+	if r, _, _ := Recorded(e.pod("r")); r != Refused {
+		t.Errorf("r recorded %q, want refused", r)
+	}
+}
+
 func TestAPodThatChangedIsNotRecordedFromAStaleRead(t *testing.T) {
 	e := newEnv(t, nc(), stored("p"))
 	e.now = t0.Add(time.Hour)
