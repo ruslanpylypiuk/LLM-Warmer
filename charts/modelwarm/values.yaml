@@ -79,6 +79,9 @@ compileCache:
   # store, so it takes only the disk the engine writes. A write past it fails in that pod alone, and vLLM fails its start
   # when its compile caches do not fit. At least 16 MiB.
   volumeBytes: 1073741824
+  # How long after a pod's containers are ready its readiness gate waits for the agent to capture its volume. The gate
+  # then opens without a capture. A Go duration.
+  captureTimeout: 30s
 
 # The controller and the agent serve Prometheus metrics on port 8080 at /metrics, over plain HTTP.
 metrics:
