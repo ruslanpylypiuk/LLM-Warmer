@@ -2,14 +2,17 @@ package nodecache
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/placement"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/store"
@@ -363,5 +366,116 @@ func TestDecideRetriesAfterTheOriginsDelay(t *testing.T) {
 	o.now = t0.Add(25 * time.Second)
 	if p := decide(o); len(p.start) != 1 {
 		t.Errorf("after the delay: %d jobs, want the retry", len(p.start))
+	}
+}
+
+// A revision starts only if what it has still to take fits above the floor, beside what running fetches have still to
+// take. One that does not fit is Failed with the numbers, and decide looks again on the next pass.
+func TestDecideKeepsTheFloor(t *testing.T) {
+	big, _ := testRevision(t, "big", true, 10)
+	small, _ := testRevision(t, "small", true, 10)
+	running, _ := testRevision(t, "running", true, 10)
+	revs := map[string]*v1alpha1.ModelRevision{"big": big, "small": small, "running": running}
+	spec := func(ns ...string) []v1alpha1.NodeRevision {
+		var out []v1alpha1.NodeRevision
+		for _, n := range ns {
+			out = append(out, v1alpha1.NodeRevision{Name: n, Source: v1alpha1.SourceMirror})
+		}
+		return out
+	}
+	unallocated := map[string]int64{"big": 700, "small": 100, "running": 300}
+	for _, tc := range []struct {
+		name    string
+		spec    []v1alpha1.NodeRevision
+		free    int64
+		floor   int64
+		fetches map[manifest.RevisionName]fetchState
+		phases  []string
+		start   []string
+		// held is the message of the one Failed revision, if any.
+		held string
+	}{
+		{name: "one byte short is not started", spec: spec("big"), free: 849, floor: 150,
+			phases: []string{"big=Failed"}, held: fmt.Sprintf(msgNoRoom, 700, 699, 150)},
+		{name: "an exact fit starts", spec: spec("big"), free: 850, floor: 150,
+			phases: []string{"big=Fetching"}, start: []string{"big"}},
+		{name: "of two placed together, the second waits for the room the first takes", spec: spec("big", "small"), free: 900, floor: 150,
+			phases: []string{"big=Fetching", "small=Failed"}, start: []string{"big"}, held: fmt.Sprintf(msgNoRoom, 100, 50, 150)},
+		{name: "a running fetch keeps the room it has still to take", spec: spec("running", "small"), free: 500, floor: 150,
+			fetches: map[manifest.RevisionName]fetchState{revName(t, "running"): {running: true, fromMirror: true, started: t0}},
+			phases:  []string{"running=Fetching", "small=Failed"}, held: fmt.Sprintf(msgNoRoom, 100, 50, 150)},
+		{name: "a disk below the floor starts nothing", spec: spec("small"), free: 100, floor: 150,
+			phases: []string{"small=Failed"}, held: fmt.Sprintf(msgNoRoom, 100, 0, 150)},
+		{name: "with no floor, what fits in the free space starts", spec: spec("big"), free: 700,
+			phases: []string{"big=Fetching"}, start: []string{"big"}},
+		{name: "with no floor, what does not fit in the free space does not start", spec: spec("big"), free: 699,
+			phases: []string{"big=Failed"}, held: fmt.Sprintf(msgNoRoom, 700, 699, 0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := decide(observed{spec: tc.spec, revisions: revs, mirrorProbed: true, now: t0, fetches: tc.fetches,
+				capacity: 1000, free: tc.free, floor: tc.floor, unallocated: unallocated})
+			var start []manifest.RevisionName
+			for _, j := range p.start {
+				start = append(start, j.name)
+			}
+			if got := phases(p.status); !slices.Equal(got, tc.phases) || !slices.Equal(names(start), tc.start) {
+				t.Errorf("phases %v, started %v; want %v, %v", got, names(start), tc.phases, tc.start)
+			}
+			held := ""
+			for _, st := range p.status.Revisions {
+				if st.Phase == v1alpha1.PhaseFailed {
+					held = st.Message
+				}
+			}
+			if held != tc.held {
+				t.Errorf("message %q, want %q", held, tc.held)
+			}
+		})
+	}
+	// A revision that has nothing left to take, its files all started, starts even below the floor.
+	unallocated["small"] = 0
+	if p := decide(observed{spec: spec("small"), revisions: revs, mirrorProbed: true, now: t0,
+		capacity: 1000, free: 100, floor: 150, unallocated: unallocated}); len(p.start) != 1 {
+		t.Errorf("phases %v; want the fetch started, as it takes no more space", phases(p.status))
+	}
+}
+
+// Placement leaves its reserve free on a node, and the agent's floor is below the reserve, so the agent starts whatever
+// placement puts on a node: the floor holds back no revision of a plan made from the node's own report.
+func TestPlacementNeverHitsTheFloor(t *testing.T) {
+	const capacity = 10000
+	// The controller's --disk-reserve-percent and the chart's placement.diskReservePercent, by default.
+	const reserve = 20
+	nodes := []corev1.Node{{ObjectMeta: metav1.ObjectMeta{Name: node},
+		Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}}}
+	var mrs []v1alpha1.ModelRevision
+	var caches []v1alpha1.ModelCache
+	revs := map[string]*v1alpha1.ModelRevision{}
+	unallocated := map[string]int64{}
+	for i, size := range []int{1000, 2500, 4000} {
+		name := fmt.Sprintf("rev-%d", i)
+		rev, m := testRevision(t, name, true, size)
+		mrs = append(mrs, *rev)
+		revs[name], unallocated[name] = rev, m.Size()
+		caches = append(caches, v1alpha1.ModelCache{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: name},
+			Status: v1alpha1.ModelCacheStatus{ResolvedRevision: name}})
+	}
+	placedAll := false
+	for free := int64(0); free <= capacity; free += 50 {
+		nc := v1alpha1.NodeCache{ObjectMeta: metav1.ObjectMeta{Name: node}, Status: v1alpha1.NodeCacheStatus{CapacityBytes: capacity, FreeBytes: free}}
+		ch := placement.Plan(v1alpha1.SourceMirror, reserve, nodes, caches, mrs, []v1alpha1.NodeCache{nc}, t0)
+		var spec []v1alpha1.NodeRevision
+		if len(ch.NodeCaches) == 1 {
+			spec = ch.NodeCaches[0].Revisions
+		}
+		placedAll = placedAll || len(spec) == len(mrs)
+		p := decide(observed{spec: spec, revisions: revs, mirrorProbed: true, now: t0,
+			capacity: capacity, free: free, floor: capacity * store.DefaultFloorPercent / 100, unallocated: unallocated})
+		if len(p.start) != len(spec) {
+			t.Errorf("with %d of %d free: placement placed %d revisions and the agent started %d; phases %v", free, capacity, len(spec), len(p.start), phases(p.status))
+		}
+	}
+	if !placedAll {
+		t.Error("no free space had placement place every revision")
 	}
 }
