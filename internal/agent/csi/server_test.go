@@ -36,6 +36,8 @@ type fakeKernel struct {
 	volumes int
 	// failVolume, when set, is what MountNewVolume returns.
 	failVolume error
+	// failUnmount and failMountInfo, when set, are what Unmount and MountInfo return.
+	failUnmount, failMountInfo error
 }
 
 const disk = "/dev/nvme0n1p1"
@@ -79,6 +81,9 @@ func (k *fakeKernel) MountNewVolume(image, target string, fill func(*os.File) er
 
 // Unmount leaves the empty directory that was under a compile cache volume.
 func (k *fakeKernel) Unmount(target string) error {
+	if k.failUnmount != nil {
+		return k.failUnmount
+	}
 	for i := len(k.table) - 1; i >= 0; i-- {
 		if k.table[i].mountPoint == target {
 			if k.table[i].isCompileVolume() {
@@ -101,6 +106,9 @@ func emptyDir(dir string) error {
 }
 
 func (k *fakeKernel) MountInfo() ([]byte, error) {
+	if k.failMountInfo != nil {
+		return nil, k.failMountInfo
+	}
 	var b strings.Builder
 	for i, e := range k.table {
 		opts := "rw,relatime"
@@ -118,15 +126,18 @@ type warmCall struct {
 }
 
 type recordingWarmer struct {
-	calls   []warmCall
-	readers map[manifest.RevisionName]int32
+	calls      []warmCall
+	readers    map[manifest.RevisionName]int32
+	readersErr error
 }
 
 func (w *recordingWarmer) OnPublish(_ context.Context, rev manifest.RevisionName, pod PodInfo) {
 	w.calls = append(w.calls, warmCall{rev, pod})
 }
 
-func (w *recordingWarmer) Readers() (map[manifest.RevisionName]int32, error) { return w.readers, nil }
+func (w *recordingWarmer) Readers() (map[manifest.RevisionName]int32, error) {
+	return w.readers, w.readersErr
+}
 
 type env struct {
 	t        *testing.T
