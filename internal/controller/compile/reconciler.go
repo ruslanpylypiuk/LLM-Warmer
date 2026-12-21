@@ -132,7 +132,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		pod := stored[rec.UID]
 		if err := r.record(ctx, pod, rec, now); err != nil {
-			if !apierrors.IsNotFound(err) {
+			// On a conflict the pod changed after this pass read it. That update starts the next pass, which decides again.
+			if !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 				errs = append(errs, err)
 			}
 			continue

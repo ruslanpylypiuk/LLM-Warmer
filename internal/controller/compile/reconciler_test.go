@@ -8,7 +8,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -260,11 +259,17 @@ func TestAPodThatChangedIsNotRecordedFromAStaleRead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}}
-	if _, err := e.reconcile(); !apierrors.IsConflict(err) {
-		t.Fatalf("reconcile: %v, want a conflict", err)
-	}
+	e.mustReconcile()
 	if _, _, ok := Recorded(e.pod("p")); ok {
 		t.Error("recorded from a stale read")
+	}
+	if !podPending.Update(event.UpdateEvent{ObjectOld: stored("p"), ObjectNew: e.pod("p")}) {
+		t.Error("the write that made the read stale starts no new pass")
+	}
+	e.r.APIReader = e.c
+	e.mustReconcile()
+	if r, _, _ := Recorded(e.pod("p")); r != Timeout {
+		t.Errorf("result %q on the next pass, want timeout", r)
 	}
 }
 
