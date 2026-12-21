@@ -15,6 +15,7 @@
 ---
 
 [![CI](https://github.com/ruslanpylypiuk/LLM-Warmer/actions/workflows/ci.yaml/badge.svg)](https://github.com/ruslanpylypiuk/LLM-Warmer/actions/workflows/ci.yaml)
+[![Coverage](https://codecov.io/gh/ruslanpylypiuk/LLM-Warmer/graph/badge.svg)](https://codecov.io/gh/ruslanpylypiuk/LLM-Warmer)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/ruslanpylypiuk/LLM-Warmer/badge)](https://scorecard.dev/viewer/?uri=github.com/ruslanpylypiuk/LLM-Warmer)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 ![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)
@@ -174,7 +175,7 @@ The controller and the agent serve Prometheus metrics on port 8080. With the Pro
 ## Test locally
 
 ```bash
-make check      # gofmt, vet, unit tests (incl. a 200-kill crash test of the store), generated-file freshness, helm lint
+make check      # gofmt, vet, unit tests (incl. a 60-kill crash test of the store), generated-file freshness, helm lint
 make race       # unit tests under the race detector
 make lint       # golangci-lint v2.16 (install it first)
 make vuln       # known vulnerabilities our code can reach

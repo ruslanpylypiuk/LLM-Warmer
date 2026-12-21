@@ -26,8 +26,25 @@ const (
 	crashRootEnv = "MODELWARM_CRASH_ROOT"
 	crashSrcEnv  = "MODELWARM_CRASH_SRC"
 	crashChunk   = 128 << 10
-	crashRuns    = 200
+	// The test kills at least crashMinRuns times, then goes on until every crash state occurred, up to crashMaxRuns.
+	// The kill windows are wall-clock times, so how many runs reach the rarest state depends on the machine.
+	crashMinRuns = 60
+	crashMaxRuns = 400
 )
+
+// crashWindows holds, for each step TestCrashChild cycles through, how long after the step starts a kill may land. Each
+// spans about its step on a laptop; a kill that overshoots lands in a later step, which is a crash point too.
+var crashWindows = [...]time.Duration{
+	150 * time.Millisecond, // Ensure a
+	100 * time.Millisecond, // Ensure b
+	5 * time.Millisecond,   // Remove a
+	5 * time.Millisecond,   // Remove b
+}
+
+// crashStates are the states a kill can leave behind, which TestCrashConverges counts and requires to all occur.
+var crashStates = []string{
+	"complete revision", "incomplete revision", "revision in trash", "blob with done chunks", "blob started, no chunk done",
+}
 
 // crashFixture is two revisions that share one blob, with multi-chunk, single-chunk, tiny and empty files.
 func crashFixture() (a, b map[string][]byte) {
@@ -70,7 +87,8 @@ func (r slowReader) Read(p []byte) (int, error) {
 	return r.ReadCloser.Read(p[:min(len(p), 16<<10)])
 }
 
-// TestCrashChild is the process TestCrashConverges kills. It cycles Ensure and Remove until killed.
+// TestCrashChild is the process TestCrashConverges kills. It cycles Ensure and Remove until killed, printing each
+// step's index in crashWindows as the step starts.
 func TestCrashChild(t *testing.T) {
 	root := os.Getenv(crashRootEnv)
 	if root == "" {
@@ -86,18 +104,19 @@ func TestCrashChild(t *testing.T) {
 	if err != nil {
 		fail(err)
 	}
-	fmt.Println("ready")
 	src := slowSource{dir.New(os.Getenv(crashSrcEnv)), 200 * time.Microsecond}
 	o := EnsureOptions{Workers: 4, ChunkSize: crashChunk}
 	ra, rb := rev(t, "a"), rev(t, "b")
+	steps := [len(crashWindows)]func() error{
+		func() error { return s.Ensure(context.Background(), ra, mA, src, o) },
+		func() error { return s.Ensure(context.Background(), rb, mB, src, o) },
+		func() error { return s.Remove(ra, nil) },
+		func() error { return s.Remove(rb, nil) },
+	}
 	for {
-		for _, err := range []error{
-			s.Ensure(context.Background(), ra, mA, src, o),
-			s.Ensure(context.Background(), rb, mB, src, o),
-			s.Remove(ra, nil),
-			s.Remove(rb, nil),
-		} {
-			if err != nil {
+		for i, step := range steps {
+			fmt.Println(i)
+			if err := step(); err != nil {
 				fail(err)
 			}
 		}
@@ -120,7 +139,18 @@ func TestCrashConverges(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
 	// seen counts the crash states the kills left behind, to show they land mid-write and mid-remove.
 	seen := map[string]int{}
-	for i := range crashRuns {
+	missing := func() []string {
+		var m []string
+		for _, state := range crashStates {
+			if seen[state] == 0 {
+				m = append(m, state)
+			}
+		}
+		return m
+	}
+	runs := 0
+	for i := 0; i < crashMaxRuns && (i < crashMinRuns || len(missing()) > 0); i++ {
+		runs++
 		cmd := exec.Command(os.Args[0], "-test.run=^TestCrashChild$", "-test.count=1")
 		cmd.Env = append(os.Environ(), crashRootEnv+"="+root, crashSrcEnv+"="+src)
 		var stderr bytes.Buffer
@@ -136,12 +166,17 @@ func TestCrashConverges(t *testing.T) {
 			// Sometimes kill early, while Open may still be recovering from the previous kill.
 			time.Sleep(rng.N(30 * time.Millisecond))
 		} else {
-			if line, err := bufio.NewReader(stdout).ReadString('\n'); line != "ready\n" {
-				_ = cmd.Process.Kill()
-				_ = cmd.Wait()
-				t.Fatalf("run %d: child did not start (%q, %v): %s", i, line, err, stderr.String())
+			// Otherwise kill within a step picked at random, so the short Removes are hit as often as the long Ensures.
+			step := rng.IntN(len(crashWindows))
+			lines := bufio.NewReader(stdout)
+			for line := ""; line != fmt.Sprintln(step); {
+				if line, err = lines.ReadString('\n'); err != nil {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+					t.Fatalf("run %d: child stopped before step %d (%v): %s", i, step, err, stderr.String())
+				}
 			}
-			time.Sleep(rng.N(400 * time.Millisecond))
+			time.Sleep(rng.N(crashWindows[step]))
 		}
 		_ = cmd.Process.Kill()
 		err = cmd.Wait()
@@ -176,7 +211,10 @@ func TestCrashConverges(t *testing.T) {
 			t.Fatalf("run %d: invariant broken", i)
 		}
 	}
-	t.Logf("crash states over %d runs: %v", crashRuns, seen)
+	t.Logf("crash states over %d runs: %v", runs, seen)
+	if m := missing(); len(m) > 0 {
+		t.Errorf("no kill in %d runs left the states %q; the kill points no longer cover every crash state", runs, m)
+	}
 
 	s := open(t, root)
 	for _, r := range revs {

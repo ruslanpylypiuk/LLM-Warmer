@@ -27,6 +27,8 @@ make vuln       # govulncheck
 make secrets    # gitleaks over the branch's history
 ```
 
+Go builds and tests 2 packages at a time to keep memory low. With memory to spare, raise it, as CI does: `make check P=8`. `make test COVERPROFILE=cover.out` also writes a coverage profile, which CI uploads to Codecov.
+
 `make crdcheck` and `make e2e` need a cluster in your current kubectl context (kind works). `make e2e` installs nothing itself: it expects the chart installed, and it briefly stops the controller and drops a node's page cache, so never run it against a cluster others rely on.
 
 If you change a type in `api/`, run `make generate manifests` and commit the result.
