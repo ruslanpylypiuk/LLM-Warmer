@@ -114,7 +114,7 @@ Placement also keeps one annotation per revision in the spec, `placed.modelwarm.
 | `compileCaches[].namespace`, `.serviceAccount`, `.revision`, `.podKey` | required | The key of the pod it was captured from, as in `captures[]`. The agent copies the tree only into a pod with the same key on a node whose GPU models and driver give the same name. |
 | `compileCaches[].manifestDigest` | `sha256:<64 hex>`, required | The digest of the tree's canonical file list. |
 | `compileCaches[].files`, `.bytes` | 1 to 4096 files, at least 1 byte, required | The tree's size. |
-| `compileCaches[].capturedFrom` | `{pod, at}`, required | The pod the tree was captured from, in the entry's namespace, and when the entry was listed. A ninth tree of a namespace replaces the one with the oldest `at`. |
+| `compileCaches[].capturedFrom` | `{pod, at}`, required | The pod the tree was captured from, in the entry's namespace, and when the entry was listed. A ninth tree of a namespace, or a new tree on a node that lists 64, replaces the namespace's entry with the oldest `at`. |
 
 ### status
 
@@ -151,9 +151,35 @@ The agent writes status at most once every 5 seconds while any fetch runs. Other
 
 ### Compile cache
 
-[Decision 0003](decisions/0003-compile-cache.md) designs the compile cache. In this version the agent reports `status.gpu`, placement writes `compileNamespaces`, and with the chart's `compileCache.enabled` the webhook adds the volume and the agent mounts it. The agent answers capture requests and seeds new volumes from listed trees, but the controller does not write `captures` or `compileCaches` yet, so unless someone writes them by hand every volume starts empty. A namespace opts in with `ModelCache.spec.compileCache: Capture`. Each of its engine pods then gets a private writable volume, seeded with a tree that an earlier pod of the same namespace, service account and key left on that node. Before the pod takes traffic, the controller asks the node's agent, in `spec.captures`, to store the volume as a tree, and lists the tree in `spec.compileCaches` once the agent answers in `status.captures`. A tree never leaves its node, its namespace or its service account.
+[Decision 0003](decisions/0003-compile-cache.md) designs the compile cache, with the chart's `compileCache.enabled`. The agent reports `status.gpu`, placement writes `compileNamespaces`, and the compile reconciler writes `captures` and `compileCaches`, by server-side apply as `modelwarm-compile`. A namespace opts in with `ModelCache.spec.compileCache: Capture`. Each of its engine pods then gets a private writable volume, seeded with a tree that an earlier pod of the same namespace, service account and key left on that node. Before the pod takes traffic, the controller asks the node's agent, in `spec.captures`, to store the volume as a tree, and lists the tree in `spec.compileCaches` once the agent answers in `status.captures`. A tree never leaves its node, its namespace or its service account.
 
 The volume is a filesystem of the pod's own: ext4 without a journal, in a sparse file of `compileCache.volumeBytes` (1 GiB by default) in the node store, mounted read-write, with its root writable by every user, since the driver changes no owner (`fsGroupPolicy: None`). The kernel enforces the size, so a write past it fails in that pod alone, and the file takes only the disk the engine writes. The agent attaches it nosuid and nodev on the host, but the runtime's bind of it into the pod shows only `rw`, as for a model volume. No other pod mounts it, and the agent deletes it when the pod's volume is unmounted. The driver mounts it only for a pod whose namespace is in the revision's `compileNamespaces` on its node, checked at each mount. A pod admitted before its namespace opted out therefore waits in `ContainerCreating`, with the event `namespace <ns> has not opted in to the compile cache of revision <rev> on node <node>`. Delete it, and its controller creates one without the volume.
+
+#### The gate and the controller
+
+The webhook adds the readiness gate `modelwarm.io/compile-cache` to a pod with the volume that can be captured: its engine container's image holds a digest, it has a `readinessProbe`, no other container mounts the volume, and the pod sets neither `shareProcessNamespace` nor `hostPID`. When the API server reinvokes the webhook and that no longer holds, the webhook removes the gate again. A pod with the gate is not Ready until the controller sets the condition of that type True, which it does once for each pod with the volume, with the result as the condition's reason and why as its message:
+
+- **With an answer.** Once `ContainersReady` is True, the controller writes a request with the pod's UID, namespace, service account, revision, and the pod key it computes from the stored pod. It records the result once the agent answers, and, for a capture, once the tree is in `compileCaches`. A later pass drops the request. A node has at most 16 requests; the next pods wait for a slot.
+- **After the timeout.** 30 s after the `lastTransitionTime` of `ContainersReady` (`compileCache.captureTimeout`), with `timeout`, also while the controller cannot write the node's NodeCache.
+- **At once,** with `refused`, when a container has restarted, the controller's pod key differs from the volume's `compileKey`, the pod has an ephemeral container, or the stored pod no longer passes the conditions above.
+- **At `ContainersReady`, or at once after its request,** with `refused` and `NotOptedIn`, when its namespace is not in the revision's `compileNamespaces` on the node, as on a node without a NodeCache. Placement can list the namespace on a node after the pod is bound there, and the volume mounts once it does.
+- **A pod with the volume and no gate** gets the condition too, at `ContainersReady`, with `skipped` and the condition it failed. It has no effect on its Ready.
+
+The controller removes an entry when its namespace leaves the revision's `compileNamespaces` on the node, when the agent reports its tree `Missing`, when a pod that started from it wrote new files, and when a ninth tree of its namespace, or a new tree on a node that lists 64, is listed, which removes the namespace's entry with the oldest `capturedFrom.at`. It never removes another namespace's entry for it, nor one it listed in the same pass: that capture waits for the next pass. A capture of a namespace with no entry on a full node is not listed, and its result is `refused` with `NodeFull`. A capture whose tree is listed and reported `Missing` gets `refused` with `TreeMissing`. It removes only entries it wrote. Only the leader writes requests, entries and results.
+
+#### The compile cache result
+
+| Result | Meaning |
+|---|---|
+| `hit` | The pod started from a tree and wrote no new file. |
+| `stale` | The pod started from a tree and wrote new files. The entry is removed, and the agent deletes the tree. |
+| `captured` | The pod started empty, and its tree is now listed. |
+| `miss` | The pod started empty, and another pod's tree of the same scope and key was listed first. |
+| `refused` | The controller or the agent refused, or the agent's capture failed, with the reason. |
+| `timeout` | No answer came within the timeout. |
+| `skipped` | The pod could not be captured, with the reason. It had no gate. |
+
+The result is the condition's reason, capitalized (`Captured`), and `compileCache` in the pod's [cold-start report](#how-long-a-pod-took-to-start). The report of a pod with the volume waits for it.
 
 The API server checks the shapes and these rules: `compileNamespaces` is a subset of `authorizedNamespaces`; a namespace holds at most 8 entries on a node; one entry per namespace, service account, revision and pod key; entries, requests and answers never change; an answer's fields match its phase; and `gpu.models` is sorted. It does not check that a name is the hash it claims to be.
 
@@ -178,7 +204,8 @@ When the pod is created, the webhook:
 - sets `MODELWARM_MODEL_PATH` to the mount path, and `HF_HUB_OFFLINE=1` unless the container sets that variable itself. The engine's arguments must point at the path, for example `--model $(MODELWARM_MODEL_PATH)`. The webhook does not change arguments;
 - adds the cache's `placement.nodeSelector` to the pod's, so the pod runs only where the model is placed, and a preferred `nodeAffinity` for nodes whose label says the model is ready. It adds no tolerations: a tainted GPU node needs the pod's own;
 - removes `modelwarm.io/coldstart`, which a pod copied from a running one would bring along;
-- sets the label `modelwarm.io/revision`, so `kubectl get pods -l modelwarm.io/revision=<revision>` lists a revision's pods.
+- sets the label `modelwarm.io/revision`, so `kubectl get pods -l modelwarm.io/revision=<revision>` lists a revision's pods;
+- with the compile cache on and the namespace opted in, adds a private writable [compile cache](#compile-cache) volume to the engine container at `/var/cache/modelwarm`, the variables that point the engine's compile caches into it, and the readiness gate `modelwarm.io/compile-cache` if the pod can be captured.
 
 When no node is ready, the pod starts anyway and waits in `ContainerCreating` until the model is on its node. If the cache is placed on no node the pod fits on, or its node has no room for the model, it waits until that changes: look at the cache's `status.nodes` and the pod's events.
 
@@ -188,6 +215,7 @@ The pod is refused, with the reason in the event of its ReplicaSet or Job, when:
 - the pod's `nodeSelector` contradicts the cache's, the mount path is taken or not absolute, or the pod has another volume named `modelwarm-model` or `modelwarm-compile-cache`;
 - it has a `modelwarm.io` volume, written by hand, of a revision its namespace may not use;
 - it has a `modelwarm.io` volume without `readOnly: true`, and the compile cache is off in the cluster or the namespace has no `ModelCache` of that revision with `compileCache: Capture` and `CompileCache=True`;
+- it has the readiness gate `modelwarm.io/compile-cache` without the label `modelwarm.io/revision`, by which the controller finds the pods whose gates it opens;
 - it has a `modelwarm.io` volume without `readOnly: true` whose `revision` attribute is not a valid revision name, or whose `compileKey` attribute is missing or not `sha256:<64 lowercase hex>`, or it has two such volumes, counting the one the webhook adds. The agent would refuse to mount them, and the pod would wait in `ContainerCreating` for good;
 - no controller replica answers. Pods that use no model never reach the webhook.
 
@@ -207,6 +235,7 @@ When a pod with a model is first Ready, the controller writes the annotation `mo
 | `phaseSeconds` | The same time, split. `scheduling`: until a node was picked. `image-pull`. `init`: init containers. `pod-setup`: the rest until the engine's container started, which includes waiting for the model to be on the node and mounting it. `runtime-import`, `model-download`, `weight-load`, `compile`, `engine-init` and `engine-other`: from the engine's log. `ready-wait`: the rest until Ready. |
 | `notes` | What limits the breakdown, for example that the log could not be read. |
 | `skipped` | Alone, instead of the fields above: why the pod was not measured. |
+| `compileCache` | For a pod with a compile cache volume, with the fields above or with `skipped`: `result`, what became of the volume, and `message`, why. [The results](#the-compile-cache-result). |
 
 - **Engine phases** need a known engine, today vLLM, recognized by `vllm` in the image name. Without them, or with the chart's `coldstart.readLogs: false`, the engine's whole start is in `ready-wait`. The controller reads the first 10 MiB of the log, for at most 15 seconds, and does not try again. A log with none of the engine's markers, as after a change of its log format, gives only `runtime-import` and a note, and the metrics count no other engine phase for that pod.
 - **Skipped pods.** A pod with a container that restarted, and one first seen more than an hour after its engine started, as when the controller was away. Kubernetes keeps only the last start of a container and the last change to Ready, so their numbers would be wrong.

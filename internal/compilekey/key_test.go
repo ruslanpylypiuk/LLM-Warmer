@@ -322,3 +322,33 @@ func TestTreeName(t *testing.T) {
 		seen[got] = tc.name
 	}
 }
+
+func TestVolumeIsTheOneWithTheAttribute(t *testing.T) {
+	p := replica("vllm-0", "kube-api-access-abcde")
+	if v := compilekey.Volume(p); v == nil || v.Name != "modelwarm-compile" {
+		t.Fatalf("Volume = %v, want modelwarm-compile", v)
+	}
+	delete(volume(p, "modelwarm-compile").CSI.VolumeAttributes, compilekey.Attribute)
+	if v := compilekey.Volume(p); v != nil {
+		t.Errorf("a modelwarm.io volume without %s is %s, want none", compilekey.Attribute, v.Name)
+	}
+}
+
+// The webhook and the driver take a read-only modelwarm.io volume for a model volume, whatever its attributes, so it is
+// never the compile cache volume, and the key keeps its mount.
+func TestAReadOnlyVolumeIsNoCompileVolume(t *testing.T) {
+	p := replica("vllm-0", "kube-api-access-abcde")
+	volume(p, "modelwarm-model").CSI.VolumeAttributes[compilekey.Attribute] = "sha256:" + strings.Repeat("2", 64)
+	if v := compilekey.Volume(p); v == nil || v.Name != "modelwarm-compile" {
+		t.Errorf("Volume = %v, want modelwarm-compile", v)
+	}
+	before := podKey(t, p)
+	engine(p).VolumeMounts[0].MountPath = "/models/other"
+	if podKey(t, p) == before {
+		t.Error("the key left out the mount of a read-only volume with the attribute")
+	}
+	delete(volume(p, "modelwarm-compile").CSI.VolumeAttributes, compilekey.Attribute)
+	if v := compilekey.Volume(p); v != nil {
+		t.Errorf("Volume = %s, want none", v.Name)
+	}
+}

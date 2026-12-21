@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -19,7 +18,7 @@ import (
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/coldstart/collect"
 )
 
-func runColdstart(args []string) error {
+func runColdstart(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("coldstart", flag.ContinueOnError)
 	namespace := fs.String("n", "", "namespace (default: from kubeconfig)")
 	container := fs.String("container", "", "container (default: the first that runs a known engine, or the first)")
@@ -61,11 +60,11 @@ func runColdstart(args []string) error {
 		return err
 	}
 	if *output == "json" {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(tl)
 	}
-	printTable(os.Stdout, tl)
+	printTable(stdout, tl)
 	return nil
 }
 

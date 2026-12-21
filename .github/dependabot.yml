@@ -1,7 +1,7 @@
-# Weekly updates, with minor and patch bumps grouped into one PR per ecosystem and major bumps one PR each; the two
-# base images always share one PR. Actions are pinned by commit SHA and base images by digest, and Dependabot moves the
-# pin and its version comment together. A release must be a week old before it is proposed, so a hijacked tag or a
-# malicious publish has time to be caught first; security updates skip the wait.
+# Weekly updates, with minor and patch bumps grouped into one PR per ecosystem and major bumps one PR each; the base
+# images, the e2e's stand-in engine's included, always share one PR. Actions are pinned by commit SHA and base images
+# by digest, and Dependabot moves the pin and its version comment together. A release must be a week old before it is
+# proposed, so a hijacked tag or a malicious publish has time to be caught first; security updates skip the wait.
 version: 2
 updates:
   - package-ecosystem: gomod
@@ -31,7 +31,7 @@ updates:
       include: scope
 
   - package-ecosystem: docker
-    directory: /
+    directories: [/, /hack/e2e/engine]
     schedule:
       interval: weekly
     cooldown:
