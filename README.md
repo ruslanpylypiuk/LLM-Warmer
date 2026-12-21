@@ -211,7 +211,8 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 - [x] **Pod webhook.** One annotation mounts the model and steers the pod to a node that holds it
 - [x] **Metrics.** A cold-start breakdown on every pod with a model, Prometheus metrics, and a Grafana dashboard
 - [x] **MVP proof.** The annotated vLLM Deployment on a GPU: 104 s to Ready, 15 s faster than S3 streaming. Release workflow and quickstart
-- [ ] **Compile cache and image warming.** The next 16 s and 28 s
+- [x] **Compile cache.** Opt-in. Each engine pod gets a private volume, and the agent captures it before the pod takes traffic. A kept cache saved 16 s in the baseline. The built feature has not been measured on a GPU yet
+- [ ] **Image warming.** The next 28 s. Proposed, not built
 - [ ] **Lifecycle and distribution.** Rollout-aware prefetch, autoscaling with a startup taint, GC, peer-to-peer fetch
 
 &nbsp;
@@ -220,12 +221,15 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 
 | Document | What's in it |
 |---|---|
+| [Docs index](docs/README.md) | Every document, with reading paths for a user, an operator and a contributor |
+| [Internals guide](docs/internals/01-concepts.md) | Six pages from the concepts to a code tour, for readers new to CSI and the page cache |
 | [Quickstart](docs/quickstart.md) | From install to a pod that mounts a warm model, gated repos, the S3 mirror, uninstall |
 | [Architecture](docs/ARCHITECTURE.md) | Components, state ownership, flows, failure modes, GPU testbed |
 | [Plan](docs/PLAN.md) | Data shapes, phases, PR landing order and pass marks |
 | [Baseline](docs/baseline.md) | The cold-start measurements and how to rerun them |
 | [Decision 0001](docs/decisions/0001-warm-the-start-path.md) | Why warm the start path on the node, filled from a regional mirror |
 | [Decision 0002](docs/decisions/0002-origin-direct-by-default.md) | Why nodes fetch from Hugging Face by default, and when to turn the mirror on |
+| [Decision 0003](docs/decisions/0003-compile-cache.md) | The compile cache: a private volume per pod, captured by the agent before the pod takes traffic |
 | [API reference](docs/api.md) | Every field of the three CRDs |
 
 &nbsp;
