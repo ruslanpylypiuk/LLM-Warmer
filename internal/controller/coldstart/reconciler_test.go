@@ -578,6 +578,29 @@ func TestAPodWithTheVolumeWaitsForItsResult(t *testing.T) {
 	}
 }
 
+// Anyone who may write a pod's status can set its condition. Only a result the compile reconciler writes, on a pod
+// with the volume, is reported and counted, so a reason written by hand makes no series.
+func TestOnlyACompileCacheResultOfAPodWithTheVolumeCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit []func(*corev1.Pod)
+	}{
+		{"no volume", []func(*corev1.Pod){compiled("Hit", "by hand")}},
+		{"a reason that is no result", []func(*corev1.Pod){withCompileVolume, compiled("Bogus", "by hand")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, modelCache(), vllmPod(tc.edit...))
+			e.mustReconcile()
+			if b := e.breakdown(); b.TotalSeconds != 100 || b.CompileCache != nil {
+				t.Errorf("annotation = %+v, want the start without a compile cache result", b)
+			}
+			if got := e.compileStarts(); got != nil {
+				t.Errorf("compile cache starts = %v, want no series", got)
+			}
+		})
+	}
+}
+
 func TestAnUnmeasuredStartStillReportsItsCompileCacheResult(t *testing.T) {
 	e := newEnv(t, modelCache(), vllmPod(withCompileVolume, compiled("Refused", "ContainerRestarted: container vllm has restarted"),
 		func(p *corev1.Pod) { p.Status.ContainerStatuses[0].RestartCount = 1 }))

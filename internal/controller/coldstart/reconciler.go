@@ -68,9 +68,11 @@ type compileOutcome struct {
 	Message string         `json:"message,omitempty"`
 }
 
+// compileOutcomeOf is nil for a pod without the volume, and for a reason the compile reconciler never writes, which only
+// a hand-written condition has, so that it makes no series.
 func compileOutcomeOf(pod *corev1.Pod) *compileOutcome {
 	r, msg, ok := compile.Recorded(pod)
-	if !ok {
+	if !ok || compilekey.Volume(pod) == nil || !slices.Contains(compile.Results, r) {
 		return nil
 	}
 	return &compileOutcome{Result: r, Message: msg}
@@ -157,7 +159,8 @@ func due(o client.Object) bool {
 	a := pod.Annotations
 	_, done := a[v1alpha1.ColdstartAnnotation]
 	_, ready := coldstart.ReadyAt(pod)
-	return !done && ready && a[v1alpha1.CacheAnnotation] != "" && (compilekey.Volume(pod) == nil || compileOutcomeOf(pod) != nil)
+	_, _, recorded := compile.Recorded(pod)
+	return !done && ready && a[v1alpha1.CacheAnnotation] != "" && (compilekey.Volume(pod) == nil || recorded)
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
