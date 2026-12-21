@@ -427,7 +427,7 @@ func agentPolicy(t *testing.T, objs rendered, name, group, resource string, op a
 
 // The compile cache is off by default. compileCache.enabled turns it on in the webhook and in the agent, which takes the
 // volume's size in bytes. The webhook is called again after another webhook changes a pod, so the pod key it writes
-// stays current.
+// stays current. The controller takes the gate's timeout whether or not the cache is on.
 func TestCompileCache(t *testing.T) {
 	objs := render(t)
 	hooks := each[admissionv1.MutatingWebhookConfiguration](t, objs, "MutatingWebhookConfiguration")
@@ -465,6 +465,17 @@ func TestCompileCache(t *testing.T) {
 		}
 		if got != tc.agent {
 			t.Errorf("%v: the agent's --compile-volume-bytes argument is %q, want %q", tc.sets, got, tc.agent)
+		}
+	}
+	for sets, want := range map[string]string{"": "--compile-capture-timeout=30s", "compileCache.captureTimeout=45s": "--compile-capture-timeout=45s"} {
+		var opts []string
+		if sets != "" {
+			opts = []string{sets}
+		}
+		for _, d := range each[appsv1.Deployment](t, render(t, opts...), "Deployment") {
+			if d.Name == "modelwarm-controller" && !slices.Contains(d.Spec.Template.Spec.Containers[0].Args, want) {
+				t.Errorf("%q: controller args %q, want %s", sets, d.Spec.Template.Spec.Containers[0].Args, want)
+			}
 		}
 	}
 }

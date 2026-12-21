@@ -180,7 +180,7 @@ make race       # unit tests under the race detector
 make lint       # golangci-lint v2.16 (install it first)
 make vuln       # known vulnerabilities our code can reach
 make secrets    # leaked credentials and AWS account IDs in the branch's history
-make e2e        # one annotation to a mounted model and its cold-start report, on a cluster with the chart installed (stops its controller for a moment)
+make e2e        # one annotation to a mounted model and its cold-start report, on a cluster with the chart installed (stops its controller and agent for a moment)
 make crdcheck   # valid and invalid objects against a real API server (uses your kubeconfig)
 ```
 

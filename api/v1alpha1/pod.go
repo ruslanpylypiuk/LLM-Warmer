@@ -11,6 +11,10 @@ const (
 	// ColdstartAnnotation is the JSON breakdown of the pod's cold start, or why there is none. The controller writes it
 	// once, when the pod is first Ready.
 	ColdstartAnnotation = "modelwarm.io/coldstart"
+	// CompileCacheGate is the readiness gate the webhook adds to a pod whose compile cache volume can be captured, and
+	// the type of the pod condition the controller sets True once it has the pod's compile cache result, with the
+	// result as the reason. A pod with the volume and no gate gets the condition too, with the result Skipped.
+	CompileCacheGate = "modelwarm.io/compile-cache"
 
 	// CSIDriver is the driver of a model volume, and CSIRevisionAttribute the volume attribute that names its ModelRevision.
 	CSIDriver            = "modelwarm.io"
