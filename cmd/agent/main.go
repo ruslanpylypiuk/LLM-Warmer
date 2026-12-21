@@ -70,29 +70,40 @@ func main() {
 		}
 		return
 	}
-	// --kubeconfig is registered by controller-runtime; without it the in-cluster config or $KUBECONFIG is used.
-	var o options
-	flag.StringVar(&o.healthAddr, "health-addr", ":8081", "address for /healthz and /readyz")
-	flag.StringVar(&o.metricsAddr, "metrics-addr", ":8080", "address for /metrics, over plain HTTP; 0 turns it off")
-	flag.StringVar(&o.storeDir, "store-dir", "/var/lib/modelwarm", "node store root")
-	flag.StringVar(&o.nodeName, "node-name", os.Getenv("NODE_NAME"), "this node's name, which is also its NodeCache's name")
-	flag.IntVar(&o.workers, "workers", store.DefaultWorkers, "concurrent range reads from the mirror or Hugging Face, across all revisions")
-	flag.StringVar(&o.hfEndpoint, "hf-endpoint", hf.DefaultBaseURL, "Hugging Face endpoint, such as an in-house proxy of the Hub")
-	flag.StringVar(&o.csiSocket, "csi-socket", "/csi/csi.sock", "unix socket the CSI node plugin listens on")
-	flag.StringVar(&o.kubeletDir, "kubelet-dir", "/var/lib/kubelet", "the kubelet's root dir, mounted at the same path in the agent")
-	flag.StringVar(&o.warmImage, "warm-image", "", "agent image that reader pods run to warm a mounted revision; empty turns warming off")
-	flag.StringVar(&o.storeHostDir, "store-host-dir", "", "--store-dir as a path on the node, which reader pods mount; required with --warm-image")
-	flag.Int64Var(&o.compileVolumeBytes, "compile-volume-bytes", 0, "size of each pod's compile cache volume, a cap the kernel enforces; 0 refuses every compile cache volume")
-	flag.IntVar(&o.diskFloorPercent, "disk-floor-percent", store.DefaultFloorPercent, "share of the store's filesystem, 0 to 100, that the agent keeps free: it starts no fetch that would take the free space below it. Keep it below the controller's --disk-reserve-percent, or 0, which lets fetches take every free byte")
-	flag.StringVar(&o.namespace, "namespace", "", "namespace that holds the reader pods and the credentials Secrets its NodeCache names. The agent may create pods there, so it must not be the controller's")
-	flag.Parse()
-	if err := run(o); err != nil {
+	o, err := parseFlags(flag.CommandLine, os.Args[1:], os.Getenv)
+	if err == nil {
+		err = run(o)
+	}
+	if err != nil {
 		slog.Error("agent exited", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(o options) error {
+// parseFlags reads the agent's flags from args into options. getenv supplies the defaults that come from the pod's
+// environment.
+func parseFlags(fs *flag.FlagSet, args []string, getenv func(string) string) (options, error) {
+	// --kubeconfig is registered by controller-runtime; without it the in-cluster config or $KUBECONFIG is used.
+	var o options
+	fs.StringVar(&o.healthAddr, "health-addr", ":8081", "address for /healthz and /readyz")
+	fs.StringVar(&o.metricsAddr, "metrics-addr", ":8080", "address for /metrics, over plain HTTP; 0 turns it off")
+	fs.StringVar(&o.storeDir, "store-dir", "/var/lib/modelwarm", "node store root")
+	fs.StringVar(&o.nodeName, "node-name", getenv("NODE_NAME"), "this node's name, which is also its NodeCache's name")
+	fs.IntVar(&o.workers, "workers", store.DefaultWorkers, "concurrent range reads from the mirror or Hugging Face, across all revisions")
+	fs.StringVar(&o.hfEndpoint, "hf-endpoint", hf.DefaultBaseURL, "Hugging Face endpoint, such as an in-house proxy of the Hub")
+	fs.StringVar(&o.csiSocket, "csi-socket", "/csi/csi.sock", "unix socket the CSI node plugin listens on")
+	fs.StringVar(&o.kubeletDir, "kubelet-dir", "/var/lib/kubelet", "the kubelet's root dir, mounted at the same path in the agent")
+	fs.StringVar(&o.warmImage, "warm-image", "", "agent image that reader pods run to warm a mounted revision; empty turns warming off")
+	fs.StringVar(&o.storeHostDir, "store-host-dir", "", "--store-dir as a path on the node, which reader pods mount; required with --warm-image")
+	fs.Int64Var(&o.compileVolumeBytes, "compile-volume-bytes", 0, "size of each pod's compile cache volume, a cap the kernel enforces; 0 refuses every compile cache volume")
+	fs.IntVar(&o.diskFloorPercent, "disk-floor-percent", store.DefaultFloorPercent, "share of the store's filesystem, 0 to 100, that the agent keeps free: it starts no fetch that would take the free space below it. Keep it below the controller's --disk-reserve-percent, or 0, which lets fetches take every free byte")
+	fs.StringVar(&o.namespace, "namespace", "", "namespace that holds the reader pods and the credentials Secrets its NodeCache names. The agent may create pods there, so it must not be the controller's")
+	err := fs.Parse(args)
+	return o, err
+}
+
+// validate refuses options the agent cannot run with, before it touches the node.
+func (o options) validate() error {
 	if o.nodeName == "" {
 		return errors.New("--node-name or $NODE_NAME is required")
 	}
@@ -104,6 +115,13 @@ func run(o options) error {
 	}
 	if o.compileVolumeBytes != 0 && o.compileVolumeBytes < minCompileVolumeBytes {
 		return fmt.Errorf("--compile-volume-bytes must be 0 or at least %d", minCompileVolumeBytes)
+	}
+	return nil
+}
+
+func run(o options) error {
+	if err := o.validate(); err != nil {
+		return err
 	}
 	st, err := store.OpenWith(o.storeDir, store.Options{FloorPercent: o.diskFloorPercent})
 	if err != nil {

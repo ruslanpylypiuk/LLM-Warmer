@@ -31,6 +31,8 @@ import (
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/coldstart"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/coldstart/collect"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/compilekey"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/compile"
 )
 
 const (
@@ -50,11 +52,30 @@ type breakdown struct {
 	TotalSeconds float64                     `json:"totalSeconds"`
 	PhaseSeconds map[coldstart.Phase]float64 `json:"phaseSeconds"`
 	Notes        []string                    `json:"notes,omitempty"`
+	CompileCache *compileOutcome             `json:"compileCache,omitempty"`
 }
 
 // skipped is the annotation of a pod that was not, so that it is not looked at again.
 type skipped struct {
-	Reason string `json:"skipped"`
+	Reason       string          `json:"skipped"`
+	CompileCache *compileOutcome `json:"compileCache,omitempty"`
+}
+
+// compileOutcome is what became of the pod's compile cache volume, as the compile reconciler recorded it in the pod's
+// condition. Only a pod with the volume has one.
+type compileOutcome struct {
+	Result  compile.Result `json:"result"`
+	Message string         `json:"message,omitempty"`
+}
+
+// compileOutcomeOf is nil for a pod without the volume, and for a reason the compile reconciler never writes, which only
+// a hand-written condition has, so that it makes no series.
+func compileOutcomeOf(pod *corev1.Pod) *compileOutcome {
+	r, msg, ok := compile.Recorded(pod)
+	if !ok || compilekey.Volume(pod) == nil || !slices.Contains(compile.Results, r) {
+		return nil
+	}
+	return &compileOutcome{Result: r, Message: msg}
 }
 
 // Reconciler writes each pod's breakdown. coldstart.Build does the arithmetic.
@@ -69,6 +90,7 @@ type Reconciler struct {
 	// cache is deleted could bring the series back for good.
 	series        sync.Mutex
 	phases, total *prometheus.HistogramVec
+	compileStarts *prometheus.CounterVec
 }
 
 // New returns a Reconciler with its histograms registered on reg. Without readLogs it never reads a pod's log, and
@@ -86,6 +108,10 @@ func New(c client.Client, kube kubernetes.Interface, readLogs bool, now func() t
 			Help:    "Time from the creation of each pod that uses a ModelCache until it was Ready.",
 			Buckets: buckets,
 		}, []string{"namespace", "cache"}),
+		compileStarts: promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
+			Name: "modelwarm_compile_cache_starts_total",
+			Help: "Pods with a compile cache volume that became Ready, by what became of the volume: hit, stale, captured, miss, refused, timeout or skipped.",
+		}, []string{"namespace", "cache", "result"}),
 	}
 }
 
@@ -118,15 +144,23 @@ func trim(o any) (any, error) {
 	for _, c := range p.Spec.Containers {
 		out.Spec.Containers = append(out.Spec.Containers, corev1.Container{Name: c.Name, Image: c.Image})
 	}
+	// The compile reconciler's watch maps a pod with the volume to its node.
+	if v := compilekey.Volume(p); v != nil {
+		out.Spec.Volumes = []corev1.Volume{*v}
+	}
 	return out, nil
 }
 
-// due reports whether pod still needs a report and can have one.
+// due reports whether pod still needs a report and can have one. A pod with a compile cache volume also waits for its
+// compile cache result. A gated pod has it before it is Ready, and the compile reconciler records the result of a pod
+// without the gate when its containers are ready, which can be after.
 func due(o client.Object) bool {
-	a := o.GetAnnotations()
+	pod := o.(*corev1.Pod)
+	a := pod.Annotations
 	_, done := a[v1alpha1.ColdstartAnnotation]
-	_, ready := coldstart.ReadyAt(o.(*corev1.Pod))
-	return !done && ready && a[v1alpha1.CacheAnnotation] != ""
+	_, ready := coldstart.ReadyAt(pod)
+	_, _, recorded := compile.Recorded(pod)
+	return !done && ready && a[v1alpha1.CacheAnnotation] != "" && (compilekey.Volume(pod) == nil || recorded)
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -150,10 +184,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if !due(&pod) {
 		return ctrl.Result{}, nil
 	}
-	cache := pod.Annotations[v1alpha1.CacheAnnotation]
+	cache := types.NamespacedName{Namespace: pod.Namespace, Name: pod.Annotations[v1alpha1.CacheAnnotation]}
+	compiled := compileOutcomeOf(&pod)
 	container, engine := coldstart.PickEngine(&pod, "")
 	if why := unmeasurable(&pod, container, r.now()); why != "" {
-		return ctrl.Result{}, r.skip(ctx, &pod, why)
+		return ctrl.Result{}, r.skip(ctx, &pod, cache, why, compiled)
 	}
 	in := coldstart.Input{Pod: pod, Container: container}
 	var err error
@@ -172,9 +207,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	tl, err := coldstart.Build(in)
 	if err != nil {
-		return ctrl.Result{}, r.skip(ctx, &pod, err.Error())
+		return ctrl.Result{}, r.skip(ctx, &pod, cache, err.Error(), compiled)
 	}
-	b := breakdown{TotalSeconds: seconds(tl.Total), PhaseSeconds: map[coldstart.Phase]float64{}, Notes: append(notes, tl.Notes...)}
+	b := breakdown{TotalSeconds: seconds(tl.Total), PhaseSeconds: map[coldstart.Phase]float64{}, Notes: append(notes, tl.Notes...),
+		CompileCache: compiled}
 	phases := map[coldstart.Phase]time.Duration{}
 	for _, p := range tl.Phases {
 		phases[p.Phase] += p.Duration
@@ -185,15 +221,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.annotate(ctx, &pod, b); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	log.FromContext(ctx).Info("cold start", "cache", cache, "node", tl.Node, "totalSeconds", b.TotalSeconds, "phaseSeconds", b.PhaseSeconds)
-	return ctrl.Result{}, r.observe(ctx, types.NamespacedName{Namespace: pod.Namespace, Name: cache}, b)
+	log.FromContext(ctx).Info("cold start", "cache", cache.Name, "node", tl.Node, "totalSeconds", b.TotalSeconds, "phaseSeconds", b.PhaseSeconds)
+	return ctrl.Result{}, r.observe(ctx, cache, &b, compiled)
 }
 
-func (r *Reconciler) observe(ctx context.Context, cache types.NamespacedName, b breakdown) error {
+// observe adds a measured pod's breakdown b, and the result of its compile cache volume, to the cache's series.
+func (r *Reconciler) observe(ctx context.Context, cache types.NamespacedName, b *breakdown, compiled *compileOutcome) error {
 	r.series.Lock()
 	defer r.series.Unlock()
 	if err := r.client.Get(ctx, cache, &v1alpha1.ModelCache{}); err != nil {
 		return client.IgnoreNotFound(err)
+	}
+	if compiled != nil {
+		r.compileStarts.WithLabelValues(cache.Namespace, cache.Name, string(compiled.Result)).Inc()
+	}
+	if b == nil {
+		return nil
 	}
 	seconds := maps.Clone(b.PhaseSeconds)
 	if slices.ContainsFunc(coldstart.MarkerPhases, func(p coldstart.Phase) bool { _, ok := seconds[p]; return ok }) {
@@ -214,12 +257,14 @@ func (r *Reconciler) observe(ctx context.Context, cache types.NamespacedName, b 
 func (r *Reconciler) syncSeries(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	r.series.Lock()
 	defer r.series.Unlock()
-	err := r.client.Get(ctx, req.NamespacedName, &v1alpha1.ModelCache{})
+	var cache v1alpha1.ModelCache
+	err := r.client.Get(ctx, req.NamespacedName, &cache)
 	switch {
 	case apierrors.IsNotFound(err):
 		of := prometheus.Labels{"namespace": req.Namespace, "cache": req.Name}
 		r.phases.DeletePartialMatch(of)
 		r.total.DeletePartialMatch(of)
+		r.compileStarts.DeletePartialMatch(of)
 		return ctrl.Result{}, nil
 	case err != nil:
 		return ctrl.Result{}, err
@@ -228,6 +273,11 @@ func (r *Reconciler) syncSeries(ctx context.Context, req ctrl.Request) (ctrl.Res
 		r.phases.WithLabelValues(string(p), req.Namespace, req.Name)
 	}
 	r.total.WithLabelValues(req.Namespace, req.Name)
+	if cache.Spec.CompileCache == v1alpha1.CompileCacheCapture {
+		for _, res := range compile.Results {
+			r.compileStarts.WithLabelValues(req.Namespace, req.Name, string(res))
+		}
+	}
 	return ctrl.Result{}, nil
 }
 
@@ -243,9 +293,12 @@ func (r *Reconciler) logs(ctx context.Context, pod *corev1.Pod, container string
 	return collect.Logs(ctx, r.kube, pod, container)
 }
 
-func (r *Reconciler) skip(ctx context.Context, pod *corev1.Pod, why string) error {
+func (r *Reconciler) skip(ctx context.Context, pod *corev1.Pod, cache types.NamespacedName, why string, compiled *compileOutcome) error {
 	log.FromContext(ctx).Info("cold start not measured", "reason", why)
-	return client.IgnoreNotFound(r.annotate(ctx, pod, skipped{Reason: why}))
+	if err := r.annotate(ctx, pod, skipped{Reason: why, CompileCache: compiled}); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	return r.observe(ctx, cache, nil, compiled)
 }
 
 // annotate goes through pods/status, which takes metadata but no spec: with patch on pods the controller could change

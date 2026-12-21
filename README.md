@@ -180,7 +180,7 @@ make race       # unit tests under the race detector
 make lint       # golangci-lint v2.16 (install it first)
 make vuln       # known vulnerabilities our code can reach
 make secrets    # leaked credentials and AWS account IDs in the branch's history
-make e2e        # one annotation to a mounted model and its cold-start report, on a cluster with the chart installed (stops its controller for a moment)
+make e2e        # one annotation to a mounted model and its cold-start report, on a cluster with the chart installed (stops its controller and agent for a moment)
 make crdcheck   # valid and invalid objects against a real API server (uses your kubeconfig)
 ```
 
@@ -227,6 +227,12 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 | [Decision 0001](docs/decisions/0001-warm-the-start-path.md) | Why warm the start path on the node, filled from a regional mirror |
 | [Decision 0002](docs/decisions/0002-origin-direct-by-default.md) | Why nodes fetch from Hugging Face by default, and when to turn the mirror on |
 | [API reference](docs/api.md) | Every field of the three CRDs |
+
+&nbsp;
+
+### How it is built
+
+The code is written with the help of AI coding tools, Claude and Antigravity. A person designs the architecture: every design decision in [docs/decisions](docs/decisions) is the author's. Every change is reviewed by hand, and also by other models acting as judges, before it merges, and has to pass the same CI as any other change.
 
 &nbsp;
 
