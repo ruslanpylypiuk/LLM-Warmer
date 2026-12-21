@@ -24,6 +24,8 @@ import (
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/coldstart"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/compilekey"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/controller/compile"
 )
 
 var t0 = time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
@@ -167,6 +169,9 @@ func (e *env) observed() (count map[string]uint64, sum map[string]float64) {
 		e.t.Fatal(err)
 	}
 	for _, mf := range mfs {
+		if mf.GetName() == "modelwarm_compile_cache_starts_total" {
+			continue
+		}
 		for _, m := range mf.Metric {
 			phase := "total"
 			if mf.GetName() == "modelwarm_coldstart_phase_seconds" {
@@ -490,5 +495,131 @@ func TestDeletedCacheStaysGoneDuringAReport(t *testing.T) {
 	}
 	if count, _ := e.observed(); count != nil {
 		t.Errorf("series %v of a deleted cache", count)
+	}
+}
+
+// withCompileVolume gives the pod the compile cache volume the webhook adds.
+func withCompileVolume(p *corev1.Pod) {
+	p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "modelwarm-compile-cache", VolumeSource: corev1.VolumeSource{CSI: &corev1.CSIVolumeSource{
+		Driver: v1alpha1.CSIDriver, VolumeAttributes: map[string]string{v1alpha1.CSIRevisionAttribute: "r1", compilekey.Attribute: "sha256:" + strings.Repeat("1", 64)},
+	}}})
+}
+
+// compiled records the compile cache result as the compile reconciler does.
+func compiled(reason, message string) func(*corev1.Pod) {
+	return func(p *corev1.Pod) {
+		p.Status.Conditions = append(p.Status.Conditions, corev1.PodCondition{
+			Type: v1alpha1.CompileCacheGate, Status: corev1.ConditionTrue, Reason: reason, Message: message, LastTransitionTime: at(99),
+		})
+	}
+}
+
+// compileStarts is what modelwarm_compile_cache_starts_total counts for qwen, by result. Nil means no series.
+func (e *env) compileStarts() map[string]float64 {
+	e.t.Helper()
+	mfs, err := e.reg.Gather()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var out map[string]float64
+	for _, mf := range mfs {
+		if mf.GetName() != "modelwarm_compile_cache_starts_total" {
+			continue
+		}
+		for _, m := range mf.Metric {
+			if label(m, "namespace") != "team-a" || label(m, "cache") != "qwen" {
+				e.t.Errorf("%s has series %v", mf.GetName(), m.Label)
+			}
+			if out == nil {
+				out = map[string]float64{}
+			}
+			out[label(m, "result")] = m.Counter.GetValue()
+		}
+	}
+	return out
+}
+
+func TestTheCompileCacheResultIsReportedWithTheStart(t *testing.T) {
+	e := newEnv(t, modelCache(), vllmPod(withCompileVolume, compiled("Captured", "listed tree cc-1")))
+	e.mustReconcile()
+	if b := e.breakdown(); b.TotalSeconds != 100 || b.CompileCache == nil || *b.CompileCache != (compileOutcome{Result: compile.Captured, Message: "listed tree cc-1"}) {
+		t.Errorf("annotation = %+v, want the start and the captured result", b)
+	}
+	if got := e.compileStarts(); len(got) != 1 || got["captured"] != 1 {
+		t.Errorf("compile cache starts = %v, want one captured", got)
+	}
+	e.mustReconcile()
+	if got := e.compileStarts(); got["captured"] != 1 {
+		t.Errorf("compile cache starts = %v after a second pass, want one", got)
+	}
+}
+
+// A pod without the gate can be Ready before the compile reconciler records Skipped.
+func TestAPodWithTheVolumeWaitsForItsResult(t *testing.T) {
+	e := newEnv(t, modelCache(), vllmPod(withCompileVolume))
+	if due(e.pod()) {
+		t.Error("due before the compile cache result, from the pod as the informer holds it")
+	}
+	e.mustReconcile()
+	if v, ok := e.pod().Annotations[v1alpha1.ColdstartAnnotation]; ok {
+		t.Fatalf("annotation %q before the compile cache result", v)
+	}
+	p := e.pod()
+	compiled("Skipped", "ImageNotPinned: a tag")(p)
+	if err := e.c.Status().Update(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	e.mustReconcile()
+	if b := e.breakdown(); b.CompileCache == nil || b.CompileCache.Result != compile.Skipped || b.CompileCache.Message != "ImageNotPinned: a tag" {
+		t.Errorf("annotation = %+v, want skipped with its reason", b)
+	}
+	if got := e.compileStarts(); got["skipped"] != 1 {
+		t.Errorf("compile cache starts = %v, want one skipped", got)
+	}
+}
+
+func TestAnUnmeasuredStartStillReportsItsCompileCacheResult(t *testing.T) {
+	e := newEnv(t, modelCache(), vllmPod(withCompileVolume, compiled("Refused", "ContainerRestarted: container vllm has restarted"),
+		func(p *corev1.Pod) { p.Status.ContainerStatuses[0].RestartCount = 1 }))
+	e.mustReconcile()
+	var got skipped
+	if err := json.Unmarshal([]byte(e.pod().Annotations[v1alpha1.ColdstartAnnotation]), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Reason == "" || got.CompileCache == nil || got.CompileCache.Result != compile.Refused {
+		t.Errorf("annotation = %+v, want skipped and refused", got)
+	}
+	if starts := e.compileStarts(); starts["refused"] != 1 {
+		t.Errorf("compile cache starts = %v, want one refused", starts)
+	}
+}
+
+func TestCompileSeriesFollowACacheThatCaptures(t *testing.T) {
+	capture := modelCache()
+	capture.Spec.CompileCache = v1alpha1.CompileCacheCapture
+	e := newEnv(t, capture)
+	key := ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "team-a", Name: "qwen"}}
+	if _, err := e.r.syncSeries(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.compileStarts(); len(got) != len(compile.Results) {
+		t.Errorf("series %v, want every result at zero", got)
+	}
+	if err := e.c.Delete(t.Context(), capture); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.r.syncSeries(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.compileStarts(); got != nil {
+		t.Errorf("a deleted cache left series %v", got)
+	}
+
+	plain := newEnv(t, modelCache())
+	if _, err := plain.r.syncSeries(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	if got := plain.compileStarts(); got != nil {
+		t.Errorf("a cache that does not capture has series %v", got)
 	}
 }
