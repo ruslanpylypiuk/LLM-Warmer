@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -116,9 +117,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	p := decide(req.Name, nc, pods, r.Timeout, now)
 
 	logger := log.FromContext(ctx)
-	// The spec first: a result is recorded only once the entry it reports is listed.
+	// The spec first: a result is recorded only once the entry it reports is listed. Most passes, on a pod's update,
+	// change neither list, and write nothing.
 	var applyErr error
-	if nc != nil {
+	if nc != nil && !unchanged(nc.Spec, p) {
 		if applyErr = r.Client.Apply(ctx, nodeCacheApply(nc.Name, p), client.FieldOwner(FieldManager), client.ForceOwnership); applyErr == nil {
 			logChanges(logger, nc, p)
 		}
@@ -197,6 +199,11 @@ func view(pod *corev1.Pod) (volumePod, bool) {
 		v.Ephemeral = pod.Spec.EphemeralContainers[0].Name
 	}
 	return v, true
+}
+
+// unchanged reports whether p plans the two lists spec has.
+func unchanged(spec v1alpha1.NodeCacheSpec, p plan) bool {
+	return equality.Semantic.DeepEqual(spec.Captures, p.captures) && equality.Semantic.DeepEqual(spec.CompileCaches, p.entries)
 }
 
 // nodeCacheApply holds the two lists, whole: an empty list states that the compile reconciler lists nothing there, so

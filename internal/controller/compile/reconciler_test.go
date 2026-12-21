@@ -192,6 +192,25 @@ func TestAGateOpensOnceWithTheAnswer(t *testing.T) {
 	}
 }
 
+// A pass that plans the lists the node has writes nothing, whether nothing is due yet or all is settled.
+func TestAPassThatChangesNothingWritesNothing(t *testing.T) {
+	e := newEnv(t, nc(), stored("p", func(p *corev1.Pod) { p.Status.Conditions = nil }))
+	e.mustReconcile()
+	if len(e.writes) != 0 {
+		t.Errorf("writes = %v before ContainersReady, want none", e.writes)
+	}
+
+	e = newEnv(t, nc(), stored("p"))
+	e.mustReconcile()
+	e.agentAnswers()
+	e.mustReconcile()
+	e.mustReconcile()
+	e.mustReconcile()
+	if len(e.writes) != 0 {
+		t.Errorf("writes = %v on a settled node, want none", e.writes)
+	}
+}
+
 func TestNoResultBeforeItsEntryIsListed(t *testing.T) {
 	e := newEnv(t, nc(asked("p"), answer(storedTree("p"))), stored("p"))
 	e.applyErr = errors.New("conflict")
