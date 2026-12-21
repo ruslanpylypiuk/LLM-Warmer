@@ -141,9 +141,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if o.disk, err = r.store.Scan(); err != nil {
 		return ctrl.Result{}, err
 	}
-	if o.capacity, o.free, err = r.store.Usage(); err != nil {
+	u, err := r.store.Usage()
+	if err != nil {
 		return ctrl.Result{}, err
 	}
+	o.capacity, o.free = u.Capacity, u.Free
 	if o.reserved, err = r.store.Reserved(); err != nil {
 		return ctrl.Result{}, err
 	}

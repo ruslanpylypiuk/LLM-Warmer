@@ -589,12 +589,55 @@ func TestReservedIsWhatPartialDownloadsHoldBeyondTheirFinishedChunks(t *testing.
 
 func TestUsage(t *testing.T) {
 	s := open(t, t.TempDir())
-	capacity, free, err := s.Usage()
+	u, err := s.Usage()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if capacity <= 0 || free <= 0 || free > capacity {
-		t.Errorf("Usage = %d capacity, %d free; want 0 < free <= capacity", capacity, free)
+	if u.Capacity <= 0 || u.Free <= 0 || u.Free > u.Capacity || u.Floor != 0 {
+		t.Errorf("Usage = %+v; want 0 < free <= capacity, and no floor", u)
+	}
+}
+
+// fakeDisk is a filesystem's size and free space as a test sets them. The store's own writes do not change them.
+type fakeDisk struct {
+	mu             sync.Mutex
+	capacity, free int64
+}
+
+func (d *fakeDisk) statfs() (int64, int64, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.capacity, d.free, nil
+}
+
+func (d *fakeDisk) setFree(n int64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.free = n
+}
+
+func openOn(t *testing.T, root string, d *fakeDisk, floorPercent int) *Store {
+	t.Helper()
+	s, err := OpenWith(root, Options{FloorPercent: floorPercent, Statfs: d.statfs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func TestUsageHasTheFloor(t *testing.T) {
+	s := openOn(t, t.TempDir(), &fakeDisk{capacity: 1000, free: 600}, 15)
+	if u, err := s.Usage(); err != nil || u != (Usage{Capacity: 1000, Free: 600, Floor: 150}) {
+		t.Errorf("Usage = %+v, %v; want 1000 capacity, 600 free, and a floor of 150", u, err)
+	}
+}
+
+func TestOpenRefusesAFloorOutsidePercent(t *testing.T) {
+	for _, pct := range []int{-1, 101} {
+		if _, err := OpenWith(t.TempDir(), Options{FloorPercent: pct}); err == nil {
+			t.Errorf("OpenWith a floor of %d percent succeeded", pct)
+		}
 	}
 }
 
@@ -610,5 +653,116 @@ func TestOpenRefusesTmpOnAnotherFilesystem(t *testing.T) {
 	}
 	if _, err := Open(root); !errors.Is(err, ErrCrossDevice) {
 		t.Fatalf("Open with tmp on another filesystem: err = %v, want ErrCrossDevice", err)
+	}
+}
+
+// A fetch starts no file that would take the free space below the floor, so one that something else crowds out stops
+// before its next file and takes no more disk. Once the space is back, it resumes where it stopped.
+func TestEnsureStopsAtTheFloorAndResumes(t *testing.T) {
+	src := t.TempDir()
+	files := map[string][]byte{"a.bin": randBytes(1, 3*testChunk), "b.bin": randBytes(2, 3*testChunk), "c.bin": randBytes(3, testChunk)}
+	m := writeSource(t, src, files)
+	// A floor of 150 chunks, which each file clears with 600 free and none with 150.
+	disk := &fakeDisk{capacity: 1000 * testChunk, free: 600 * testChunk}
+	s := openOn(t, t.TempDir(), disk, 15)
+	crowd := &countingSource{src: dir.New(src), fail: func(f manifest.File, off int64) error {
+		if f.Path == "a.bin" && off == 0 {
+			disk.setFree(150 * testChunk)
+		}
+		return nil
+	}}
+	o := opts()
+	o.Workers = 1
+	if err := s.Ensure(context.Background(), rev(t, "r1"), m, crowd, o); !errors.Is(err, ErrBelowFloor) {
+		t.Fatalf("Ensure = %v, want ErrBelowFloor", err)
+	}
+	for _, f := range m.Files() {
+		_, inBlobs := os.Lstat(s.blobPath(f.Digest))
+		_, inTmp := os.Lstat(s.tmpDir(f.Digest))
+		if started := inBlobs == nil || inTmp == nil; started != (f.Path == "a.bin") {
+			t.Errorf("%s started = %v; want only a.bin, the file before the disk filled", f.Path, started)
+		}
+	}
+
+	disk.setFree(600 * testChunk)
+	cs := &countingSource{src: dir.New(src)}
+	if err := s.Ensure(context.Background(), rev(t, "r1"), m, cs, o); err != nil {
+		t.Fatal(err)
+	}
+	assertRevision(t, s, rev(t, "r1"), files)
+	for _, r := range cs.reads {
+		if r.path == "a.bin" {
+			t.Errorf("resumed fetch read a.bin at %d, which the first fetch finished", r.off)
+		}
+	}
+}
+
+// heldSource answers no read until the fetch is cancelled.
+type heldSource struct{}
+
+func (heldSource) Open(ctx context.Context, _ manifest.File, _, _ int64) (io.ReadCloser, error) {
+	<-ctx.Done()
+	return nil, context.Cause(ctx)
+}
+
+// Files that start together see each other's space: with room above the floor for one of two, one starts.
+func TestFilesStartedTogetherStayAboveTheFloor(t *testing.T) {
+	files := map[string][]byte{"a.bin": randBytes(4, 2*testChunk), "b.bin": randBytes(5, 2*testChunk)}
+	m := manifestOf(t, files)
+	root := t.TempDir()
+	// A floor of 15 chunks and 18 free, less what the store preallocates, as on a real disk.
+	free := func() int64 {
+		n, err := treeBytes(filepath.Join(root, "tmp"))
+		if err != nil {
+			t.Error(err)
+		}
+		return 18*testChunk - n
+	}
+	s, err := OpenWith(root, Options{FloorPercent: 15, Statfs: func() (int64, int64, error) { return 100 * testChunk, free(), nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	o := opts()
+	o.Workers = 2
+	// Without a refusal nothing ends the fetch but the deadline.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := s.Ensure(ctx, rev(t, "r1"), m, heldSource{}, o); !errors.Is(err, ErrBelowFloor) {
+		t.Fatalf("Ensure = %v, want ErrBelowFloor", err)
+	}
+	if got := free(); got != 16*testChunk {
+		t.Errorf("free = %d chunks, want 16: one file started and the other refused", got/testChunk)
+	}
+}
+
+func TestUnallocatedCountsBlobsNotStarted(t *testing.T) {
+	src := t.TempDir()
+	shared := randBytes(6, 2*testChunk)
+	files := map[string][]byte{"a.bin": randBytes(7, 3*testChunk), "b.bin": shared, "copy/b.bin": shared, "c.bin": randBytes(8, testChunk)}
+	m := writeSource(t, src, files)
+	s := open(t, t.TempDir())
+	if n, err := s.Unallocated(m); err != nil || n != 6*testChunk {
+		t.Errorf("Unallocated of a new revision = %d, %v; want %d, each blob once", n, err, 6*testChunk)
+	}
+	// A revision of a.bin alone fails after its first chunk, which leaves a.bin started.
+	failing := &countingSource{src: dir.New(src), fail: func(_ manifest.File, off int64) error {
+		if off > 0 {
+			return errors.New("injected")
+		}
+		return nil
+	}}
+	onlyA := manifestOf(t, map[string][]byte{"a.bin": files["a.bin"]})
+	if err := s.Ensure(context.Background(), rev(t, "r0"), onlyA, failing, opts()); err == nil {
+		t.Fatal("Ensure succeeded, want the second chunk to fail")
+	}
+	if n, err := s.Unallocated(m); err != nil || n != 3*testChunk {
+		t.Errorf("Unallocated with a.bin started = %d, %v; want %d, b.bin and c.bin", n, err, 3*testChunk)
+	}
+	if err := s.Ensure(context.Background(), rev(t, "r1"), m, dir.New(src), opts()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Unallocated(m); err != nil || n != 0 {
+		t.Errorf("Unallocated of a complete revision = %d, %v; want 0", n, err)
 	}
 }
