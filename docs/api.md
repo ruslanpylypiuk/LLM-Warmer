@@ -112,7 +112,7 @@ Placement creates a node's NodeCache when it first places a revision there, with
 | `compileCaches[].namespace`, `.serviceAccount`, `.revision`, `.podKey` | required | The key of the pod it was captured from, as in `captures[]`. The agent copies the tree only into a pod with the same key on a node whose GPU models and driver give the same name. |
 | `compileCaches[].manifestDigest` | `sha256:<64 hex>`, required | The digest of the tree's canonical file list. |
 | `compileCaches[].files`, `.bytes` | 1 to 4096 files, at least 1 byte, required | The tree's size. |
-| `compileCaches[].capturedFrom` | `{pod, at}`, required | The pod the tree was captured from, in the entry's namespace, and when the entry was listed. A ninth tree of a namespace replaces the one with the oldest `at`. |
+| `compileCaches[].capturedFrom` | `{pod, at}`, required | The pod the tree was captured from, in the entry's namespace, and when the entry was listed. A ninth tree of a namespace, or a new tree on a node that lists 64, replaces the namespace's entry with the oldest `at`. |
 
 ### status
 
@@ -158,11 +158,12 @@ The volume is a filesystem of the pod's own: ext4 without a journal, in a sparse
 The webhook adds the readiness gate `modelwarm.io/compile-cache` to a pod with the volume that can be captured: its engine container's image holds a digest, it has a `readinessProbe`, no other container mounts the volume, and the pod sets neither `shareProcessNamespace` nor `hostPID`. When the API server reinvokes the webhook and that no longer holds, the webhook removes the gate again. A pod with the gate is not Ready until the controller sets the condition of that type True, which it does once for each pod with the volume, with the result as the condition's reason and why as its message:
 
 - **With an answer.** Once `ContainersReady` is True, the controller writes a request with the pod's UID, namespace, service account, revision, and the pod key it computes from the stored pod. It records the result once the agent answers, and, for a capture, once the tree is in `compileCaches`. A later pass drops the request. A node has at most 16 requests; the next pods wait for a slot.
-- **After the timeout.** 30 s after the `lastTransitionTime` of `ContainersReady` (`compileCache.captureTimeout`), with `timeout`.
-- **At once,** with `refused`, when a container has restarted, the controller's pod key differs from the volume's `compileKey`, the pod has an ephemeral container, the stored pod no longer passes the conditions above, or its namespace is not in the revision's `compileNamespaces` on the node, as on a node without a NodeCache.
+- **After the timeout.** 30 s after the `lastTransitionTime` of `ContainersReady` (`compileCache.captureTimeout`), with `timeout`, also while the controller cannot write the node's NodeCache.
+- **At once,** with `refused`, when a container has restarted, the controller's pod key differs from the volume's `compileKey`, the pod has an ephemeral container, or the stored pod no longer passes the conditions above.
+- **At `ContainersReady`, or at once after its request,** with `refused` and `NotOptedIn`, when its namespace is not in the revision's `compileNamespaces` on the node, as on a node without a NodeCache. Placement can list the namespace on a node after the pod is bound there, and the volume mounts once it does.
 - **A pod with the volume and no gate** gets the condition too, at `ContainersReady`, with `skipped` and the condition it failed. It has no effect on its Ready.
 
-The controller removes an entry when its namespace leaves the revision's `compileNamespaces` on the node, when the agent reports its tree `Missing`, when a pod that started from it wrote new files, and when a ninth tree of its namespace is listed on the node, which removes the one with the oldest `capturedFrom.at`. It removes only entries it wrote. A capture that would make a 65th entry is not listed, and its result is `refused`. Only the leader writes requests, entries and results.
+The controller removes an entry when its namespace leaves the revision's `compileNamespaces` on the node, when the agent reports its tree `Missing`, when a pod that started from it wrote new files, and when a ninth tree of its namespace, or a new tree on a node that lists 64, is listed, which removes the namespace's entry with the oldest `capturedFrom.at`. It never removes another namespace's entry for it, nor one it listed in the same pass: that capture waits for the next pass. A capture of a namespace with no entry on a full node is not listed, and its result is `refused` with `NodeFull`. A capture whose tree is listed and reported `Missing` gets `refused` with `TreeMissing`. It removes only entries it wrote. Only the leader writes requests, entries and results.
 
 #### The compile cache result
 
@@ -212,6 +213,7 @@ The pod is refused, with the reason in the event of its ReplicaSet or Job, when:
 - the pod's `nodeSelector` contradicts the cache's, the mount path is taken or not absolute, or the pod has another volume named `modelwarm-model` or `modelwarm-compile-cache`;
 - it has a `modelwarm.io` volume, written by hand, of a revision its namespace may not use;
 - it has a `modelwarm.io` volume without `readOnly: true`, and the compile cache is off in the cluster or the namespace has no `ModelCache` of that revision with `compileCache: Capture` and `CompileCache=True`;
+- it has the readiness gate `modelwarm.io/compile-cache` without the label `modelwarm.io/revision`, by which the controller finds the pods whose gates it opens;
 - it has a `modelwarm.io` volume without `readOnly: true` whose `revision` attribute is not a valid revision name, or whose `compileKey` attribute is missing or not `sha256:<64 lowercase hex>`, or it has two such volumes, counting the one the webhook adds. The agent would refuse to mount them, and the pod would wait in `ContainerCreating` for good;
 - no controller replica answers. Pods that use no model never reach the webhook.
 

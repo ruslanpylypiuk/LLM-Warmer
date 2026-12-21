@@ -183,7 +183,7 @@ The agent DaemonSet tolerates `modelwarm.io/warming`, so it runs on a node that 
 | Controller leader change while gates wait | The new leader opens nothing until it holds the lease, about 15 s | It computes the same deadlines, from the `lastTransitionTime` of `ContainersReady`, which the API server holds. A result is written under the pod's `resourceVersion`, so it is written once |
 | Controller crash between writing an entry and opening the gate | The entry is listed and the gate still closed | The next pass reads the listed entry and the agent's answer, and opens the gate with `captured`. It drops the request on the pass after |
 | A tree goes `Missing`, as after a wiped disk or a new driver major version | The agent reports it in `NodeCache.status.compileCaches` | The controller removes the entry. The next pod of that key starts empty and is captured |
-| A node lists 64 compile cache trees, the most a `NodeCache` holds | A new capture is not listed | The pod's result is `refused`, `NodeFull`, and the agent deletes the tree. A namespace's ninth tree on a node removes its oldest, so this needs 8 namespaces at their cap |
+| A node lists 64 compile cache trees, the most a `NodeCache` holds | A new capture of a namespace with no tree on the node is not listed | The pod's result is `refused`, `NodeFull`, and the agent deletes the tree. A namespace that holds trees on the node replaces its oldest, as at its cap of 8, so this needs 8 other namespaces at their cap |
 
 ## 7. Observability
 

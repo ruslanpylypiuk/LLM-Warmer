@@ -483,15 +483,21 @@ The agent's side of capture, as built, differs from the text above in these ways
 
 The controller's side, as built, differs from the text above in these ways.
 
-- **The cold-start reporter writes the result into the annotation and the metric.** The annotation is written once, and its absence is how the reporter knows a pod is due, so a second writer would suppress the breakdown. The compile reconciler writes only the condition. The reporter waits for it on a pod with the volume, and counts the metric when it writes the annotation, so a pod with no `modelwarm.io/cache`, whose volume is written by hand, is in no series.
+- **The cold-start reporter writes the result into the annotation and the metric.** The annotation is written once, and its absence is how the reporter knows a pod is due, so a second writer would suppress the breakdown. The compile reconciler writes only the condition. The reporter waits for it on a pod with the volume, and counts the metric when it writes the annotation, so a pod with no `modelwarm.io/cache`, whose volume is written by hand, is in no series. It reports and counts only a result the compile reconciler writes, on a pod with the volume, so a condition written by hand makes no series.
 - **`skipped` is a condition too.** A pod with the volume and no gate gets the condition True with reason `Skipped` at `ContainersReady`, which does not change its Ready, so the reporter has one place to read every result.
-- **Closing at once does not wait for `ContainersReady`.** A restart, a key mismatch, an ephemeral container or an opt-out known before it opens the gate as soon as the controller sees it.
-- **A full node refuses.** A capture that would make a 65th entry on a node, the most a `NodeCache` holds, gets `refused` with `NodeFull`, rather than removing another namespace's tree.
+- **Closing at once does not wait for `ContainersReady`.** A restart, a key mismatch or an ephemeral container known before it opens the gate as soon as the controller sees it.
+- **An opt-out counts from `ContainersReady`.** Placement can list a namespace on a node after a pod is bound there, and the driver mounts the volume only once it does, so a pod is refused with `NotOptedIn` only once its containers are ready, or at once after its request is written.
+- **A full node makes room from the namespace's own trees.** A capture that would make a 65th entry on a node, the most a `NodeCache` holds, removes the namespace's oldest entry, as the cap does. A namespace with no entry on the node gets `refused` with `NodeFull`, rather than removing another namespace's tree.
+- **No pass removes a tree it listed.** The pod of such a tree is recorded `captured` in the same pass, so the cap and a full node make room only from entries listed before. A capture that finds no such entry of its namespace waits for the next pass.
+- **A pass never lists a name it removed.** An entry never changes, and the API server refuses an apply that changes one. A pod whose answer names a listed tree that the agent reports `Missing` gets `refused` with `TreeMissing`. A pod whose answer names a tree that another pod found stale in the same pass waits, and the next pass lists the tree as a new entry.
+- **A failed apply still opens gates.** A timeout and a closing rule need no entry, so they are recorded whatever the apply does. A result from an answer waits for the spec. A pass that changes neither list applies nothing.
 - **A `Failed` answer is `refused`,** with the agent's message after `AgentFailed:`.
-- **The reconciler runs with the compile cache off,** so pods admitted with the gate before an operator turned it off still open. It reads pods through the label `modelwarm.io/revision`, which the webhook sets, so it never sees a gated pod without that label.
-- **It never creates a `NodeCache`.** On a node without one, no namespace is opted in, and a gated pod is refused at once.
+- **The reconciler runs with the compile cache off,** so pods admitted with the gate before an operator turned it off still open. It reads pods through the label `modelwarm.io/revision`, which the webhook sets with the gate. The webhook refuses a pod with the gate and without the label, since the controller would never see it.
+- **It never creates a `NodeCache`.** On a node without one, no namespace is opted in, and a gated pod is refused once its containers are ready.
 - **The webhook removes the gate** when the API server reinvokes it and the pod no longer qualifies, so the gate follows the volume and the capture conditions.
 - **The timeout is a flag,** `--compile-capture-timeout`, which the chart sets from `compileCache.captureTimeout`.
+- **A read-only volume is never the compile cache volume,** whatever its attributes, since the webhook and the driver take it for a model volume. Its mount counts in the pod key.
+- **A crash can leave a refused pod's tree listed.** If the controller stops between the apply that lists a tree and the record of its pod's result, and a container of that pod restarts or an ephemeral container is added before the next pass, the pod is recorded `refused` while its tree stays listed. This is harmless. The capture was whole, and the next pod of its key starts from it.
 
 ## Unconfirmed
 
