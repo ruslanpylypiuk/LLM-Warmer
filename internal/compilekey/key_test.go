@@ -322,3 +322,14 @@ func TestTreeName(t *testing.T) {
 		seen[got] = tc.name
 	}
 }
+
+func TestVolumeIsTheOneWithTheAttribute(t *testing.T) {
+	p := replica("vllm-0", "kube-api-access-abcde")
+	if v := compilekey.Volume(p); v == nil || v.Name != "modelwarm-compile" {
+		t.Fatalf("Volume = %v, want modelwarm-compile", v)
+	}
+	delete(volume(p, "modelwarm-compile").CSI.VolumeAttributes, compilekey.Attribute)
+	if v := compilekey.Volume(p); v != nil {
+		t.Errorf("a modelwarm.io volume without %s is %s, want none", compilekey.Attribute, v.Name)
+	}
+}

@@ -133,13 +133,28 @@ func engineContainer(pod *corev1.Pod, name string) (*corev1.Container, string, e
 	return &pod.Spec.Containers[i], e.Name(), nil
 }
 
+// Volume returns the pod's compile cache volume, the first volume of the modelwarm.io driver with the Attribute, or nil.
+func Volume(pod *corev1.Pod) *corev1.Volume {
+	for i, v := range pod.Spec.Volumes {
+		if isCompileVolume(v) {
+			return &pod.Spec.Volumes[i]
+		}
+	}
+	return nil
+}
+
+func isCompileVolume(v corev1.Volume) bool {
+	if v.CSI == nil || v.CSI.Driver != v1alpha1.CSIDriver {
+		return false
+	}
+	_, ok := v.CSI.VolumeAttributes[Attribute]
+	return ok
+}
+
 func compileVolumes(pod *corev1.Pod) map[string]bool {
 	names := map[string]bool{}
 	for _, v := range pod.Spec.Volumes {
-		if v.CSI == nil || v.CSI.Driver != v1alpha1.CSIDriver {
-			continue
-		}
-		if _, ok := v.CSI.VolumeAttributes[Attribute]; ok {
+		if isCompileVolume(v) {
 			names[v.Name] = true
 		}
 	}
