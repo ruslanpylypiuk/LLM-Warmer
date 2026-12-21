@@ -13,6 +13,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/utils/ptr"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/coldstart"
@@ -133,7 +134,8 @@ func engineContainer(pod *corev1.Pod, name string) (*corev1.Container, string, e
 	return &pod.Spec.Containers[i], e.Name(), nil
 }
 
-// Volume returns the pod's compile cache volume, the first volume of the modelwarm.io driver with the Attribute, or nil.
+// Volume returns the pod's compile cache volume, the first writable volume of the modelwarm.io driver with the
+// Attribute, or nil. The webhook and the driver take a read-only one for a model volume, whatever its attributes.
 func Volume(pod *corev1.Pod) *corev1.Volume {
 	for i, v := range pod.Spec.Volumes {
 		if isCompileVolume(v) {
@@ -144,7 +146,7 @@ func Volume(pod *corev1.Pod) *corev1.Volume {
 }
 
 func isCompileVolume(v corev1.Volume) bool {
-	if v.CSI == nil || v.CSI.Driver != v1alpha1.CSIDriver {
+	if v.CSI == nil || v.CSI.Driver != v1alpha1.CSIDriver || ptr.Deref(v.CSI.ReadOnly, false) {
 		return false
 	}
 	_, ok := v.CSI.VolumeAttributes[Attribute]
