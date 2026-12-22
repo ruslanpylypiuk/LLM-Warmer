@@ -99,8 +99,9 @@ YAML
   kubectl -n "$NS" wait --for=condition=Ready pod/iw0-engine-gpu1 --timeout=10m >/dev/null
   pyx gpu1 root scan /image | tee "$d/walk.txt" | sed -n 1,3p
   # Two files root owns, of 4 to 64 MiB, found from the container's side of the same image.
-  mapfile -t two < <(kubectl -n "$NS" exec iw0-engine-gpu1 -- find / -xdev -type f -user 0 -size +8192 -size -131072 \
-    2>/dev/null | head -2 | sed 's|^/||')
+  two=()
+  while IFS= read -r a; do two+=("$a"); done < <(kubectl -n "$NS" exec iw0-engine-gpu1 -- \
+    find / -xdev -type f -user 0 -size +8192 -size -131072 2>/dev/null | head -2 | sed 's|^/||')
   [ "${#two[@]}" -eq 2 ] || die "the image has no two files of 4 to 64 MiB that root owns"
   a=${two[0]} b=${two[1]}
   pid=$(cpid gpu1 iw0-engine-gpu1 engine)
@@ -129,9 +130,11 @@ check1() {
   tools_up gpu1
   probe_up gpu1
   px gpu1 root cat /proc/self/mountinfo | awk '$5 == "/image"' > "$d/mount.txt"
-  # containerd's root from its arguments, as k3s passes it, or its default.
+  # containerd's root: the one k3s keeps, else the one in its arguments, else its default. The GPU image runs a second
+  # containerd for docker, so the arguments alone do not say which one the kubelet uses.
   on_node gpu1 "ps -eo args | grep -E '[c]ontainerd' | grep -v shim | cut -c1-400" > "$d/containerd.txt"
-  root=$(sed -nE 's/.*--root[= ]([^ ]+).*/\1/p' "$d/containerd.txt" | head -1)
+  root=/var/lib/rancher/k3s/agent/containerd
+  tx gpu1 test -d "/proc/1/root$root" || root=$(sed -nE 's/.*--root[= ]([^ ]+).*/\1/p' "$d/containerd.txt" | head -1)
   snaps=${root:-/var/lib/containerd}/io.containerd.snapshotter.v1.overlayfs/snapshots
   # The layer directories: the overlay's lowerdir, which containerd may write relative to the snapshots directory, or
   # the root of a bind mount of a single layer.
@@ -314,6 +317,7 @@ no_image() { # gpu2 loses the engine image, once no pod there names it
 for p in json.load(sys.stdin)["items"]:
     if sys.argv[1] in json.dumps(p["spec"]): print(p["metadata"]["namespace"] + "/" + p["metadata"]["name"])' "$IMAGE")
   [ -z "$users" ] || die "pods on gpu2 name $IMAGE: $users"
+  on_node gpu2 "crictl info >/dev/null" || die "crictl does not answer on gpu2"
   on_node gpu2 "crictl rmi '$IMAGE' >/dev/null 2>&1; ! crictl inspecti '$IMAGE' >/dev/null 2>&1" || die "$IMAGE is still on gpu2"
 }
 # watch_gpu2 fetch|pull|both: waits for gpu2's copy of the revision, for the probe pod's pull, or for both, and prints
