@@ -98,10 +98,11 @@ spec:
 YAML
   kubectl -n "$NS" wait --for=condition=Ready pod/iw0-engine-gpu1 --timeout=10m >/dev/null
   pyx gpu1 root scan /image | tee "$d/walk.txt" | sed -n 1,3p
-  # Two files root owns, of 4 to 64 MiB, found from the container's side of the same image.
+  # Two files root owns, of 4 to 64 MiB, found from the container's side of the same image, under /usr, which UID 65532
+  # can read (/root is mode 700).
   two=()
   while IFS= read -r a; do two+=("$a"); done < <(kubectl -n "$NS" exec iw0-engine-gpu1 -- \
-    find / -xdev -type f -user 0 -size +8192 -size -131072 2>/dev/null | head -2 | sed 's|^/||')
+    find /usr -xdev -type f -user 0 -perm -004 -size +8192 -size -131072 2>/dev/null | head -2 | sed 's|^/||')
   [ "${#two[@]}" -eq 2 ] || die "the image has no two files of 4 to 64 MiB that root owns"
   a=${two[0]} b=${two[1]}
   pid=$(cpid gpu1 iw0-engine-gpu1 engine)
@@ -243,7 +244,7 @@ def at(s):
     return datetime.strptime(base, "%Y-%m-%dT%H:%M:%S") + timedelta(microseconds=int((frac + "000000")[:6]))
 created = at(json.load(open(reader))["metadata"]["creationTimestamp"])
 since = lambda s: "%.1f s" % (at(s) - created).total_seconds()
-first = lambda path, text: next((l.split()[0] for l in open(path) if text in l), None)
+first = lambda path, text: next((l.split()[0] for l in open(path, newline="\n") if text in l), None)  # tqdm writes \r
 m = re.search(r"from (\S+) to (\S+);", open(rlog).read())
 print("the image reader read from %s to %s after the pods were created" % (since(m.group(1)), since(m.group(2))) if m else "the image reader did not finish: " + open(rlog).read()[-300:])
 shard = first(log, "Loading safetensors checkpoint shards:   0%")
@@ -318,7 +319,9 @@ for p in json.load(sys.stdin)["items"]:
     if sys.argv[1] in json.dumps(p["spec"]): print(p["metadata"]["namespace"] + "/" + p["metadata"]["name"])' "$IMAGE")
   [ -z "$users" ] || die "pods on gpu2 name $IMAGE: $users"
   on_node gpu2 "crictl info >/dev/null" || die "crictl does not answer on gpu2"
-  on_node gpu2 "crictl rmi '$IMAGE' >/dev/null 2>&1; ! crictl inspecti '$IMAGE' >/dev/null 2>&1" || die "$IMAGE is still on gpu2"
+  # By ID, every image of the repository: a node may hold the image under its tag alone, and removing the digest
+  # reference then leaves it in place. crictl images ignores a repository argument here, so awk picks the repository.
+  on_node gpu2 "crictl rmi '$IMAGE' >/dev/null 2>&1; for i in \$(crictl images --no-trunc | awk '\$1 == \"${IMAGE%@*}\" {print \$3}'); do crictl rmi \$i >/dev/null 2>&1; done; ! crictl inspecti '$IMAGE' >/dev/null 2>&1 && ! crictl images | awk '{print \$1}' | grep -qxF '${IMAGE%@*}'" || die "$IMAGE is still on gpu2"
 }
 # watch_gpu2 fetch|pull|both: waits for gpu2's copy of the revision, for the probe pod's pull, or for both, and prints
 # each change with the seconds since the call.
