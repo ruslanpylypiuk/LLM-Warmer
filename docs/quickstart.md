@@ -295,10 +295,10 @@ kubectl -n team-a wait modelcache/qwen --for=condition=Images --timeout=2m
 kubectl get nodecache -o custom-columns='NODE:.metadata.name,IMAGES:.status.images[*].phase'
 ```
 
-- **The pull.** The agent pulls each image through a pod in the node namespace that mounts the image as a volume, so the kubelet pulls it with the node's own credentials, and nothing from the image runs. The image is `Pulling`, then `Present`. An image the node cannot pull, such as one that needs a pull secret, is `Failed` after `imageWarm.pullDeadline` (15 minutes), and the agent tries again with backoff. Pods still pull for themselves what the node could not.
+- **The pull.** The agent pulls each image through a pod in the node namespace that mounts the image as a volume, so the kubelet pulls it with the node's own credentials, and nothing from the image runs. The image is `Pulling`, then `Present`. An image the node cannot pull, such as one that needs a pull secret, is `Failed` after `imageWarm.pullDeadline` (15 minutes), and the agent tries again with backoff. It stays `Failed` while the retries run, and is `Present` once one succeeds. The deadline counts from the reader's creation, and the kubelet pulls one image at a time by default, so set it to cover the node's pulls in a row. Pods still pull for themselves what the node could not.
 - **The taint.** A node that joins with the warming taint keeps it while one of its images is `Pulling`, so the first pod there finds the image and the model. A `Failed` image does not hold it.
 - **Bounds.** A cache lists at most 2 images and a node at most 8, those of the earliest caches first. A cache whose images did not all fit has `Images=False` with reason `TooManyImages`.
-- **Turning it off.** `imageWarm.enabled=false` removes every node's image rows and pull readers, and each cache that lists images says `Images=False`, `Disabled`. ModelWarm never deletes an image from a node: the kubelet's image garbage collection does.
+- **Turning it off.** `imageWarm.enabled=false` removes every node's image rows and pull readers, and each cache that lists images says `Images=False`, `Disabled`. Turn it off before you roll back to a release whose agent does not pull images, or the pull readers that ended stay in the node namespace. ModelWarm never deletes an image from a node: the kubelet's image garbage collection does.
 
 ## 12. Upgrade
 
