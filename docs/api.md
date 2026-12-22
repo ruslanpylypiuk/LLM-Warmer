@@ -22,6 +22,7 @@ Namespaced. A tenant's request to keep one model warm on a set of nodes. The use
 | `integrity.verify` | `Checksum` | `Checksum` | Every fetched file is checked against its manifest digest. |
 | `warm` | `None` or `OnMount` | `OnMount` | `OnMount` reads the files into node RAM when a pod mounts the model (see [Warm-on-mount](#warm-on-mount)). `None` leaves them on disk only. Caches that share a revision on a node share its RAM, so the node warms it if any of them asks. |
 | `compileCache` | `None` or `Capture` | `None` | `Capture` opts the namespace in to the [compile cache](#compile-cache) for the cache's revision. The namespace stays in while any of its caches of the revision says `Capture`. Once none does, its trees of that revision leave every node. At most 8 namespaces keep compile caches of one revision, the bound of `NodeCache.spec.revisions[].compileNamespaces`. Past 8, the namespaces nodes already list keep their places. The rest follow by the creation of their oldest such cache, then by name. A cache that is left out gets `CompileCache=False`, and its pods get no compile cache volume. |
+| `images` | set of at most 2 image references | | Nothing acts on it yet: see [Image warming](#image-warming). The container images of the cache's pods, which each node that holds the model pulls while it fetches the model, so that a new node has them before a pod needs them. Each must be pinned by digest: a name, an optional `:tag`, then `@sha256:` and 64 lowercase hex digits, at most 255 characters in all. For example `docker.io/vllm/vllm-openai@sha256:<64 hex>`, `vllm/vllm-openai:v0.11.0@sha256:<64 hex>`, or `registry.example.com:5000/ml/vllm-openai@sha256:<64 hex>`. It may change, to follow the workload's image. |
 
 ### status
 
@@ -36,7 +37,7 @@ Namespaced. A tenant's request to keep one model warm on a set of nodes. The use
 | `readyAt` | When every counted node first held the model. It stays when `Ready` later turns `False`, as when a node joins. |
 | `conditions` | Standard conditions, keyed by `type`. |
 
-Two parts of the controller write this status, each by server-side apply of only its own fields, so neither overwrites the other. The resolver (field manager `modelwarm-modelcache`) owns `observedGeneration`, `resolvedRevision`, `commit`, `totalBytes`, and the `Resolved` condition. Placement (`modelwarm-placement`) owns `nodes`, `readyAt`, and the `Ready` and `CompileCache` conditions.
+Two parts of the controller write this status, each by server-side apply of only its own fields, so neither overwrites the other. The resolver (field manager `modelwarm-modelcache`) owns `observedGeneration`, `resolvedRevision`, `commit`, `totalBytes`, and the `Resolved` condition. Placement (`modelwarm-placement`) owns `nodes`, `readyAt`, and the `Ready`, `CompileCache` and `Images` conditions.
 
 Conditions:
 
@@ -45,6 +46,7 @@ Conditions:
 | `Resolved` | `True` (`Resolved`) once the source resolved to a commit with this namespace's own token. `False` with `Unauthorized`, `NotFound`, `RateLimited`, `TooManyNamespaces` or `Error` otherwise. `TooManyNamespaces` means the revision is already authorized for 128 other namespaces, the most one revision allows: the cache stays without `resolvedRevision`, so its pods are refused, and the controller tries again every 10 minutes, until one of those namespaces stops using the revision. `Error` covers a `ModelRevision` the API server refused to create too, such as one with more files than `spec.files` allows, with the API server's message. On `Unauthorized` and `NotFound` the namespace leaves the revision's `authorizedNamespaces` at once, so new pods and mounts are refused, but the cache keeps `resolvedRevision`, and the nodes keep the files, until the origin has refused for 24 hours. The 24 hours start when the reason turns `Unauthorized` or `NotFound` from any reason but those two, so time spent `False` with another reason before the refusal does not count. `RateLimited` and `Error` keep `resolvedRevision` for good, so a rate limit never pulls a model off its nodes. |
 | `Ready` | `True` (`Ready`) when `nodes.ready == nodes.desired > 0`. `False` with `Warming` while some counted node is not Ready (a `Failed` one included), `NoNodes` when no node matches that can take the revision, and `Pending` until the cache has a resolved revision that nodes can fetch: one that is mirrored when the controller mirrors, otherwise one whose `status.origin` is set (see [Placement](#placement)). |
 | `CompileCache` | Only on a cache that says `compileCache: Capture` and has a resolved revision that authorizes its namespace. `True` (`Enabled`) when the namespace is in the revision's `compileNamespaces`. `False` (`TooManyNamespaces`) when 8 other namespaces fill it, until one of them opts out. The webhook adds the compile cache volume only while the condition is `True`, so a pod admitted while it is `False`, or before placement first writes it, starts without one. Placement writes it with `Ready`. |
+| `Images` | Not written yet: see [Image warming](#image-warming). Only on a cache that lists `images`. `True` (`Enabled`) when every node the cache targets lists its images. `False` with `Disabled` while the operator has image warming off, and with `TooManyImages` when a node the cache targets already lists 8 images of earlier caches. |
 
 `kubectl get mc` shows Revision, Desired, Ready, and Age.
 
@@ -115,6 +117,8 @@ Placement also keeps one annotation per revision in the spec, `placed.modelwarm.
 | `compileCaches[].manifestDigest` | `sha256:<64 hex>`, required | The digest of the tree's canonical file list. |
 | `compileCaches[].files`, `.bytes` | 1 to 4096 files, at least 1 byte, required | The tree's size. |
 | `compileCaches[].capturedFrom` | `{pod, at}`, required | The pod the tree was captured from, in the entry's namespace, and when the entry was listed. A ninth tree of a namespace, or a new tree on a node that lists 64, replaces the namespace's entry with the oldest `at`. |
+| `images[]` | list, at most 8, keyed by `ref` | Nothing writes or reads it yet: see [Image warming](#image-warming). The container images the agent pulls ahead: those of the caches that target the node, the earliest cache first, up to 8. |
+| `images[].ref` | image reference, required | Pinned by digest, as in `ModelCache.spec.images`. |
 
 ### status
 
@@ -147,7 +151,13 @@ The agent writes status at most once every 5 seconds while any fetch runs. Other
 | `captures[].newFiles` | For `Done`: the non-empty files, other than `*.lock`, in the volume's captured subtrees that the seed did not hold. Every file for a pod that started empty. For a seeded pod, none is a hit and any is stale. |
 | `captures[].name`, `.manifestDigest`, `.files`, `.bytes` | Set together, exactly when the answer is `Done` for a pod that started empty: the tree the agent stored. |
 | `captures[].message` | Why a `Refused` or `Failed` capture was not done, at most 256 characters. Set exactly on those answers. |
+| `images[]` | Nothing writes it yet: see [Image warming](#image-warming). One entry per `spec.images[]`, keyed by `ref`: the agent's pull of that image, through a reader pod that mounts the image as a volume, so that the kubelet pulls it with the node's credentials. |
+| `images[].phase` | `Pulling`: the agent created the reader, and it has not ended. `Present`: the reader ended well, so the kubelet had pulled the image. `Failed`: the reader failed, or had not ended within the pull deadline, and the agent retries after a backoff. |
+| `images[].pullSeconds` | How long the pull took, from the agent creating the reader until it ended. Only on `Present`. |
+| `images[].message` | Why the image is not `Present`, at most 128 characters. Required on `Failed`. |
 | `conditions` | Standard conditions, keyed by `type`. |
+
+The bounds keep the largest NodeCache within etcd's 1.5 MiB limit on an object: 64 revisions with 128 authorized and 8 compile namespaces each and their `placed.modelwarm.io` annotations, 16 capture requests and answers, 64 compile cache entries with their status, and 8 images with their pulls take 1,441,169 bytes with their managedFields. That leaves 128 KiB for the rest of the agent's status, and 623 bytes spare (`go test -run TestLargestNodeCacheFitsInEtcd -v ./api/v1alpha1/` logs the numbers).
 
 ### Compile cache
 
@@ -187,7 +197,11 @@ To answer a request, the agent finds the pod's volume in its scratch dir and ref
 
 When it creates a pod's volume, the agent copies in the entry with the pod's namespace, service account, revision and pod key, if this node gives the entry's name and the tree is `Ready`, before the volume is attached. It records the tree's name in `scratch/<pod UID>/seed`, empty when the pod starts empty. A tree that fails to copy loses its completion marker, so that mount fails once and the kubelet's retry starts empty.
 
-The bounds keep the largest NodeCache within etcd's 1.5 MiB limit on an object: 64 revisions with 128 authorized and 8 compile namespaces each and their `placed.modelwarm.io` annotations, 16 requests and answers, and 64 entries with their status take 1,425,193 bytes with their managedFields. That leaves 128 KiB for the rest of the agent's status, and 16 KB spare (`go test -run TestLargestNodeCacheFitsInEtcd -v ./api/v1alpha1/` logs the numbers).
+### Image warming
+
+[Decision 0004](decisions/0004-image-warming.md) designs it. In this version the API has its fields, and nothing reads or writes them: a cache's `images` change nothing, placement writes no `NodeCache.spec.images` and no `Images` condition, and the agent pulls nothing. The decision's IW2 adds the pull. Placement will list each image of each cache that targets a node in that node's `spec.images`, and keep the warming taint while one is `Pulling`. The agent will pull each through a reader pod that mounts the image as an `image` volume, so nothing from the image runs. The chart's `imageWarm.enabled` will turn it on, and it will be off by default. Only the pull's fields are here: the profile fields the decision names for IW3, `spec.imageProfiles` and `status.images[].profile`, are not.
+
+The API server checks the shapes and these rules: an image is pinned by digest; a cache lists at most 2 images and a node at most 8, each once; only a `Present` image has `pullSeconds`; and a `Failed` image has a message. It does not check that a digest exists, or that a node can pull the image.
 
 ## Using a model in a pod
 
