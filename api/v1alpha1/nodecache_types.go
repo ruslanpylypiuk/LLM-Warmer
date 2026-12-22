@@ -58,6 +58,10 @@ type NodeCacheSpec struct {
 type NodeImage struct {
 	// +required
 	Ref ImageRef `json:"ref"`
+	// PlacedAt is when placement listed the image on this node. Placement keeps the node's warming taint for an image
+	// the agent has not reported until 5 minutes after it.
+	// +required
+	PlacedAt metav1.Time `json:"placedAt"`
 }
 
 // The bounds on a NodeCache's compile cache and image fields. With them the largest NodeCache, 64 revisions each with

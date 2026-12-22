@@ -119,6 +119,7 @@ Placement also keeps one annotation per revision in the spec, `placed.modelwarm.
 | `compileCaches[].capturedFrom` | `{pod, at}`, required | The pod the tree was captured from, in the entry's namespace, and when the entry was listed. A ninth tree of a namespace, or a new tree on a node that lists 64, replaces the namespace's entry with the oldest `at`. |
 | `images[]` | list, at most 8, keyed by `ref` | Nothing writes or reads it yet: see [Image warming](#image-warming). The container images the agent pulls ahead: those of the caches that target the node, the earliest cache first, up to 8. |
 | `images[].ref` | image reference, required | Pinned by digest, as in `ModelCache.spec.images`. |
+| `images[].placedAt` | time, required | When placement listed the image on this node. It stays while the image stays listed. Placement keeps the node's warming taint for an image the agent has not reported until 5 minutes after it. |
 
 ### status
 
@@ -157,7 +158,7 @@ The agent writes status at most once every 5 seconds while any fetch runs. Other
 | `images[].message` | Why the image is not `Present`, at most 128 characters. Required on `Failed`. |
 | `conditions` | Standard conditions, keyed by `type`. |
 
-The bounds keep the largest NodeCache within etcd's 1.5 MiB limit on an object: 64 revisions with 128 authorized and 8 compile namespaces each and their `placed.modelwarm.io` annotations, 16 capture requests and answers, 64 compile cache entries with their status, and 8 images with their pulls take 1,441,169 bytes with their managedFields. That leaves 128 KiB for the rest of the agent's status, and 623 bytes spare (`go test -run TestLargestNodeCacheFitsInEtcd -v ./api/v1alpha1/` logs the numbers).
+The bounds keep the largest NodeCache within etcd's 1.5 MiB limit on an object: 64 revisions with 128 authorized and 8 compile namespaces each and their `placed.modelwarm.io` annotations, 16 capture requests and answers, 64 compile cache entries with their status, and 8 images with their pulls take 1,441,569 bytes with their managedFields. That leaves 128 KiB for the rest of the agent's status, and 223 bytes spare (`go test -run TestLargestNodeCacheFitsInEtcd -v ./api/v1alpha1/` logs the numbers).
 
 ### Compile cache
 
