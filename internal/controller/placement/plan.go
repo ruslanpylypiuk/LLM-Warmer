@@ -43,16 +43,25 @@ const (
 	// revision's compileNamespaces. A cache that does not ask, or whose namespace the revision does not authorize,
 	// has none.
 	ConditionCompileCache = "CompileCache"
+	// ConditionImages says whether the nodes a cache targets pull its spec.images ahead. A cache that lists no image
+	// has none.
+	ConditionImages = "Images"
 
 	ReasonReady   = "Ready"
 	ReasonWarming = "Warming"
 	ReasonNoNodes = "NoNodes"
 	ReasonPending = "Pending"
-	// ReasonEnabled says the namespace is in the revision's compileNamespaces.
+	// ReasonEnabled says, on CompileCache, that the namespace is in the revision's compileNamespaces, and on Images,
+	// that every node the cache targets lists its images.
 	ReasonEnabled = "Enabled"
 	// ReasonTooManyNamespaces says v1alpha1.MaxCompileNamespaces other namespaces fill the revision's
 	// compileNamespaces.
 	ReasonTooManyNamespaces = "TooManyNamespaces"
+	// ReasonDisabled says the operator has not turned image warming on, so no node lists the cache's images.
+	ReasonDisabled = "Disabled"
+	// ReasonTooManyImages says some node the cache targets lists v1alpha1.MaxNodeImages images of earlier caches, so
+	// it does not list all of this cache's.
+	ReasonTooManyImages = "TooManyImages"
 )
 
 // NodeCacheSpec is a NodeCache to apply: one a node needs and lacks, or one whose revisions change.
