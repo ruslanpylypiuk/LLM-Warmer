@@ -275,16 +275,18 @@ func TestPullThatOutlivesTheDeadlineFails(t *testing.T) {
 // at once, within the bound of the message field, and the create is tried again after the backoff.
 func TestRefusedReaderFails(t *testing.T) {
 	e := newEnv(t)
-	e.pulls.startErr = errors.New(`Pod "mw-image-1" is invalid: spec.volumes[0]: Required value: must specify a volume type` + strings.Repeat(", and more", 20))
+	// The API server drops the image volume when its feature gate is off.
+	e.pulls.startErr = errors.New(`Pod "mw-image-0123456789ab-01234567" is invalid: spec.volumes[0]: Required value: must specify a volume type`)
 	e.setImages(img(1))
 	starts, _, _ := e.pull()
 	if len(starts) != 1 {
 		t.Fatalf("starts = %v, want one", starts)
 	}
 	st := e.images()
-	if len(st) != 1 || st[0].Phase != v1alpha1.ImageFailed || !strings.HasPrefix(st[0].Message, `create the pull reader: Pod "mw-image-1" is invalid`) ||
+	if len(st) != 1 || st[0].Phase != v1alpha1.ImageFailed || !strings.HasPrefix(st[0].Message, "create the pull reader: …") ||
+		!strings.HasSuffix(st[0].Message, "spec.volumes[0]: Required value: must specify a volume type") ||
 		utf8.RuneCountInString(st[0].Message) != maxImageMessage {
-		t.Errorf("status.images = %+v, want Failed with the create's error in %d characters", st, maxImageMessage)
+		t.Errorf("status.images = %+v, want Failed with the end of the create's error in %d characters", st, maxImageMessage)
 	}
 	if ev := e.events(); len(ev) != 1 || !strings.HasPrefix(ev[0], "Warning ImagePullFailed") {
 		t.Errorf("events = %q, want one ImagePullFailed", ev)

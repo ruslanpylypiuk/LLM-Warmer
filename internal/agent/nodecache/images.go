@@ -22,7 +22,7 @@ const (
 
 	msgNoPuller    = "this agent pulls no image: it runs without --warm-image"
 	msgPullTimeout = "not Present %s after the reader was created: %s"
-	msgPullCreate  = "create the pull reader: %v"
+	msgPullCreate  = "create the pull reader: "
 )
 
 // Pulls pulls images onto the node through pull readers, as warm.Puller does.
@@ -85,7 +85,7 @@ func decideImages(o observed, p *plan) ([]v1alpha1.NodeImageStatus, time.Duratio
 		case !o.pulling:
 			st.Phase, st.Message = v1alpha1.ImageFailed, msgNoPuller
 		case created && createErr != nil:
-			st.Phase, st.Message = v1alpha1.ImageFailed, clip(fmt.Sprintf(msgPullCreate, createErr))
+			st.Phase, st.Message = v1alpha1.ImageFailed, clipStart(msgPullCreate, createErr.Error())
 			f, failed = pullFailure{n: f.n + 1, at: o.now, message: st.Message}, true
 			p.pulled = append(p.pulled, st)
 		case created:
@@ -139,6 +139,16 @@ func clip(m string) string {
 		return m
 	}
 	return string([]rune(m)[:maxImageMessage-1]) + "…"
+}
+
+// clipStart keeps prefix and the end of m within the bound of NodeImageStatus.message: an API server's error starts
+// with the pod's kind and name, and ends with why it refused the pod.
+func clipStart(prefix, m string) string {
+	keep := maxImageMessage - utf8.RuneCountInString(prefix)
+	if r := []rune(m); len(r) > keep {
+		m = "…" + string(r[len(r)-keep+1:])
+	}
+	return prefix + m
 }
 
 // startPulls creates the pull reader of each image, and returns each create's error.
