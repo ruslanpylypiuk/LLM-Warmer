@@ -1,6 +1,7 @@
 {{- $ns := include "modelwarm.nodeNamespace" . -}}
 {{- $agent := printf "system:serviceaccount:%s:modelwarm-agent" .Release.Namespace -}}
 {{- $revisions := printf "%s/revisions/" (trimSuffix "/" .Values.agent.storeHostPath) -}}
+{{- $imageWarm := eq (include "modelwarm.imageWarm" .) "true" -}}
 # The agent's token is on every GPU node, so root on one of them holds it. It may create pods and, without a mirror,
 # read Secrets here and nowhere else. A pod may run as any service account of its namespace, so this one holds no
 # service account but the default, which has no rights, and no Secret but the token copies agents read anyway.
@@ -16,7 +17,11 @@ metadata:
 ---
 # A pod the agent creates in the node namespace must be a reader: on the agent's own node, running the agent image's
 # warm subcommand as a non-root user with no privileges, no service account token, and only read-only hostPaths of
-# revisions in the store. A stolen agent token then starts nothing the agent could not run on its own node.
+# revisions in the store. A stolen agent token then starts nothing the agent could not run on its own node. With image
+# warming on, a reader may instead be a pull reader: one image, pinned by digest, mounted read-only into the agent image
+# running warm --image=/image. The token can then make its own node pull an image, which root on the node can anyway.
+# The wider rule is rendered only then, because CEL that names a field an older API server lacks may not compile, and
+# the policy would fail closed.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -47,10 +52,26 @@ spec:
         has(object.spec.securityContext) && has(object.spec.securityContext.runAsNonRoot)
         && object.spec.securityContext.runAsNonRoot
       message: a reader must run as non-root
+    {{- if $imageWarm }}
+    - expression: >-
+        has(object.spec.volumes) && (object.spec.volumes.all(v, has(v.hostPath)
+        && v.hostPath.path.startsWith({{ $revisions | toJson }}) && !v.hostPath.path.contains('..'))
+        || size(object.spec.volumes) == 1 && has(object.spec.volumes[0].image)
+        && has(object.spec.volumes[0].image.reference)
+        && object.spec.volumes[0].image.reference.matches('^[a-zA-Z0-9][a-zA-Z0-9_./:-]*@sha256:[0-9a-f]{64}$')
+        && size(object.spec.containers) == 1 && has(object.spec.containers[0].args)
+        && object.spec.containers[0].args == ['warm', '--image=/image']
+        && has(object.spec.securityContext) && has(object.spec.securityContext.runAsUser)
+        && object.spec.securityContext.runAsUser != 0)
+      message: >-
+        a reader may mount only hostPaths of revisions in the store, or, as a pull reader that runs warm --image=/image
+        as a user other than root, one image pinned by digest, and no service account token
+    {{- else }}
     - expression: >-
         has(object.spec.volumes) && object.spec.volumes.all(v, has(v.hostPath)
         && v.hostPath.path.startsWith({{ $revisions | toJson }}) && !v.hostPath.path.contains('..'))
       message: a reader may mount only hostPaths of revisions in the store, and no service account token
+    {{- end }}
     - expression: >-
         !has(object.spec.initContainers) || size(object.spec.initContainers) == 0
       message: a reader has no init containers
