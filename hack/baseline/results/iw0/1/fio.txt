@@ -1,0 +1,2 @@
+fio seq: 132 MB/s, 125 IOPS
+fio rand: 13 MB/s, 3150 IOPS

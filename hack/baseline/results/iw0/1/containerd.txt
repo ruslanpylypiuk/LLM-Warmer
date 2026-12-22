@@ -1,0 +1,3 @@
+/usr/bin/containerd
+/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock
+containerd 

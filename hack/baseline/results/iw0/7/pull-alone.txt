@@ -1,0 +1,8 @@
+0 s: revision none, image pod Pending/False
+264 s: revision none, image pod Running/True
+2026-12-22T02:59:46Z   Pulling     Pulling image "docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff"
+2026-12-22T03:04:07Z   Pulled      Successfully pulled image "docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff" in 4m20.623s (4m20.623s including waiting). Image size: 9998304875 bytes.
+2026-12-22T03:04:07Z   Pulled      Container image "python:3.12-slim" already present on machine and can be accessed by the pod
+2026-12-22T03:04:07Z   Started     Container started
+2026-12-22T03:04:07Z   Pulled      Container image "python:3.12-slim" already present on machine and can be accessed by the pod
+2026-12-22T03:04:08Z   Started     Container started

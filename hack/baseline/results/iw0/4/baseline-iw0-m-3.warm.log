@@ -1,0 +1,2 @@
+2026-12-22T02:39:14.721597745Z 2026/12/22 02:39:14 INFO published target=/var/lib/kubelet/pods/66632f75-03de-458e-b72f-e349746a81db/volumes/kubernetes.io~csi/modelwarm-model/mount revision=hf-c30245698e321974 pod=mw-bench/baseline-iw0-m-3 seconds=0.000382299 logger=csi
+2026-12-22T02:39:15.021609320Z 2026/12/22 02:39:15 INFO warm skipped revision=hf-c30245698e321974 pod=mw-bench/baseline-iw0-m-3 logger=warm reason=resident residentBytes=15242788168 bytes=15242788168

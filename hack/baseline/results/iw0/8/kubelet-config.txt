@@ -1,0 +1,11 @@
+serializeImagePulls false
+maxParallelImagePulls null
+imagePullCredentialsVerificationPolicy "NeverVerifyPreloadedImages"
+registryPullQPS 5
+registryBurst 10
+imageGCHighThresholdPercent 85
+imageGCLowThresholdPercent 80
+imageMinimumGCAge "2m0s"
+imageMaximumGCAge "0s"
+nodeStatusMaxImages 50
+featureGates null
