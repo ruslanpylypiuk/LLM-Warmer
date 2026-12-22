@@ -394,8 +394,9 @@ print(next(i for i, a in enumerate(args) if a.startswith("--image-warm=")))')
 	kubectl -n "$system" rollout status deploy/modelwarm-controller --timeout=120s >/dev/null
 }
 
-nodecache_event() { # reason: the messages of the GPU node's NodeCache Events of that reason
-	kubectl -n default get events --field-selector "reason=$1,involvedObject.name=$gpu" -o jsonpath='{.items[*].message}'
+nodecache_event() { # reason: the message of the GPU node's newest NodeCache Event of that reason
+	kubectl -n default get events --field-selector "reason=$1,involvedObject.name=$gpu" \
+		--sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].message}'
 }
 
 events_of() { # reason, reference: how many Events of that reason the GPU node's NodeCache has for the image
@@ -441,7 +442,7 @@ assert json.loads(a)["compileCache"]["result"] == sys.argv[1], a' "$2"
 }
 
 # A run right after another may find its namespaces still being deleted.
-namespaces_gone() { ! kubectl get ns "$ns" "$ns-other" -o name 2>/dev/null | grep . >/dev/null; }
+namespaces_gone() { local left; left=$(kubectl get ns "$ns" "$ns-other" -o name --ignore-not-found) && [ -z "$left" ]; }
 within 180 namespaces_gone
 
 step "a ModelCache becomes Ready"
@@ -737,8 +738,7 @@ YAML
 	eventually more_events ImagePullFailed "$missing" "$failed_events"
 	image_is "$pulled" Present || fail "$pulled is $(image_status "$pulled"), want Present"
 	echo "the taint stayed while $missing was Pulling, and went when it failed: $(image_status "$missing")"
-	echo "its Event: $(kubectl -n default get events --field-selector "reason=ImagePullFailed,involvedObject.name=$gpu" \
-		--sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].message}')"
+	echo "its Event: $(nodecache_event ImagePullFailed)"
 
 	step "an agent that restarts keeps Present, and starts no reader for it"
 	before=$(started "$node_ns" "$(pull_reader "$pulled")")
