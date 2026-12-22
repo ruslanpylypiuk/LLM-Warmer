@@ -1,0 +1,1 @@
+/profile/profile at 2026-12-22T03:36:09.757+00:00: 481875 of 505795 listed pages resident (1.84 GiB of 1.93 GiB, 95.3%); files: 12977 whole, 2 in part, 0 missing; MemAvailable 29.39 GiB

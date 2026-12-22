@@ -69,7 +69,7 @@ Then read [CONTRIBUTING.md](../CONTRIBUTING.md) for the workflow and the checks,
 | [Decision 0001](decisions/0001-warm-the-start-path.md) | Why ModelWarm warms the start path on the node |
 | [Decision 0002](decisions/0002-origin-direct-by-default.md) | Why nodes fetch from Hugging Face by default, and when the mirror helps |
 | [Decision 0003](decisions/0003-compile-cache.md) | The compile cache: a private volume per pod, captured by the agent before the pod takes traffic |
-| [Decision 0004](decisions/0004-image-warming.md) | Image warming, not built: an image is pulled when its cache is placed, and the pages a start reads are read at mount |
+| [Decision 0004](decisions/0004-image-warming.md) | Image warming, not built: an image is pulled when its cache is placed. The GPU probe dropped the second half, reading image files at mount |
 | [Plan](PLAN.md) | The phases and the order in which the parts were built |
 
 ## What is built

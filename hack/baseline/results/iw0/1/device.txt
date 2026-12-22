@@ -1,0 +1,18 @@
+== containerd root /var/lib/rancher/k3s/agent/containerd; the image's       39 layers, the first /var/lib/rancher/k3s/agent/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/96/fs
+TARGET SOURCE         FSTYPE OPTIONS
+/      /dev/nvme1n1p1 ext4   rw,relatime,discard,errors=remount-ro,commit=30
+Filesystem        1B-blocks        Used   Available Use% Mounted on
+/dev/root      154894188544 93052145664 61825265664  61% /
+NAME                 TYPE   SIZE ROTA MODEL                            MOUNTPOINTS
+loop0                loop  28.4M    0                                  /snap/amazon-ssm-agent/13349
+loop1                loop    74M    0                                  /snap/core22/3177
+loop2                loop  32.5M    0                                  /snap/snapd/28332
+nvme1n1              disk   150G    0 Amazon Elastic Block Store       
+├─nvme1n1p1          part   149G    0                                  /
+├─nvme1n1p14         part     4M    0                                  
+├─nvme1n1p15         part   106M    0                                  /boot/efi
+└─nvme1n1p16         part   913M    0                                  /boot
+nvme0n1              disk 419.1G    0 Amazon EC2 NVMe Instance Storage 
+└─vg.01-lv_ephemeral lvm  419.1G    0                                  /mnt/nvme
+                                                                       /opt/dlami/nvme
+== the layers on disk: 25843194640	total

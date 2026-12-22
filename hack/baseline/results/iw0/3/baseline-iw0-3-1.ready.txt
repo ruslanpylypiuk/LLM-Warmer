@@ -1,0 +1,3 @@
+MemAvailable at Ready: 26.17 GiB
+residentBytes in the NodeCache, which the agent refreshes every 30 s: 15242788168
+the revision's files by mincore: resident: 12 files, 14.20 GiB (100.0% of the bytes)

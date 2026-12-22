@@ -1,0 +1,5 @@
+server v1.37.3+k3s1
+kubeletVersion v1.37.3+k3s1
+containerRuntimeVersion containerd://2.3.7-k3s1
+kernelVersion 7.0.0-1021-aws
+osImage Ubuntu 24.04.5 LTS

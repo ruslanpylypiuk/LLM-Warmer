@@ -1,0 +1,344 @@
+{
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+        "annotations": {
+            "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"annotations\":{},\"labels\":{\"app\":\"modelwarm-iw0\"},\"name\":\"iw0-read-m0-3\",\"namespace\":\"mw-bench\"},\"spec\":{\"automountServiceAccountToken\":false,\"containers\":[{\"command\":[\"python3\",\"/helper/imagepages.py\",\"read\",\"/image\",\"/profile/profile\"],\"image\":\"python:3.12-slim\",\"name\":\"nonroot\",\"resources\":{\"requests\":{\"cpu\":\"100m\",\"memory\":\"32Mi\"}},\"securityContext\":{\"allowPrivilegeEscalation\":false,\"capabilities\":{\"drop\":[\"ALL\"]},\"readOnlyRootFilesystem\":true,\"runAsGroup\":65532,\"runAsNonRoot\":true,\"runAsUser\":65532},\"volumeMounts\":[{\"mountPath\":\"/image\",\"name\":\"image\",\"readOnly\":true},{\"mountPath\":\"/helper\",\"name\":\"helper\",\"readOnly\":true},{\"mountPath\":\"/profile\",\"name\":\"profile\",\"readOnly\":true}]},{\"command\":[\"sleep\",\"infinity\"],\"image\":\"python:3.12-slim\",\"name\":\"root\",\"resources\":{\"requests\":{\"cpu\":\"100m\",\"memory\":\"32Mi\"}},\"securityContext\":{\"allowPrivilegeEscalation\":false,\"capabilities\":{\"drop\":[\"ALL\"]},\"readOnlyRootFilesystem\":true,\"runAsGroup\":0,\"runAsNonRoot\":false,\"runAsUser\":0},\"volumeMounts\":[{\"mountPath\":\"/image\",\"name\":\"image\",\"readOnly\":true},{\"mountPath\":\"/helper\",\"name\":\"helper\",\"readOnly\":true},{\"mountPath\":\"/profile\",\"name\":\"profile\"}]}],\"nodeSelector\":{\"playground/pool\":\"gpu1\"},\"restartPolicy\":\"Never\",\"securityContext\":{\"seccompProfile\":{\"type\":\"RuntimeDefault\"}},\"terminationGracePeriodSeconds\":1,\"tolerations\":[{\"operator\":\"Exists\"}],\"volumes\":[{\"image\":{\"pullPolicy\":\"IfNotPresent\",\"reference\":\"docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff\"},\"name\":\"image\"},{\"configMap\":{\"name\":\"iw0-helper\"},\"name\":\"helper\"},{\"hostPath\":{\"path\":\"/mnt/nvme/scratch/iw0\",\"type\":\"DirectoryOrCreate\"},\"name\":\"profile\"}]}}\n"
+        },
+        "creationTimestamp": "2026-12-22T02:44:14Z",
+        "generation": 1,
+        "labels": {
+            "app": "modelwarm-iw0"
+        },
+        "name": "iw0-read-m0-3",
+        "namespace": "mw-bench",
+        "resourceVersion": "47089",
+        "uid": "75b1ed3f-4be9-47c9-ae14-3ecf4eaa083c"
+    },
+    "spec": {
+        "automountServiceAccountToken": false,
+        "containers": [
+            {
+                "command": [
+                    "python3",
+                    "/helper/imagepages.py",
+                    "read",
+                    "/image",
+                    "/profile/profile"
+                ],
+                "image": "python:3.12-slim",
+                "imagePullPolicy": "IfNotPresent",
+                "name": "nonroot",
+                "resources": {
+                    "requests": {
+                        "cpu": "100m",
+                        "memory": "32Mi"
+                    }
+                },
+                "securityContext": {
+                    "allowPrivilegeEscalation": false,
+                    "capabilities": {
+                        "drop": [
+                            "ALL"
+                        ]
+                    },
+                    "readOnlyRootFilesystem": true,
+                    "runAsGroup": 65532,
+                    "runAsNonRoot": true,
+                    "runAsUser": 65532
+                },
+                "terminationMessagePath": "/dev/termination-log",
+                "terminationMessagePolicy": "File",
+                "volumeMounts": [
+                    {
+                        "mountPath": "/image",
+                        "name": "image",
+                        "readOnly": true
+                    },
+                    {
+                        "mountPath": "/helper",
+                        "name": "helper",
+                        "readOnly": true
+                    },
+                    {
+                        "mountPath": "/profile",
+                        "name": "profile",
+                        "readOnly": true
+                    }
+                ]
+            },
+            {
+                "command": [
+                    "sleep",
+                    "infinity"
+                ],
+                "image": "python:3.12-slim",
+                "imagePullPolicy": "IfNotPresent",
+                "name": "root",
+                "resources": {
+                    "requests": {
+                        "cpu": "100m",
+                        "memory": "32Mi"
+                    }
+                },
+                "securityContext": {
+                    "allowPrivilegeEscalation": false,
+                    "capabilities": {
+                        "drop": [
+                            "ALL"
+                        ]
+                    },
+                    "readOnlyRootFilesystem": true,
+                    "runAsGroup": 0,
+                    "runAsNonRoot": false,
+                    "runAsUser": 0
+                },
+                "terminationMessagePath": "/dev/termination-log",
+                "terminationMessagePolicy": "File",
+                "volumeMounts": [
+                    {
+                        "mountPath": "/image",
+                        "name": "image",
+                        "readOnly": true
+                    },
+                    {
+                        "mountPath": "/helper",
+                        "name": "helper",
+                        "readOnly": true
+                    },
+                    {
+                        "mountPath": "/profile",
+                        "name": "profile"
+                    }
+                ]
+            }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "enableServiceLinks": true,
+        "nodeName": "ip-10-92-1-179",
+        "nodeSelector": {
+            "playground/pool": "gpu1"
+        },
+        "preemptionPolicy": "PreemptLowerPriority",
+        "priority": 0,
+        "restartPolicy": "Never",
+        "schedulerName": "default-scheduler",
+        "securityContext": {
+            "seccompProfile": {
+                "type": "RuntimeDefault"
+            }
+        },
+        "serviceAccount": "default",
+        "serviceAccountName": "default",
+        "terminationGracePeriodSeconds": 1,
+        "tolerations": [
+            {
+                "operator": "Exists"
+            }
+        ],
+        "volumes": [
+            {
+                "image": {
+                    "pullPolicy": "IfNotPresent",
+                    "reference": "docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff"
+                },
+                "name": "image"
+            },
+            {
+                "configMap": {
+                    "defaultMode": 420,
+                    "name": "iw0-helper"
+                },
+                "name": "helper"
+            },
+            {
+                "hostPath": {
+                    "path": "/mnt/nvme/scratch/iw0",
+                    "type": "DirectoryOrCreate"
+                },
+                "name": "profile"
+            }
+        ]
+    },
+    "status": {
+        "allocatedResources": {
+            "cpu": "200m",
+            "memory": "64Mi"
+        },
+        "conditions": [
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-22T02:44:14Z",
+                "observedGeneration": 1,
+                "status": "True",
+                "type": "PodReadyToStartContainers"
+            },
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-22T02:44:14Z",
+                "observedGeneration": 1,
+                "status": "True",
+                "type": "Initialized"
+            },
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-22T02:44:31Z",
+                "message": "containers with unready status: [nonroot]",
+                "observedGeneration": 1,
+                "reason": "ContainersNotReady",
+                "status": "False",
+                "type": "Ready"
+            },
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-22T02:44:31Z",
+                "message": "containers with unready status: [nonroot]",
+                "observedGeneration": 1,
+                "reason": "ContainersNotReady",
+                "status": "False",
+                "type": "ContainersReady"
+            },
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-22T02:44:14Z",
+                "observedGeneration": 1,
+                "status": "True",
+                "type": "PodScheduled"
+            }
+        ],
+        "containerStatuses": [
+            {
+                "allocatedResources": {
+                    "cpu": "100m",
+                    "memory": "32Mi"
+                },
+                "containerID": "containerd://8a2805aa949f2697432bd2693e87c0a9aeee5051d49ba623f3d6c0142fc74ab1",
+                "image": "docker.io/library/python:3.12-slim",
+                "imageID": "docker.io/library/python@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14",
+                "lastState": {},
+                "name": "nonroot",
+                "ready": false,
+                "resources": {
+                    "requests": {
+                        "cpu": "100m",
+                        "memory": "32Mi"
+                    }
+                },
+                "restartCount": 0,
+                "started": false,
+                "state": {
+                    "terminated": {
+                        "containerID": "containerd://8a2805aa949f2697432bd2693e87c0a9aeee5051d49ba623f3d6c0142fc74ab1",
+                        "exitCode": 0,
+                        "finishedAt": "2026-12-22T02:44:31Z",
+                        "reason": "Completed",
+                        "startedAt": "2026-12-22T02:44:14Z"
+                    }
+                },
+                "user": {
+                    "linux": {
+                        "gid": 65532,
+                        "supplementalGroups": [
+                            65532
+                        ],
+                        "uid": 65532
+                    }
+                },
+                "volumeMounts": [
+                    {
+                        "mountPath": "/image",
+                        "name": "image",
+                        "readOnly": true,
+                        "recursiveReadOnly": "Disabled"
+                    },
+                    {
+                        "mountPath": "/helper",
+                        "name": "helper",
+                        "readOnly": true,
+                        "recursiveReadOnly": "Disabled"
+                    },
+                    {
+                        "mountPath": "/profile",
+                        "name": "profile",
+                        "readOnly": true,
+                        "recursiveReadOnly": "Disabled"
+                    }
+                ]
+            },
+            {
+                "allocatedResources": {
+                    "cpu": "100m",
+                    "memory": "32Mi"
+                },
+                "containerID": "containerd://943e6bb764efe1cbf91a29b11e98c206ee5390050d79af1dd0755cecd65323bd",
+                "image": "docker.io/library/python:3.12-slim",
+                "imageID": "docker.io/library/python@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14",
+                "lastState": {},
+                "name": "root",
+                "ready": true,
+                "resources": {
+                    "requests": {
+                        "cpu": "100m",
+                        "memory": "32Mi"
+                    }
+                },
+                "restartCount": 0,
+                "started": true,
+                "state": {
+                    "running": {
+                        "startedAt": "2026-12-22T02:44:14Z"
+                    }
+                },
+                "user": {
+                    "linux": {
+                        "gid": 0,
+                        "supplementalGroups": [
+                            0
+                        ],
+                        "uid": 0
+                    }
+                },
+                "volumeMounts": [
+                    {
+                        "mountPath": "/image",
+                        "name": "image",
+                        "readOnly": true,
+                        "recursiveReadOnly": "Disabled"
+                    },
+                    {
+                        "mountPath": "/helper",
+                        "name": "helper",
+                        "readOnly": true,
+                        "recursiveReadOnly": "Disabled"
+                    },
+                    {
+                        "mountPath": "/profile",
+                        "name": "profile"
+                    }
+                ]
+            }
+        ],
+        "hostIP": "10.92.1.179",
+        "hostIPs": [
+            {
+                "ip": "10.92.1.179"
+            }
+        ],
+        "observedGeneration": 1,
+        "phase": "Running",
+        "podIP": "10.42.1.5",
+        "podIPs": [
+            {
+                "ip": "10.42.1.5"
+            }
+        ],
+        "qosClass": "Burstable",
+        "resources": {
+            "requests": {
+                "cpu": "181m",
+                "memory": "64Mi"
+            }
+        },
+        "startTime": "2026-12-22T02:44:14Z"
+    }
+}

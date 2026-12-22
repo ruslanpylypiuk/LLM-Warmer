@@ -1,6 +1,6 @@
 # Phase 0 baseline: where vLLM cold-start time goes
 
-Measured on 14 Dec 2026 (arms a–h), 15 Dec 2026 (arms i and i0, ModelWarm itself) 16 Dec 2026 (arms j and b2) and 20 Dec 2026 (arms j3 and b3, the compile cache probe and the two-node test), using `hack/baseline/run.sh` and `mwctl coldstart`. Rerun with `hack/baseline/run.sh <arm> 5`, then summarize with `hack/baseline/summarize.py`.
+Measured on 14 Dec 2026 (arms a–h), 15 Dec 2026 (arms i and i0, ModelWarm itself) 16 Dec 2026 (arms j and b2) 20 Dec 2026 (arms j3 and b3, the compile cache probe and the two-node test) and 22 Dec 2026 (arms j4, k0 and k, and the image warming probe), using `hack/baseline/run.sh` and `mwctl coldstart`. Rerun with `hack/baseline/run.sh <arm> 5`, then summarize with `hack/baseline/summarize.py`.
 
 ## Setup
 
@@ -28,6 +28,9 @@ Measured on 14 Dec 2026 (arms a–h), 15 Dec 2026 (arms i and i0, ModelWarm itse
 | b2 | Arm b again, right after arm j (`run.sh b 3`, results renamed) | 3 | **119 s** (118–119) | — | 14.3 s | 105 s |
 | j3 | Arm j again on 20 Dec, ModelWarm from `main` at `d22d962` (`SAVE_AS=j3 run.sh j 5`) | 5 | **105 s** (105–106) | — | 1.7 s | 103 s |
 | b3 | Arm b again, right after arm j3 (`SAVE_AS=b3 run.sh b 3`) | 3 | **120 s** (119–120) | — | 14.3 s | 106 s |
+| j4 | Arm j on 22 Dec, the image named by digest, alternated with k0 and k | 5 | **105 s** (104–141) | — | 1.8 s | 103 s |
+| k0 | Arm j4 with `compileCache: Capture` and no tree on the node | 5 | **106 s** (105–107) | — | 1.8 s | 104 s |
+| k | Arm k0 again, started from its tree | 5 | **90 s** (89–92) | — | 1.8 s | 88 s |
 
 \* In arm a the download leaves the files in page cache, so loading them reads from RAM.
 
@@ -187,6 +190,43 @@ The ready label ended on both GPU nodes and not on the server. Both replicas has
 - **The mount waited for the fetch.** The agent's `NodePublishVolume` held the request for 120 s, the kubelet's deadline, and failed with `DeadlineExceeded`. The retry succeeded when the fetch completed at 127.6 s.
 - **The image pull came after the mount.** The kubelet mounts volumes before it pulls images, so the fetch and the 9.3 GiB pull ran one after the other.
 - **The warm came too late.** The reader pod was created at the mount, at 00:31:26, but its container started at 00:35:59, one second after the engine's image pull ended. vLLM then read the weights from disk while the reader did. The cause of the wait is not established. The reader's image was on the node, so it was not a pull. The kubelet or containerd serializing behind the large pull is the likely cause (inferred).
+
+## The compile cache as built (arms j4, k0 and k, 22 Dec)
+
+ModelWarm from `main` at `a17457d` with `compileCache.enabled`, on gpu1. `hack/baseline/compile-arms.sh run` alternated the three arms for 5 rounds, with the page cache dropped before every run. All three pods name the engine image by digest. Arm j4 is arm j. Arm k0 is the same pod in a cache with `compileCache: Capture` and no tree on the node. Arm k is k0's pod again, started from k0's tree.
+
+| Arm | Created to `ContainersReady`, median (min–max) | Created to Ready | Compile | Result on the pod |
+|---|---|---|---|---|
+| j4 | 105 s (104–141) | 105 s (104–141) | 22.2 s | none |
+| k0 | 106 s (105–106) | 106 s (105–107) | 22.3 s | `captured` in 5 of 5 |
+| k | 90 s (89–91) | **90 s** (89–92) | 14.4 s | `hit` in 5 of 5 |
+
+**Every pass mark of [0003](decisions/0003-compile-cache.md#measurement) is met.** Arm k is at 90 s against 91 s or less, and 15 s better than arm j4 against 13 s or more. The first start, which is captured, costs at most 1 s more.
+
+- **The gate costs at most 1 s.** Ready came at most 1 s after `ContainersReady` in every k0 and k run. The marks are 2 s and 1 s, and the timestamps have a resolution of one second.
+- **The mount is not measurable in the total.** Over 20 pods each, the p99 of the volume's mount is 0.071 s with arm k's tree copied into it and 0.010 s empty. The mark is 1 s.
+- **Run j4-3 (141 s) is not a normal arm j start.** The session's connection dropped during the first attempt at this run. The repeat dropped the page cache while the first attempt's reader was still reading, so the agent did not start another one, and the weight load took 37.5 s. It is kept, and the median does not depend on it.
+
+## Image warming probe (IW0, 22 Dec)
+
+The ten checks of [0004](decisions/0004-image-warming.md#prs-in-landing-order), run with `hack/baseline/iw0.sh`. Raw output is in `results/iw0/<check>/`. gpu1 did checks 1 to 5, 9 and 10, and gpu2 the rest.
+
+| Check | Result |
+|---|---|
+| 9. The engine image as an `image` volume | Works on k3s v1.37.3 with containerd 2.3.7. It is a read-only overlay, not `noexec`. A read through it is resident for a container of the image, and the reverse. `mincore` tells UID 65532 that every page is resident, and UID 0 the true count. 3 of 189,356 files are not root's. A walk takes 26 s from a cold cache |
+| 1. Where the image is | On the root EBS volume (gp3), not on the instance NVMe. `fio` reads it at 132 MB/s. 39 layers, 25.8 GB on disk |
+| 2. The start set | 1.90 GiB in 13,909 files, 7.9% of the image. The largest parts are `nvidia` 611 MB, `triton` 521 MB and `torch` 256 MB. Another 69 MiB is resident in the host's NVIDIA libraries |
+| 3. The floor | 76 s for a second start with no drop between, against 105 s. `runtime-import` is 9.7 s against 25.4 s. The weights stay wholly resident, and 26 GiB is available at Ready |
+| 4. Arm m by hand, weights in RAM first | **89 s** (88, 89, 89). **Misses the mark**: 85 s or less, and at least 20 s better than arm j4's 105 s |
+| 5. Arm m0 by hand, everything cold | **89 s** (89, 90, 89). Meets its mark, at least 10 s better than arm j4 |
+| 10. The profile's size | 1.39 MB, or 127 KB with gzip |
+| 6. After a fresh pull on gpu2 | 95.3% of the start set is resident, at once and after 10 minutes |
+| 7. The fetch and the pull together | The fetch took 136 s alone and 131 s with the pull, and the pull 264 s alone and 260 s with the fetch. Neither slows the other |
+| 8. Why the weights reader started late in `untainted` | The kubelet mounts volumes before it pulls the image. The mount waits for the fetch, so the pull starts only after it. The kubelet's pulls are not serialized |
+
+- **Arm m is limited by the image's disk.** The image reader needed 16.2 s for the start set, about 126 MB/s, which is the volume's rate. The engine imports during that time, so `runtime-import` fell only to 20.4 s and not to the floor's 9.7 s.
+- **Reading the weights first adds nothing here.** Arms m and m0 are equal. In arm m0 the engine read its first shard 47.4 to 47.9 s after the pod was created, and the weights reader finished at 47.0 to 47.8 s, so there is no margin left.
+- **A pull that follows the fetch can push the weights out of RAM.** In check 8 the pod reached Ready after 522 s. The weights reader had read all 15.24 GB, but when it was recorded as finished, during the 246 s pull, 0.42 GB was resident, and the weight load took 44.1 s. A pull that ends before the mount avoids this.
 
 ## Why the local disk lost to S3
 

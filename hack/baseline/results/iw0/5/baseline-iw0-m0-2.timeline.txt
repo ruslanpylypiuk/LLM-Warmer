@@ -1,0 +1,4 @@
+the image reader read from 1.4 s to 17.6 s after the pods were created
+the engine read its first shard 47.9 s after
+the weights reader finished 47.8 s after
+total 90 s

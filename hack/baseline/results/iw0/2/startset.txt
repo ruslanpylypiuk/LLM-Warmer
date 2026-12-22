@@ -1,0 +1,48 @@
+walked /image in 24.0 s: 189356 files, 23.99 GiB, in 21416 directories
+skipped: 3 files not owned by root (0.0 MiB), 1455 symlinks, 0 other, 0 unreadable, 0 unreadable files, 2 unreadable dirs, 0 changed, 0 past the limit of 1000000 files
+resident: 13909 files, 1.90 GiB (7.9% of the bytes), profile /profile/profile: 13909 lines, 1387801 bytes
+
+| top directory | files | bytes | resident files | resident bytes |
+|---|---|---|---|---|
+| `.` | 2 | 21622 | 0 | 0 |
+| `etc` | 242 | 570754 | 17 | 187007 |
+| `opt` | 201 | 4108334 | 3 | 679936 |
+| `root` | 21 | 23283454 | 0 | 0 |
+| `run` | 2 | 7 | 0 | 0 |
+| `tmp` | 3 | 256 | 0 | 0 |
+| `usr` | 186135 | 25714713181 | 13889 | 2040151340 |
+| `var` | 2325 | 12554604 | 0 | 0 |
+| `vllm-workspace` | 425 | 3043081 | 0 | 0 |
+
+| directory, 6 levels, by resident bytes | files | bytes | resident files | resident bytes |
+|---|---|---|---|---|
+| `usr/local/lib/python3.14/dist-packages/nvidia` | 2362 | 3607818218 | 16 | 610947088 |
+| `usr/local/lib/python3.14/dist-packages/triton` | 554 | 934652661 | 132 | 521047868 |
+| `usr/local/lib/python3.14/dist-packages/torch` | 14368 | 1211435772 | 3751 | 255564366 |
+| `usr/local/lib/python3.14/dist-packages/nvidia_cutlass_dsl` | 606 | 510169600 | 223 | 85868439 |
+| `usr/lib/x86_64-linux-gnu` | 431 | 537560321 | 387 | 85804049 |
+| `usr/local/lib/python3.14/dist-packages/vllm` | 10607 | 544579706 | 1421 | 70629540 |
+| `usr/local/lib/python3.14/dist-packages/tilelang` | 7800 | 197988208 | 792 | 67905207 |
+| `usr/local/lib/python3.14/dist-packages/transformers` | 5903 | 120870494 | 1933 | 43215899 |
+| `usr/local/lib/python3.14/dist-packages/flashinfer` | 17147 | 839569374 | 639 | 25804532 |
+| `usr/libexec/gcc/x86_64-linux-gnu/13` | 7 | 93988352 | 3 | 22412160 |
+| `usr/local/lib/python3.14/dist-packages/nixl_cu13.libs` | 171 | 122042038 | 102 | 19721735 |
+| `usr/local/lib/python3.14/dist-packages/mooncake_transfer_engine_cuda13.libs` | 14 | 57402574 | 6 | 15966208 |
+| `usr/local/lib/python3.14/dist-packages/sympy` | 3093 | 72478696 | 436 | 13945542 |
+| `usr/local/lib/python3.14/dist-packages/opencv_python_headless.libs` | 13 | 97409045 | 13 | 10912257 |
+| `usr/local/lib/python3.14/dist-packages/numpy` | 1297 | 39802559 | 107 | 10389455 |
+| `usr/bin` | 489 | 95136466 | 9 | 9669656 |
+| `usr/local/lib/python3.14/dist-packages/cv2` | 53 | 82610831 | 12 | 9118807 |
+| `usr/local/lib/python3.14/dist-packages/cuda` | 748 | 48299479 | 78 | 8511208 |
+| `usr/local/lib/python3.14/dist-packages/grpc` | 114 | 17470903 | 21 | 7217891 |
+| `usr/local/cuda-13.2/bin` | 9 | 141268921 | 1 | 7204864 |
+| `usr/local/lib/python3.14/dist-packages/tokenizers` | 43 | 11622169 | 15 | 6626138 |
+| `usr/local/lib/python3.14/dist-packages/torchvision` | 372 | 14313821 | 181 | 4577754 |
+| `usr/local/lib/python3.14/dist-packages/networkx` | 1181 | 16251973 | 286 | 4475483 |
+| `usr/local/lib/python3.14/dist-packages/pydantic_core` | 8 | 5486418 | 3 | 4474728 |
+| `usr/local/lib/python3.14/dist-packages` | 14 | 12994341 | 3 | 4313355 |
+| `usr/local/lib/python3.14/dist-packages/tvm_ffi` | 267 | 9346948 | 33 | 4270004 |
+| `usr/local/lib/python3.14/dist-packages/pillow.libs` | 18 | 14686786 | 12 | 3911101 |
+| `usr/local/lib/python3.14/dist-packages/torchvision.libs` | 7 | 8944858 | 7 | 3716265 |
+| `usr/local/lib/python3.14/dist-packages/torchcodec.libs` | 7 | 12406503 | 7 | 3669395 |
+| `usr/local/lib/python3.14/dist-packages/numpy.libs` | 3 | 28493675 | 3 | 3661824 |

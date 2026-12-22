@@ -1,6 +1,18 @@
 # 0004: An image is pulled when its cache is placed, and the pages a start reads from it are read at mount, by a reader pod that mounts the image as a volume
 
-Status: accepted, 21 Dec 2026, with the choices in [Decisions for the owner](#decisions-for-the-owner). The IW0 probe can still amend it. Builds on [0001](0001-warm-the-start-path.md), which named image files as the third part of the start path and left open how the agent warms them. Nothing here is built, and no GPU run has checked this design. A probe on kind on 21 Dec checked how `image` volumes and `mincore` behave ([What the kind probe showed](#what-the-kind-probe-showed)). Each number says whether it is measured, with its source, or inferred. The IW0 probe in [PRs in landing order](#prs-in-landing-order) runs before any code, and its results amend this record, as CC0 amended [0003](0003-compile-cache.md). [Unconfirmed](#unconfirmed) lists what rests on reading and not on a run.
+Status: accepted, 21 Dec 2026, with the choices in [Decisions for the owner](#decisions-for-the-owner). Amended on 22 Dec by the IW0 probe: only the pull is built. [What IW0 settled](#what-iw0-settled) lists the changes. Builds on [0001](0001-warm-the-start-path.md), which named image files as the third part of the start path and left open how the agent warms them. Nothing here is built. A probe on kind on 21 Dec checked how `image` volumes and `mincore` behave ([What the kind probe showed](#what-the-kind-probe-showed)). Each number says whether it is measured, with its source, or inferred. The IW0 probe in [PRs in landing order](#prs-in-landing-order) ran before any code, and its results amend this record, as CC0 amended [0003](0003-compile-cache.md). [Unconfirmed](#unconfirmed) lists what rests on reading and not on a run.
+
+## What IW0 settled
+
+The probe ran on 22 Dec on two g5.2xlarge nodes. The numbers are in [baseline.md](../baseline.md#image-warming-probe-iw0-22-dec). Where this section and the rest of the record differ, this section wins.
+
+- **IW3 and IW4 are not built.** Check 4 gave 89 s, and arm m's mark is 85 s or less and at least 20 s better than arm j. [Decisions for the owner](#decisions-for-the-owner), item 6, set this rule before the run.
+- **IW2 stays, and may be worth more than this record says.** After a fresh pull 95.3% of the start set is resident, and still is after 10 minutes. So a pull that ends before the pod arrives should also give that first start warm image files (inferred: no start was timed after such a pull).
+- **The saving at mount is real, and smaller than the mark.** Arm m0, with everything cold, is 16 s better than arm j. The image is on a gp3 volume that reads at 132 MB/s, where this record assumed 339 MB/s. On a faster image disk arm m could meet its mark. That is not measured, and it is what would reopen IW3 and IW4.
+- **IW1 is smaller.** It leaves out `spec.imageProfiles` and `status.images[].profile`, which only a profile needs. No recording pod runs as UID 0.
+- **The fetch and the pull can run together.** Each took as long as it does alone.
+- **The late reader in `untainted` is explained.** The kubelet mounts a pod's volumes before it pulls its image, and the mount waits for the fetch. The pull then pushed the weights out of RAM. Holding the taint until the pull ends should avoid both.
+- **`warm: Keep` is not next.** Arms m and m0 are equal, so weights in RAM before the mount add nothing at this image disk speed. This answers item 5.
 
 ## The question
 
@@ -392,7 +404,7 @@ IW1 follows IW0. IW2 needs IW1. IW3 needs IW2, and IW4 needs IW3. IW2 is worth i
 
 ## Unconfirmed
 
-IW0 settles:
+IW0 has settled these ([What IW0 settled](#what-iw0-settled)):
 
 - **The start set's size, and how much of it is the image.** Nothing in the repo measures it. The cap's default and arm m's allowance depend on it.
 - **That the start set, 15.24 GB of weights and the engine fit in 32 GB.** `newnode` suggests that import pages were evicted.
@@ -412,7 +424,7 @@ IW0 does not settle:
 
 ## Decisions for the owner
 
-Accepted by the owner on 21 Dec 2026 as this record proposes them. Item 5 stays open until IW0's checks 3 to 5 give its numbers.
+Accepted by the owner on 21 Dec 2026 as this record proposes them. IW0 then answered items 5 and 6: `warm: Keep` is not next, and IW3 and IW4 are not built.
 
 1. **A record as UID 0.** `mincore` needs it. The pod has no capability, runs the agent image, and mounts one image read-only and one profile directory. Without it there is no profile, and only the pull (IW2) is left.
 2. **The Kubernetes floor for this feature.** `image` volumes are on by default from Kubernetes 1.35 and need containerd 2.1 or later. The chart's floor stays 1.30 with the feature off. The alternative for older clusters is design 3 with the agent's binary copied into the tenant's image, which widens the reader policy to any image.

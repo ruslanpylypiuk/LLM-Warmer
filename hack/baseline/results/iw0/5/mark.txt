@@ -1,0 +1,1 @@
+PASS  arm m0: median 89 s of 3 runs, at least 10 s better than arm j's 105 s
