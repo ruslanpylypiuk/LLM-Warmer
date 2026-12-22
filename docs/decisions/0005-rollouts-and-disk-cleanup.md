@@ -150,7 +150,7 @@ metadata:
 - `noRoom` counts nodes that match the selector, can be placed on, do not hold the revision, and either report less room than it needs above the reserve or already list 64 revisions. `desired` keeps its meaning.
 - `Ready` is `True` when `ready == desired > 0` and `noRoom == 0`. The reason is `Warming` while a counted node is not Ready, `NoRoom` when only full nodes are left, and `NoNodes` when no node that can be placed on matches at all.
 - The metric `modelwarm_cache_nodes` gets the phase `NoRoom`.
-- **The un-place rule.** For a node whose agent has reported its disk, walk the revisions in its spec in name order. One with zero bytes on disk and no fetch running leaves the spec if the node's room, counted without it, is less than its size. It comes back through the normal wave when room appears. Placing and un-placing use the same number, so a revision that fits is never un-placed.
+- **The un-place rule.** It applies to a node whose agent has reported its disk. The candidates are the revisions in its spec with zero bytes on disk and no fetch running. Start from the node's room with no candidate counted, which is today's number plus the candidates' sizes (read: `plan.go:254-264`). Take the candidates in name order: one that fits stays and its size is taken off the room, and one that does not fit leaves the spec. It comes back through the normal wave when room appears. The room left at the end is the number placement uses, so a revision that was just dropped is not placed again until room appears.
 - **The mount error.** When the revision is not in the node's spec and the pod's namespace is in the `ModelRevision`'s authorized namespaces, the agent answers "revision X is not placed on node Y: see the ModelCache's status". Any other namespace gets today's message. The agent may already read `ModelRevision`s (read: `charts/modelwarm/templates/agent.yaml:20-22`).
 
 ## Trust and security
@@ -192,7 +192,7 @@ metadata:
 | kind e2e, undo | Completes with no node reporting `Fetching`. |
 | kind e2e, A deleted | A's revision is out of every spec within 30 s, and gone from a node within 30 s of its last unmount. A pod that still mounts it reads its files. |
 | kind e2e, `NoRoom` | With a reserve set above the node's free share, the cache shows `noRoom` equal to the node count and reason `NoRoom`. |
-| `Plan` unit cases | A full node is counted in `noRoom` and `Ready` is `False`. A new node that got two revisions and fits one un-places the other, and loses its taint when the first is Ready. Three plans in a row over the same input write nothing after the first. A revision with bytes is never un-placed. |
+| `Plan` unit cases | A full node is counted in `noRoom` and `Ready` is `False`. A new node that got two revisions and fits one keeps the first by name, un-places the other, and loses its taint when the first is Ready. Three plans in a row over the same input write nothing after the first. A revision with bytes is never un-placed. |
 | Size | `TestLargestNodeCacheFitsInEtcd` still reports 223 bytes. |
 | `Plan` benchmark at the envelope | Within 10% of 316 ms on the same machine, and no write when converged. |
 | CSI unit | An authorized namespace gets the new message, and any other gets today's. |
