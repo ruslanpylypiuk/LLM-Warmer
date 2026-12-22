@@ -121,6 +121,6 @@ The reasons behind the larger choices are in the decision records.
 - [The architecture reference](../ARCHITECTURE.md) has the failure table, the metrics and the security model.
 - [The plan](../PLAN.md) is the history of what was built in which order.
 
-One thing you will not find in the code is image warming, which would keep the engine image's files in memory. The baseline measured that it could save 28 s of a start. It is a proposal and is not built.
+One thing you will not find in the code is image warming, which will pull the engine image onto a node while the node fetches the model. It is designed in [decision 0004](../decisions/0004-image-warming.md) and is not built.
 
 This is the last page of the guide. [The docs index](../README.md) lists everything else.
