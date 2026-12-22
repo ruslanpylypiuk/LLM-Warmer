@@ -158,6 +158,15 @@ func TestWarmImageOpensTheVolume(t *testing.T) {
 	if err := warmMain([]string{"--image=" + root}); err != nil {
 		t.Errorf("warm --image on a directory: %v", err)
 	}
+	// An image whose root its user may not read, such as one with a root of mode 0700 owned by root.
+	closed := filepath.Join(root, "closed")
+	if err := os.Mkdir(closed, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+	if err := warmMain([]string{"--image=" + closed}); err != nil {
+		t.Errorf("warm --image on a directory its user may not read: %v", err)
+	}
 	for _, args := range [][]string{
 		{"--image=" + filepath.Join(root, "missing")},
 		{"--image=" + filepath.Join(root, "file")},

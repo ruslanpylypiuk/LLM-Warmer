@@ -263,13 +263,10 @@ func warmMain(args []string) error {
 	return os.WriteFile(*resultFile, b, 0o644)
 }
 
+// openImage checks that root is a directory. It reads nothing, as an image's root need not be readable by the
+// reader's user: stat needs no permission on root itself.
 func openImage(root string) error {
-	f, err := os.Open(root)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	fi, err := f.Stat()
+	fi, err := os.Stat(root)
 	if err != nil {
 		return err
 	}
