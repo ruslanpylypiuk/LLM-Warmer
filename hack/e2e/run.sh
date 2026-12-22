@@ -10,6 +10,8 @@
 # warming taint, restarts its agent, and turns image warming off in the controller and on again. Each image step waits
 # for imageWarm.pullDeadline, so keep it short, such as 30s.
 set -euo pipefail
+# A check that pipes kubectl into grep sends grep's output to /dev/null rather than use -q: grep -q stops at the match,
+# kubectl dies of SIGPIPE on its next write, and pipefail fails the check.
 
 system=${SYSTEM_NAMESPACE:-modelwarm-system}
 node_ns=${NODE_NAMESPACE:-$system-node}
@@ -371,7 +373,7 @@ pull_reader() { # reference: the name of the GPU node's pull reader of the image
 	echo "mw-image-$(printf %s "$1" | sha256sum | cut -c1-12)-$(printf %s "$gpu" | sha256sum | cut -c1-8)"
 }
 
-tainted_now() { kubectl get node "$gpu" -o jsonpath='{.spec.taints[*].key}' | grep -qw modelwarm.io/warming; }
+tainted_now() { kubectl get node "$gpu" -o jsonpath='{.spec.taints[*].key}' | grep -w modelwarm.io/warming >/dev/null; }
 
 untainted_now() { ! tainted_now; }
 
@@ -439,7 +441,7 @@ assert json.loads(a)["compileCache"]["result"] == sys.argv[1], a' "$2"
 }
 
 # A run right after another may find its namespaces still being deleted.
-namespaces_gone() { ! kubectl get ns "$ns" "$ns-other" -o name 2>/dev/null | grep -q .; }
+namespaces_gone() { ! kubectl get ns "$ns" "$ns-other" -o name 2>/dev/null | grep . >/dev/null; }
 within 180 namespaces_gone
 
 step "a ModelCache becomes Ready"
@@ -490,7 +492,7 @@ read -r file want < <(kubectl get modelrevision "$rev" -o json |
 	python3 -c 'import json,sys; f=next(f for f in json.load(sys.stdin)["spec"]["files"] if f["digest"].startswith("sha256:")); print(f["path"], f["digest"][7:])')
 for p in $(kubectl -n "$ns" get pod -l app=engine -o name); do
 	node=$(kubectl -n "$ns" get "$p" -o jsonpath='{.spec.nodeName}')
-	kubectl get node "$node" -o json | grep -q "\"rev.modelwarm.io/$rev\": \"ready\"" || fail "$p runs on $node, which does not have the model"
+	kubectl get node "$node" -o json | grep "\"rev.modelwarm.io/$rev\": \"ready\"" >/dev/null || fail "$p runs on $node, which does not have the model"
 	got=$(kubectl -n "$ns" exec "$p" -- sha256sum "/models/tiny/$file" | cut -d' ' -f1)
 	[ "$got" = "$want" ] || fail "$p reads $file with sha256 $got, want $want"
 	if out=$(kubectl -n "$ns" exec "$p" -- touch /models/tiny/x 2>&1); then fail "$p can write to the model"; fi
@@ -749,7 +751,7 @@ YAML
 	within 90 restarted
 	kubectl -n "$system" wait pod "$agent_pod" --for=condition=Ready --timeout=120s >/dev/null
 	# The new agent's first pass reads the node's GPUs and logs what it found; a reader it started would run soon after.
-	reconciled() { kubectl -n "$system" logs "$agent_pod" -c agent | grep -qE "no NVIDIA driver|read the node's GPUs|cannot read the node's GPUs"; }
+	reconciled() { kubectl -n "$system" logs "$agent_pod" -c agent | grep -E "no NVIDIA driver|read the node's GPUs|cannot read the node's GPUs" >/dev/null; }
 	within 60 reconciled
 	sleep 10
 	[ "$(started "$node_ns" "$(pull_reader "$pulled")")" -eq "$before" ] || fail "the restarted agent pulled $pulled again"
@@ -818,7 +820,7 @@ new_agent() {
 eventually new_agent
 kubectl -n "$system" wait pod "$agent_pod" --for=condition=Ready --timeout=120s
 # The plugin serves once it has removed the scratch of the volumes no pod mounts.
-serving() { kubectl -n "$system" logs "$agent_pod" -c agent | grep -q "CSI node plugin serving"; }
+serving() { kubectl -n "$system" logs "$agent_pod" -c agent | grep "CSI node plugin serving" >/dev/null; }
 eventually serving
 [ "$(kubectl -n "$ns" exec cc-1 -- sh -c 'echo again >>/cache/f && cat /cache/f')" = $'hello\nagain' ] || fail "cc-1 lost its volume when the agent restarted"
 state=$(node_state) || fail "could not read the scratch of $gpu"
