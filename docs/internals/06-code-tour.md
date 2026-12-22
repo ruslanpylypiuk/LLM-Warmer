@@ -121,6 +121,6 @@ The reasons behind the larger choices are in the decision records.
 - [The architecture reference](../ARCHITECTURE.md) has the failure table, the metrics and the security model.
 - [The plan](../PLAN.md) is the history of what was built in which order.
 
-One thing you will not find in the code is image warming, which will pull the engine image onto a node while the node fetches the model. It is designed in [decision 0004](../decisions/0004-image-warming.md) and is not built.
+Image warming, off by default, pulls the engine image onto a node while the node fetches the model ([decision 0004](../decisions/0004-image-warming.md)). Placement lists the images in `NodeCache.spec.images` and holds the warming taint for them, in `internal/controller/placement/plan.go` (`listImages`, `imagesCondition`). The agent's side is `internal/agent/nodecache/images.go`: `decideImages` turns the spec's images and the pull readers on the node into each image's phase, and the reconciler creates and deletes the readers around its status write. The reader itself is `internal/agent/warm/pull.go`, the weights reader's pod with an `image` volume in place of the revision, running `agent warm --image`. The policy that admits it is in `charts/modelwarm/templates/node-namespace.yaml`, rendered only with `imageWarm.enabled`.
 
 This is the last page of the guide. [The docs index](../README.md) lists everything else.
