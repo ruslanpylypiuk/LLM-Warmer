@@ -212,7 +212,7 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 - [x] **Metrics.** A cold-start breakdown on every pod with a model, Prometheus metrics, and a Grafana dashboard
 - [x] **MVP proof.** The annotated vLLM Deployment on a GPU: 104 s to Ready, 15 s faster than S3 streaming. Release workflow and quickstart
 - [x] **Compile cache.** Opt-in. Each engine pod gets a private volume, and the agent captures it before the pod takes traffic. A kept cache saved 16 s in the baseline. The built feature has not been measured on a GPU yet
-- [ ] **Image warming.** The next 28 s. Proposed, not built
+- [ ] **Image warming.** The next 28 s. Designed in [decisions/0004](docs/decisions/0004-image-warming.md), not built
 - [ ] **Lifecycle and distribution.** Rollout-aware prefetch, autoscaling with a startup taint, GC, peer-to-peer fetch
 
 &nbsp;
@@ -230,6 +230,7 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 | [Decision 0001](docs/decisions/0001-warm-the-start-path.md) | Why warm the start path on the node, filled from a regional mirror |
 | [Decision 0002](docs/decisions/0002-origin-direct-by-default.md) | Why nodes fetch from Hugging Face by default, and when to turn the mirror on |
 | [Decision 0003](docs/decisions/0003-compile-cache.md) | The compile cache: a private volume per pod, captured by the agent before the pod takes traffic |
+| [Decision 0004](docs/decisions/0004-image-warming.md) | Image warming, not built: an image is pulled when its cache is placed, and the pages a start reads are read at mount |
 | [API reference](docs/api.md) | Every field of the three CRDs |
 
 &nbsp;
