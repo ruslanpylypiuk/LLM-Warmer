@@ -199,7 +199,7 @@ func run(o options) error {
 			return err
 		}
 		warmer = w
-		pulls = warm.NewPuller(mgr.GetClient(), warmCfg, o.pullDeadline)
+		pulls = warm.NewPuller(mgr.GetClient(), mgr.GetAPIReader(), warmCfg, o.pullDeadline)
 	}
 	gpu := func() (*v1alpha1.NodeGPU, error) { return nvidia.Read(nvidia.Dir) }
 	plugin := csi.New(st, mgr.GetClient(), csi.Kernel{}, warmer, func() { r.Wake() },

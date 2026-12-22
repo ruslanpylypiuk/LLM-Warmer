@@ -29,7 +29,8 @@ const (
 type Pulls interface {
 	// List returns the pull readers on the node.
 	List(context.Context) ([]warm.Pull, error)
-	// Start creates the pull reader of an image. One that exists already counts as started.
+	// Start creates the pull reader of an image. A pod of its name counts as started only if it is this node's
+	// reader of the image.
 	Start(context.Context, v1alpha1.ImageRef) error
 	// Stop deletes a pull reader.
 	Stop(context.Context, warm.Pull) error

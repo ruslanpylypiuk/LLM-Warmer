@@ -1,6 +1,8 @@
 package warm
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 )
@@ -20,7 +23,7 @@ func image(i int) v1alpha1.ImageRef {
 }
 
 func (e *env) puller() *Puller {
-	return NewPuller(e.c, Config{NodeName: node, Namespace: namespace, Image: "registry.example/agent:v1", StoreDir: storeDir, HostStoreDir: hostDir},
+	return NewPuller(e.c, e.c, Config{NodeName: node, Namespace: namespace, Image: "registry.example/agent:v1", StoreDir: storeDir, HostStoreDir: hostDir},
 		15*time.Minute)
 }
 
@@ -140,6 +143,53 @@ func TestListShowsPullReaders(t *testing.T) {
 		g.Created, g.EndedAt, w.Created, w.EndedAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
 		if g != w {
 			t.Errorf("reader %d = %+v\nwant       %+v", i, g, w)
+		}
+	}
+}
+
+// A pod of the reader's name that is not this node's reader of the image, as one made with a stolen token on another
+// node, fails the start with what holds the name: the agent's cache would never show it.
+func TestStartRefusesAnotherPodOfTheReadersName(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pod  func(*corev1.Pod)
+		want string
+	}{
+		{"another node", func(p *corev1.Pod) { p.Spec.NodeName = "another-node" }, `runs on node "another-node"`},
+		{"no labels", func(p *corev1.Pod) { p.Labels = nil }, "lacks the pull reader's labels"},
+		{"only the image label", func(p *corev1.Pod) { p.Labels = map[string]string{LabelImage: imageHash(image(1))} }, "lacks the pull reader's labels"},
+		{"another image's label", func(p *corev1.Pod) { p.Labels[LabelImage] = imageHash(image(2)) }, "lacks the pull reader's labels"},
+		{"another image", func(p *corev1.Pod) { p.Spec.Volumes[0].Image.Reference = string(image(2)) }, "mounts another image"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			pl := e.puller()
+			squat := pl.pullPod(image(1))
+			tc.pod(squat)
+			if err := e.c.Create(t.Context(), squat); err != nil {
+				t.Fatal(err)
+			}
+			err := pl.Start(t.Context(), image(1))
+			want := "pod " + PullPodName(node, image(1)) + " has the reader's name, but " + tc.want
+			if err == nil || err.Error() != want {
+				t.Errorf("Start = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
+// The pod that holds the reader's name is read from the API server, as the agent's cache shows only readers.
+func TestStartReadsThePodOfTheNameFromTheAPIServer(t *testing.T) {
+	e := newEnv(t)
+	cached := interceptor.NewClient(e.c.(client.WithWatch), interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return errors.New("the cache shows only readers")
+		},
+	})
+	pl := NewPuller(cached, e.c, e.puller().cfg, 15*time.Minute)
+	for range 2 {
+		if err := pl.Start(t.Context(), image(1)); err != nil {
+			t.Errorf("Start = %v, want none for this node's reader", err)
 		}
 	}
 }

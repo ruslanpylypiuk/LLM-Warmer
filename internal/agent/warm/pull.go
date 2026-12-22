@@ -11,6 +11,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -65,15 +66,17 @@ type Pull struct {
 // readers an earlier one left.
 type Puller struct {
 	client client.Client
-	cfg    Config
+	// api reads from the API server a pod of a reader's name that the cache does not show.
+	api client.Reader
+	cfg Config
 	// deadline is the reader's activeDeadlineSeconds, so a reader whose agent is gone ends too.
 	deadline time.Duration
 }
 
 // NewPuller returns a Puller whose readers run until deadline. c reads this node's readers from the cache that
-// Config.PodCache limits, and writes them.
-func NewPuller(c client.Client, cfg Config, deadline time.Duration) *Puller {
-	return &Puller{client: c, cfg: cfg, deadline: deadline}
+// Config.PodCache limits, and writes them. api reads a pod by name from the API server.
+func NewPuller(c client.Client, api client.Reader, cfg Config, deadline time.Duration) *Puller {
+	return &Puller{client: c, api: api, cfg: cfg, deadline: deadline}
 }
 
 // List returns the pull readers on this node.
@@ -128,13 +131,36 @@ func reasoned(reason, message string) string {
 	return reason + ": " + message
 }
 
-// Start creates the pull reader of ref. One that exists already counts as started.
+// Start creates the pull reader of ref. A pod of its name that exists already counts as started only if it is this
+// node's reader of ref. Another pod of that name, made with a stolen token or by a hash collision, never shows in this
+// node's cache, and the image would wait for it for good.
 func (p *Puller) Start(ctx context.Context, ref v1alpha1.ImageRef) error {
-	err := p.client.Create(ctx, p.pullPod(ref))
-	if apierrors.IsAlreadyExists(err) {
-		return nil
+	pod := p.pullPod(ref)
+	err := p.client.Create(ctx, pod)
+	if !apierrors.IsAlreadyExists(err) {
+		return err
 	}
-	return err
+	var held corev1.Pod
+	if err := p.api.Get(ctx, client.ObjectKeyFromObject(pod), &held); err != nil {
+		return fmt.Errorf("read pod %s, which has the reader's name: %w", pod.Name, err)
+	}
+	if why := p.notReader(&held, ref); why != "" {
+		return fmt.Errorf("pod %s has the reader's name, but %s", pod.Name, why)
+	}
+	return nil
+}
+
+// notReader says how pod differs from this node's pull reader of ref, and is empty when it does not.
+func (p *Puller) notReader(pod *corev1.Pod, ref v1alpha1.ImageRef) string {
+	switch {
+	case pod.Spec.NodeName != p.cfg.NodeName:
+		return fmt.Sprintf("runs on node %q", pod.Spec.NodeName)
+	case !labels.SelectorFromSet(readerLabels).Matches(labels.Set(pod.Labels)) || pod.Labels[LabelImage] != imageHash(ref):
+		return "lacks the pull reader's labels"
+	case pullOf(pod).Ref != ref:
+		return "mounts another image"
+	}
+	return ""
 }
 
 // Stop deletes the pull reader r, unless it is another pod of its name by now.
