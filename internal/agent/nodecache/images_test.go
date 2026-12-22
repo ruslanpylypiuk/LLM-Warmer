@@ -1,0 +1,424 @@
+package nodecache
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+
+	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/warm"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
+)
+
+// fakePulls is the node's pull readers as the agent's cache shows them. A start creates no reader in it: a test adds
+// the reader the kubelet runs, as the cache shows a new pod only later.
+type fakePulls struct {
+	mu       sync.Mutex
+	readers  []warm.Pull
+	starts   []v1alpha1.ImageRef
+	stops    []string
+	startErr error
+}
+
+func (f *fakePulls) List(context.Context) ([]warm.Pull, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.readers), nil
+}
+
+func (f *fakePulls) Start(_ context.Context, ref v1alpha1.ImageRef) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.starts = append(f.starts, ref)
+	return f.startErr
+}
+
+func (f *fakePulls) Stop(_ context.Context, r warm.Pull) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stops = append(f.stops, r.Name)
+	f.readers = slices.DeleteFunc(f.readers, func(x warm.Pull) bool { return x.UID == r.UID })
+	return nil
+}
+
+// take returns the starts and stops since the last take.
+func (f *fakePulls) take() (starts []v1alpha1.ImageRef, stops []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	starts, stops, f.starts, f.stops = f.starts, f.stops, nil, nil
+	return starts, stops
+}
+
+// set replaces the reader of r.Ref, or adds it.
+func (f *fakePulls) set(r warm.Pull) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.readers = slices.DeleteFunc(f.readers, func(x warm.Pull) bool { return x.Ref == r.Ref })
+	f.readers = append(f.readers, r)
+}
+
+func img(i int) v1alpha1.ImageRef {
+	return v1alpha1.ImageRef(fmt.Sprintf("registry.example.com/engine@sha256:%064x", i))
+}
+
+// running is the reader of ref, created now and waiting for the kubelet's pull.
+func (e *env) running(ref v1alpha1.ImageRef) warm.Pull {
+	return warm.Pull{Name: warm.PullPodName(node, ref), UID: types.UID("uid-" + e.now.Format(time.RFC3339Nano)), Ref: ref,
+		Created: e.now, Message: "ContainerCreating"}
+}
+
+func succeeded(r warm.Pull, after time.Duration) warm.Pull {
+	r.Ended, r.Succeeded, r.EndedAt, r.Message = true, true, r.Created.Add(after), ""
+	return r
+}
+
+func failed(r warm.Pull, msg string) warm.Pull {
+	r.Ended, r.Message = true, msg
+	return r
+}
+
+func (e *env) setImages(refs ...v1alpha1.ImageRef) {
+	e.t.Helper()
+	nc := e.nodeCache()
+	nc.Spec.Images = nil
+	for _, r := range refs {
+		nc.Spec.Images = append(nc.Spec.Images, v1alpha1.NodeImage{Ref: r, PlacedAt: metav1.NewTime(t0)})
+	}
+	if err := e.c.Update(e.t.Context(), nc); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// pull runs one pass at the current time and returns what it asked of the readers.
+func (e *env) pull() (starts []v1alpha1.ImageRef, stops []string, res ctrl.Result) {
+	e.t.Helper()
+	res, err := e.r.Reconcile(e.t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: node}})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	starts, stops = e.pulls.take()
+	return starts, stops, res
+}
+
+func (e *env) images() []v1alpha1.NodeImageStatus {
+	e.t.Helper()
+	return e.nodeCache().Status.Images
+}
+
+func (e *env) events() []string {
+	var out []string
+	for {
+		select {
+		case ev := <-e.rec.Events:
+			out = append(out, ev)
+		default:
+			return out
+		}
+	}
+}
+
+func wantImages(t *testing.T, got []v1alpha1.NodeImageStatus, want ...v1alpha1.NodeImageStatus) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Errorf("status.images = %+v\nwant            %+v", got, want)
+	}
+}
+
+// A listed image gets a reader at once. It is Pulling until the reader ends, then Present with the time from the
+// reader's create to its end, and the reader goes once the status says so.
+func TestListedImageIsPulledAndItsReaderDeleted(t *testing.T) {
+	e := newEnv(t)
+	e.setImages(img(1))
+	starts, _, _ := e.pull()
+	if !slices.Equal(starts, []v1alpha1.ImageRef{img(1)}) {
+		t.Fatalf("starts = %v, want the listed image", starts)
+	}
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePulling})
+
+	// The next pass, before the cache shows the reader, starts it again; the create finds it.
+	e.now = e.now.Add(time.Second)
+	if starts, _, _ := e.pull(); len(starts) != 1 {
+		t.Errorf("starts before the cache shows the reader = %v, want one more", starts)
+	}
+	r := e.running(img(1))
+	e.pulls.set(r)
+	e.now = e.now.Add(time.Minute)
+	starts, stops, res := e.pull()
+	if len(starts) != 0 || len(stops) != 0 {
+		t.Errorf("with the reader running: starts %v, stops %v; want none", starts, stops)
+	}
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePulling})
+	if res.RequeueAfter > idleInterval {
+		t.Errorf("requeue after %v, want at most %v", res.RequeueAfter, idleInterval)
+	}
+	if ev := e.events(); len(ev) != 0 {
+		t.Errorf("events while pulling = %q, want none", ev)
+	}
+
+	e.pulls.set(succeeded(r, 41600*time.Millisecond))
+	_, stops, _ = e.pull()
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePresent, PullSeconds: 42})
+	if !slices.Equal(stops, []string{r.Name}) {
+		t.Errorf("stops = %v, want the finished reader", stops)
+	}
+	if ev := e.events(); len(ev) != 1 || !strings.HasPrefix(ev[0], "Normal ImagePulled Image "+string(img(1))+" is on the node, 42s") {
+		t.Errorf("events = %q, want one ImagePulled", ev)
+	}
+
+	// Present stays, with no reader and no event.
+	e.now = e.now.Add(time.Hour)
+	starts, stops, _ = e.pull()
+	if len(starts) != 0 || len(stops) != 0 || len(e.events()) != 0 {
+		t.Errorf("after Present: starts %v, stops %v; want none, and no event", starts, stops)
+	}
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePresent, PullSeconds: 42})
+}
+
+// A reader that fails gives Failed with its message, once, and the image is pulled again after the fetch's backoff:
+// 10 s, then 20 s.
+func TestFailedPullIsRetriedAfterABackoff(t *testing.T) {
+	e := newEnv(t)
+	e.setImages(img(1))
+	e.pull()
+	r := e.running(img(1))
+	const msg = `ErrImagePull: failed to pull and unpack image: not found`
+	e.pulls.set(failed(r, msg))
+	_, stops, res := e.pull()
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImageFailed, Message: msg})
+	if !slices.Equal(stops, []string{r.Name}) {
+		t.Errorf("stops = %v, want the failed reader", stops)
+	}
+	if ev := e.events(); len(ev) != 1 || ev[0] != "Warning ImagePullFailed Image "+string(img(1))+": "+msg {
+		t.Errorf("events = %q, want one ImagePullFailed", ev)
+	}
+	if res.RequeueAfter != 10*time.Second {
+		t.Errorf("requeue after %v, want the 10s backoff", res.RequeueAfter)
+	}
+
+	e.now = e.now.Add(9 * time.Second)
+	if starts, _, _ := e.pull(); len(starts) != 0 {
+		t.Errorf("starts within the backoff = %v, want none", starts)
+	}
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImageFailed, Message: msg})
+
+	e.now = e.now.Add(time.Second)
+	if starts, _, _ := e.pull(); len(starts) != 1 {
+		t.Errorf("starts after the backoff = %v, want one", starts)
+	}
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePulling})
+
+	r = e.running(img(1))
+	e.pulls.set(failed(r, msg))
+	e.pull()
+	// The cache still shows the failed reader: it counts once.
+	e.pulls.set(failed(r, msg))
+	e.pull()
+	if ev := e.events(); len(ev) != 1 {
+		t.Errorf("events = %q, want one for the second failure", ev)
+	}
+	e.pulls.take()
+	e.now = e.now.Add(19 * time.Second)
+	if starts, _, _ := e.pull(); len(starts) != 0 {
+		t.Errorf("starts 19s after a second failure = %v, want none", starts)
+	}
+	e.now = e.now.Add(time.Second)
+	if starts, _, _ := e.pull(); len(starts) != 1 {
+		t.Errorf("starts 20s after a second failure = %v, want one", starts)
+	}
+
+	// Present ends the backoff: a later failure waits 10 s again.
+	r = e.running(img(1))
+	e.pulls.set(succeeded(r, time.Second))
+	e.pull()
+	if got := e.r.pullFailures; len(got) != 0 {
+		t.Errorf("failures after Present = %+v, want none", got)
+	}
+}
+
+// A reader that has not ended at the deadline, such as one whose image the kubelet cannot pull, is Failed and
+// deleted, so the taint does not wait for it.
+func TestPullThatOutlivesTheDeadlineFails(t *testing.T) {
+	e := newEnv(t)
+	e.setImages(img(1))
+	e.pull()
+	r := e.running(img(1))
+	r.Message = "ImagePullBackOff: Back-off pulling image"
+	e.pulls.set(r)
+
+	e.now = r.Created.Add(15*time.Minute - time.Second)
+	_, stops, res := e.pull()
+	if len(stops) != 0 || res.RequeueAfter != time.Second {
+		t.Errorf("a second before the deadline: stops %v, requeue after %v; want none and 1s", stops, res.RequeueAfter)
+	}
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePulling})
+
+	e.now = r.Created.Add(15 * time.Minute)
+	_, stops, _ = e.pull()
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImageFailed,
+		Message: "not Present 15m0s after the reader was created: ImagePullBackOff: Back-off pulling image"})
+	if !slices.Equal(stops, []string{r.Name}) {
+		t.Errorf("stops = %v, want the reader past its deadline", stops)
+	}
+}
+
+// A reader the API server refuses, as on a cluster without image volumes, gives Failed with the API server's message
+// at once, within the bound of the message field, and the create is tried again after the backoff.
+func TestRefusedReaderFails(t *testing.T) {
+	e := newEnv(t)
+	e.pulls.startErr = errors.New(`Pod "mw-image-1" is invalid: spec.volumes[0]: Required value: must specify a volume type` + strings.Repeat(", and more", 20))
+	e.setImages(img(1))
+	starts, _, _ := e.pull()
+	if len(starts) != 1 {
+		t.Fatalf("starts = %v, want one", starts)
+	}
+	st := e.images()
+	if len(st) != 1 || st[0].Phase != v1alpha1.ImageFailed || !strings.HasPrefix(st[0].Message, `create the pull reader: Pod "mw-image-1" is invalid`) ||
+		utf8.RuneCountInString(st[0].Message) != maxImageMessage {
+		t.Errorf("status.images = %+v, want Failed with the create's error in %d characters", st, maxImageMessage)
+	}
+	if ev := e.events(); len(ev) != 1 || !strings.HasPrefix(ev[0], "Warning ImagePullFailed") {
+		t.Errorf("events = %q, want one ImagePullFailed", ev)
+	}
+	e.now = e.now.Add(5 * time.Second)
+	if starts, _, _ := e.pull(); len(starts) != 0 {
+		t.Errorf("starts within the backoff = %v, want none", starts)
+	}
+	e.now = e.now.Add(5 * time.Second)
+	if starts, _, _ := e.pull(); len(starts) != 1 {
+		t.Errorf("starts after the backoff = %v, want one", starts)
+	}
+	if got := e.r.pullFailures[img(1)].n; got != 2 {
+		t.Errorf("failures = %d, want 2", got)
+	}
+}
+
+// A reader of an image the spec does not list is deleted: one a previous agent left, and one whose image left the
+// spec. The image's row goes with it.
+func TestReadersOfUnlistedImagesAreDeleted(t *testing.T) {
+	e := newEnv(t)
+	listed, left := e.running(img(1)), e.running(img(2))
+	left.UID = "uid-left"
+	noImage := warm.Pull{Name: "mw-image-other", UID: "uid-no-image", Created: e.now}
+	deleting := warm.Pull{Name: "mw-image-deleting", UID: "uid-deleting", Ref: img(3), Deleting: true}
+	e.pulls.readers = []warm.Pull{listed, left, noImage, deleting}
+	e.setImages(img(1))
+	starts, stops, _ := e.pull()
+	if len(starts) != 0 {
+		t.Errorf("starts = %v, want none: the listed image's reader runs", starts)
+	}
+	if !slices.Equal(stops, []string{left.Name, noImage.Name}) {
+		t.Errorf("stops = %v, want the reader of the unlisted image and the one without an image", stops)
+	}
+
+	e.setImages()
+	e.now = e.now.Add(time.Second)
+	_, stops, _ = e.pull()
+	if !slices.Equal(stops, []string{listed.Name}) {
+		t.Errorf("stops after the image left the spec = %v, want its reader", stops)
+	}
+	if st := e.images(); len(st) != 0 {
+		t.Errorf("status.images = %+v, want none", st)
+	}
+}
+
+// After a restart the agent keeps Present from its status, so it starts no reader for an image it has, and adopts the
+// readers that run. A Failed image is pulled again at once, as the backoff lived in the previous agent.
+func TestRestartKeepsPresentAndAdoptsReaders(t *testing.T) {
+	e := newEnv(t)
+	nc := e.nodeCache()
+	nc.Status.Images = []v1alpha1.NodeImageStatus{
+		{Ref: img(1), Phase: v1alpha1.ImagePresent, PullSeconds: 30},
+		{Ref: img(2), Phase: v1alpha1.ImagePulling},
+		{Ref: img(3), Phase: v1alpha1.ImageFailed, Message: "ErrImagePull"},
+		{Ref: img(4), Phase: v1alpha1.ImagePulling},
+	}
+	if err := e.c.Status().Update(t.Context(), nc); err != nil {
+		t.Fatal(err)
+	}
+	e.setImages(img(1), img(2), img(3), img(4))
+	r2 := e.running(img(2))
+	r4 := succeeded(e.running(img(4)), 3*time.Second)
+	r4.UID = "uid-4"
+	e.pulls.readers = []warm.Pull{r2, r4}
+
+	starts, stops, _ := e.pull()
+	if !slices.Equal(starts, []v1alpha1.ImageRef{img(3)}) {
+		t.Errorf("starts = %v, want only the Failed image", starts)
+	}
+	if !slices.Equal(stops, []string{r4.Name}) {
+		t.Errorf("stops = %v, want the reader that ended while no agent ran", stops)
+	}
+	wantImages(t, e.images(),
+		v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePresent, PullSeconds: 30},
+		v1alpha1.NodeImageStatus{Ref: img(2), Phase: v1alpha1.ImagePulling},
+		v1alpha1.NodeImageStatus{Ref: img(3), Phase: v1alpha1.ImagePulling},
+		v1alpha1.NodeImageStatus{Ref: img(4), Phase: v1alpha1.ImagePresent, PullSeconds: 3},
+	)
+	if ev := e.events(); len(ev) != 1 || !strings.HasPrefix(ev[0], "Normal ImagePulled Image "+string(img(4))) {
+		t.Errorf("events = %q, want one ImagePulled for the reader that ended", ev)
+	}
+}
+
+// An agent without a puller fails each image at once, so placement does not keep the taint for it.
+func TestAgentWithoutAPullerFailsEveryImage(t *testing.T) {
+	e := newEnv(t)
+	e.r.cfg.Pulls = nil
+	e.setImages(img(1))
+	e.pull()
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImageFailed, Message: msgNoPuller})
+}
+
+// A pull that ended is reported, and its reader deleted, only once the status says so. A status write that fails
+// keeps the reader for the next pass, which reports it once.
+func TestPullIsReportedOnceTheStatusSaysSo(t *testing.T) {
+	e := newEnv(t)
+	e.setImages(img(1))
+	e.pull()
+	r := succeeded(e.running(img(1)), 5*time.Second)
+	e.pulls.set(r)
+
+	e.failStatus = true
+	if _, err := e.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: node}}); err == nil {
+		t.Fatal("no error from a failed status write")
+	}
+	if _, stops := e.pulls.take(); len(stops) != 0 || len(e.events()) != 0 {
+		t.Errorf("with the status write refused: stops %v; want none, and no event", stops)
+	}
+
+	e.failStatus = false
+	_, stops, _ := e.pull()
+	if !slices.Equal(stops, []string{r.Name}) || len(e.events()) != 1 {
+		t.Errorf("after the status write: stops %v; want the reader, and one event", stops)
+	}
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePresent, PullSeconds: 5})
+}
+
+// A pull's new phase is written at once, while a fetch runs and the status was written less than progressInterval
+// ago: placement's warming taint waits for it.
+func TestDecideWritesAPullAtOnce(t *testing.T) {
+	name := manifest.RevisionName{}
+	o := observed{
+		fetches: map[manifest.RevisionName]fetchState{name: {running: true}},
+		images:  []v1alpha1.NodeImage{{Ref: img(1)}}, pulling: true, pullDeadline: 15 * time.Minute,
+		lastWrite: t0, now: t0.Add(time.Second),
+	}
+	if p := decide(o); !p.writeStatus || len(p.startPulls) != 1 {
+		t.Errorf("writeStatus %v, startPulls %v; want a write and a start", p.writeStatus, p.startPulls)
+	}
+	o.prev.Images = []v1alpha1.NodeImageStatus{{Ref: img(1), Phase: v1alpha1.ImagePulling}}
+	o.pulls = []warm.Pull{{Name: "r", Ref: img(1), Created: t0}}
+	o.capacity = 1
+	if p := decide(o); p.writeStatus {
+		t.Errorf("writeStatus with only the capacity changed, %v after the last write: want the rate limit", o.now.Sub(o.lastWrite))
+	}
+}

@@ -1,7 +1,7 @@
 // Package nodecache is the node agent's reconciler. It makes the node store hold exactly the revisions in its
 // node's NodeCache spec, fetching each from where the spec says, the regional mirror or the revision's origin, answers
-// the spec's compile cache capture requests, keeps the compile cache trees its entries and requests name, and is the
-// only writer of that NodeCache's status.
+// the spec's compile cache capture requests, keeps the compile cache trees its entries and requests name, pulls the
+// spec's images, and is the only writer of that NodeCache's status.
 package nodecache
 
 import (
@@ -18,6 +18,7 @@ import (
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/compile"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/warm"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/compilekey"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
@@ -77,7 +78,17 @@ type observed struct {
 	// trees are the compile cache trees on disk.
 	trees []compile.Tree
 	// answers are the answers to requests captured this pass.
-	answers   map[types.UID]v1alpha1.NodeCaptureStatus
+	answers map[types.UID]v1alpha1.NodeCaptureStatus
+	// images are the spec's images, and pulls the pull readers on the node. Without pulling the agent has no puller,
+	// and every image is Failed.
+	images       []v1alpha1.NodeImage
+	pulls        []warm.Pull
+	pulling      bool
+	pullDeadline time.Duration
+	// pullFailures are each image's last failed pull, as the last written status has them.
+	pullFailures map[v1alpha1.ImageRef]pullFailure
+	// started are the pull readers created this pass, with each create's error.
+	started   map[v1alpha1.ImageRef]error
 	lastWrite time.Time
 	now       time.Time
 }
@@ -135,7 +146,15 @@ type plan struct {
 	// capture are the requests to answer before the status is written: decide runs again with their answers.
 	capture []v1alpha1.NodeCapture
 	// keepTrees are the trees an entry or a request names. Every other tree is deleted.
-	keepTrees    map[string]bool
+	keepTrees map[string]bool
+	// startPulls are the images to create a pull reader for before the status is written: decide runs again with the
+	// results.
+	startPulls []v1alpha1.ImageRef
+	// pulled are the images whose pull ended this pass, to report, and stopPulls the pull readers to delete. Both wait
+	// for the status to record them, and pullFailures replaces the reconciler's then.
+	pulled       []v1alpha1.NodeImageStatus
+	stopPulls    []warm.Pull
+	pullFailures map[v1alpha1.ImageRef]pullFailure
 	status       v1alpha1.NodeCacheStatus
 	writeStatus  bool
 	requeueAfter time.Duration
@@ -283,6 +302,8 @@ func decide(o observed) plan {
 		p.keep = keep
 	}
 	answers, answered := decideCaptures(o, &p)
+	images, next := decideImages(o, &p)
+	requeue = min(requeue, next)
 
 	p.status = v1alpha1.NodeCacheStatus{
 		CapacityBytes: o.capacity,
@@ -293,14 +314,17 @@ func decide(o observed) plan {
 		GPU:           o.gpu,
 		CompileCaches: decideTrees(o, &p),
 		Captures:      answers,
+		Images:        images,
 		Conditions:    o.prev.Conditions,
 	}
 	if running {
 		requeue = min(requeue, progressInterval)
 	}
 	if !equality.Semantic.DeepEqual(o.prev, p.status) {
-		// A new answer goes out at once: a pod waits at its readiness gate for it.
-		if wait := o.lastWrite.Add(progressInterval).Sub(o.now); running && wait > 0 && !answered {
+		// A new answer goes out at once, as a pod waits at its readiness gate for it, and so does a pull's phase,
+		// which placement's warming taint waits for.
+		pulled := !equality.Semantic.DeepEqual(o.prev.Images, images)
+		if wait := o.lastWrite.Add(progressInterval).Sub(o.now); running && wait > 0 && !answered && !pulled {
 			requeue = min(requeue, wait)
 		} else {
 			p.writeStatus = true

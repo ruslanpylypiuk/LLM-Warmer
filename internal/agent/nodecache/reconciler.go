@@ -11,6 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/compile"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/warm"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/compilekey"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/source"
@@ -57,6 +59,12 @@ type Config struct {
 	Trees *compile.Store
 	// Capture answers a compile cache capture request, with the node's class. Nil fails every request.
 	Capture func(v1alpha1.NodeCapture, compilekey.NodeClass) v1alpha1.NodeCaptureStatus
+	// Pulls pulls the spec's images. Nil fails every image.
+	Pulls Pulls
+	// PullDeadline is how long a pull reader may run before its image is Failed and pulled again after a backoff.
+	PullDeadline time.Duration
+	// Events records the end of each pull on the NodeCache. Nil records none.
+	Events events.EventRecorder
 }
 
 var errInUse = errors.New("a pod mounts the revision")
@@ -86,6 +94,8 @@ type Reconciler struct {
 	diskProbe chan int64
 	// gpuRead is what the last GPU read gave, as logged.
 	gpuRead string
+	// pullFailures are each image's last failed pull, as the last written status has them.
+	pullFailures map[v1alpha1.ImageRef]pullFailure
 }
 
 // New returns a Reconciler whose fetches run until ctx ends. mirror builds the source for a mirror location, and api
@@ -108,12 +118,18 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	self := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: r.cfg.NodeName}}}
 	})
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		Named("nodecache").
 		// The agent's own status writes change no generation, so they wake nothing.
 		For(&v1alpha1.NodeCache{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		WatchesRawSource(ctrlsource.Channel(r.events, self)).
-		Complete(r)
+		WatchesRawSource(ctrlsource.Channel(r.events, self))
+	if r.cfg.Pulls != nil {
+		b = b.Watches(&corev1.Pod{}, self, builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
+			_, ok := o.GetLabels()[warm.LabelImage]
+			return ok
+		})))
+	}
+	return b.Complete(r)
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -179,6 +195,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	o.io, o.mirrorProbed, o.lastWrite, o.now = r.io, r.mirrorProbed, r.lastWrite, r.now()
 	o.diskProbing = r.diskProbe != nil
+	o.images, o.pulling, o.pullDeadline, o.pullFailures = nc.Spec.Images, r.cfg.Pulls != nil, r.cfg.PullDeadline, r.pullFailures
+	if r.cfg.Pulls != nil {
+		if o.pulls, err = r.cfg.Pulls.List(ctx); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 
 	p := decide(o)
 	if p.probe != nil {
@@ -192,6 +214,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 		o.now = r.now()
+		p = decide(o)
+	}
+	if len(p.startPulls) > 0 {
+		o.started = r.startPulls(ctx, p.startPulls)
 		p = decide(o)
 	}
 
@@ -230,6 +256,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		r.fetcher.start(j)
 		logger.Info("fetch started", "revision", j.name.String(), "from", j.from(), "bytes", j.manifest.Size())
 	}
+	written := !p.writeStatus
 	if p.writeStatus {
 		patch := client.MergeFrom(nc.DeepCopy())
 		nc.Status = p.status
@@ -237,8 +264,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.client.Status().Patch(ctx, &nc, patch); err != nil {
 			errs = append(errs, err)
 		} else {
-			r.lastWrite = o.now
+			r.lastWrite, written = o.now, true
 		}
+	}
+	// A pull that ended is reported, and its reader deleted, only once the status says so: otherwise the next pass
+	// sees the reader again.
+	if written {
+		errs = append(errs, r.finishPulls(ctx, &nc, p))
 	}
 	return ctrl.Result{RequeueAfter: p.requeueAfter}, errors.Join(errs...)
 }

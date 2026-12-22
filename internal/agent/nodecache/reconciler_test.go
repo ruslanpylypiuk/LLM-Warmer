@@ -22,6 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -111,6 +112,11 @@ type env struct {
 	capture func(v1alpha1.NodeCapture, compilekey.NodeClass) v1alpha1.NodeCaptureStatus
 	// space is the store's filesystem, with the agent's default floor.
 	space *space
+	// pulls are the node's pull readers, as the agent's cache shows them.
+	pulls *fakePulls
+	rec   *events.FakeRecorder
+	// failStatus makes every status write fail.
+	failStatus bool
 }
 
 // space is a filesystem's size and free space as a test sets them. The store's own writes do not change them.
@@ -161,7 +167,8 @@ func newEnvOn(t *testing.T, d disk, objs ...client.Object) *env {
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, srv: s3test.NewServer(t, "mirror"), hub: newHub(t), root: t.TempDir(), now: t0, space: &space{capacity: 1 << 40, free: 1 << 39}}
+	e := &env{t: t, srv: s3test.NewServer(t, "mirror"), hub: newHub(t), root: t.TempDir(), now: t0, space: &space{capacity: 1 << 40, free: 1 << 39},
+		pulls: &fakePulls{}, rec: events.NewFakeRecorder(16)}
 	objs = append(objs, &v1alpha1.NodeCache{ObjectMeta: metav1.ObjectMeta{Name: node}, Status: v1alpha1.NodeCacheStatus{IO: d.io}})
 	e.c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(&v1alpha1.NodeCache{}).Build()
 	st, err := store.OpenWith(e.root, store.Options{FloorPercent: store.DefaultFloorPercent, Statfs: e.space.statfs})
@@ -188,6 +195,12 @@ func newEnvOn(t *testing.T, d disk, objs ...client.Object) *env {
 			}
 			return c.List(ctx, list, opts...)
 		},
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if e.failStatus {
+				return errors.New("status write refused")
+			}
+			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		},
 	})
 	gpu := func() (*v1alpha1.NodeGPU, error) {
 		if e.gpu == nil {
@@ -205,7 +218,8 @@ func newEnvOn(t *testing.T, d disk, objs ...client.Object) *env {
 		return e.capture(c, n)
 	}
 	e.r = New(t.Context(), api, api, st, mirror, Config{NodeName: node, Workers: 2, ProbeDisk: d.probe, DiskProbed: d.probed,
-		InUse: inUse, Namespace: agentNS, HF: hf.Client{BaseURL: e.hub.URL}, GPU: gpu, Trees: e.trees, Capture: capture},
+		InUse: inUse, Namespace: agentNS, HF: hf.Client{BaseURL: e.hub.URL}, GPU: gpu, Trees: e.trees, Capture: capture,
+		Pulls: e.pulls, PullDeadline: 15 * time.Minute, Events: e.rec},
 		func() time.Time { return e.now })
 	t.Cleanup(func() {
 		e.r.fetcher.wait()

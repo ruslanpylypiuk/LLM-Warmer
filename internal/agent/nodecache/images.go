@@ -1,0 +1,189 @@
+package nodecache
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"time"
+	"unicode/utf8"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/warm"
+)
+
+const (
+	// maxImageMessage is the bound of NodeImageStatus.message, which counts characters.
+	maxImageMessage = 128
+
+	msgNoPuller    = "this agent pulls no image: it runs without --warm-image"
+	msgPullTimeout = "not Present %s after the reader was created: %s"
+	msgPullCreate  = "create the pull reader: %v"
+)
+
+// Pulls pulls images onto the node through pull readers, as warm.Puller does.
+type Pulls interface {
+	// List returns the pull readers on the node.
+	List(context.Context) ([]warm.Pull, error)
+	// Start creates the pull reader of an image. One that exists already counts as started.
+	Start(context.Context, v1alpha1.ImageRef) error
+	// Stop deletes a pull reader.
+	Stop(context.Context, warm.Pull) error
+}
+
+// pullFailure is an image's last failed pull in this agent's life, from which its next pull waits a backoff.
+type pullFailure struct {
+	// n counts consecutive failures.
+	n  int
+	at time.Time
+	// reader is the pull reader that failed, so that a failed reader counts once while the cache still shows it. It is
+	// empty when the reader's create failed.
+	reader  types.UID
+	message string
+}
+
+// decideImages returns the pull state of each image in the spec, and when to look again. A reader that ended, or did
+// not end within the deadline, gives its image Present or Failed, and is deleted once the status says so. An image
+// with no reader keeps Present from the status, as the node's disk does not show a pull, waits out its backoff after
+// a failure, or gets a reader. A reader of an image that the spec does not list is deleted.
+func decideImages(o observed, p *plan) ([]v1alpha1.NodeImageStatus, time.Duration) {
+	next := idleInterval
+	p.pullFailures = map[v1alpha1.ImageRef]pullFailure{}
+	listed := map[v1alpha1.ImageRef]bool{}
+	for _, im := range o.images {
+		listed[im.Ref] = true
+	}
+	readers := map[v1alpha1.ImageRef]warm.Pull{}
+	for _, r := range o.pulls {
+		if _, dup := readers[r.Ref]; dup || !listed[r.Ref] {
+			if !r.Deleting {
+				p.stopPulls = append(p.stopPulls, r)
+			}
+			continue
+		}
+		readers[r.Ref] = r
+	}
+	prev := map[v1alpha1.ImageRef]v1alpha1.NodeImageStatus{}
+	for _, st := range o.prev.Images {
+		prev[st.Ref] = st
+	}
+
+	var out []v1alpha1.NodeImageStatus
+	for _, im := range o.images {
+		ref := im.Ref
+		st := v1alpha1.NodeImageStatus{Ref: ref, Phase: v1alpha1.ImagePulling}
+		last := prev[ref]
+		f, failed := o.pullFailures[ref]
+		r, running := readers[ref]
+		createErr, created := o.started[ref]
+		retryAt := f.at.Add(backoff(f.n))
+		switch {
+		case !o.pulling:
+			st.Phase, st.Message = v1alpha1.ImageFailed, msgNoPuller
+		case created && createErr != nil:
+			st.Phase, st.Message = v1alpha1.ImageFailed, clip(fmt.Sprintf(msgPullCreate, createErr))
+			f, failed = pullFailure{n: f.n + 1, at: o.now, message: st.Message}, true
+			p.pulled = append(p.pulled, st)
+		case created:
+			// The cache shows the new reader on a later pass.
+		case running && r.Deleting:
+			if last.Phase != "" {
+				st = last
+			}
+		case running && r.Ended && r.Succeeded:
+			st.Phase = v1alpha1.ImagePresent
+			st.PullSeconds = int32(math.Round(max(r.EndedAt.Sub(r.Created), 0).Seconds()))
+			failed = false
+			p.stopPulls = append(p.stopPulls, r)
+			if last.Phase != v1alpha1.ImagePresent {
+				p.pulled = append(p.pulled, st)
+			}
+		case running && (r.Ended || !o.now.Before(r.Created.Add(o.pullDeadline))):
+			msg := r.Message
+			if !r.Ended {
+				msg = fmt.Sprintf(msgPullTimeout, o.pullDeadline, r.Message)
+			}
+			st.Phase, st.Message = v1alpha1.ImageFailed, clip(msg)
+			if !failed || f.reader != r.UID {
+				f, failed = pullFailure{n: f.n + 1, at: o.now, reader: r.UID, message: st.Message}, true
+				p.pulled = append(p.pulled, st)
+			}
+			p.stopPulls = append(p.stopPulls, r)
+		case running:
+			next = min(next, r.Created.Add(o.pullDeadline).Sub(o.now))
+		case failed && o.now.Before(retryAt):
+			st.Phase, st.Message = v1alpha1.ImageFailed, f.message
+		case last.Phase == v1alpha1.ImagePresent:
+			st = last
+		default:
+			p.startPulls = append(p.startPulls, ref)
+		}
+		if failed {
+			p.pullFailures[ref] = f
+		}
+		if retry := f.at.Add(backoff(f.n)).Sub(o.now); failed && st.Phase == v1alpha1.ImageFailed && retry > 0 {
+			next = min(next, retry)
+		}
+		out = append(out, st)
+	}
+	return out, next
+}
+
+// clip keeps m within the bound of NodeImageStatus.message.
+func clip(m string) string {
+	if utf8.RuneCountInString(m) <= maxImageMessage {
+		return m
+	}
+	return string([]rune(m)[:maxImageMessage-1]) + "…"
+}
+
+// startPulls creates the pull reader of each image, and returns each create's error.
+func (r *Reconciler) startPulls(ctx context.Context, refs []v1alpha1.ImageRef) map[v1alpha1.ImageRef]error {
+	out := make(map[v1alpha1.ImageRef]error, len(refs))
+	for _, ref := range refs {
+		err := r.cfg.Pulls.Start(ctx, ref)
+		out[ref] = err
+		if err != nil {
+			log.FromContext(ctx).Error(err, "pull reader not created", "image", ref)
+		} else {
+			log.FromContext(ctx).Info("pull started", "image", ref, "readerPod", warm.PullPodName(r.cfg.NodeName, ref))
+		}
+	}
+	return out
+}
+
+// finishPulls, once the status records the pulls that ended, reports them and deletes their readers and those of
+// images the spec no longer lists.
+func (r *Reconciler) finishPulls(ctx context.Context, nc *v1alpha1.NodeCache, p plan) error {
+	r.pullFailures = p.pullFailures
+	logger := log.FromContext(ctx)
+	for _, st := range p.pulled {
+		if st.Phase == v1alpha1.ImagePresent {
+			logger.Info("image pulled", "image", st.Ref, "pullSeconds", st.PullSeconds)
+		} else {
+			logger.Info("image pull failed", "image", st.Ref, "message", st.Message)
+		}
+		if r.cfg.Events == nil {
+			continue
+		}
+		if st.Phase == v1alpha1.ImagePresent {
+			r.cfg.Events.Eventf(nc, nil, corev1.EventTypeNormal, "ImagePulled", "Pull",
+				"Image %s is on the node, %ds after its pull reader was created", st.Ref, st.PullSeconds)
+		} else {
+			r.cfg.Events.Eventf(nc, nil, corev1.EventTypeWarning, "ImagePullFailed", "Pull", "Image %s: %s", st.Ref, st.Message)
+		}
+	}
+	var errs []error
+	for _, pl := range p.stopPulls {
+		if err := r.cfg.Pulls.Stop(ctx, pl); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		logger.Info("deleted pull reader", "readerPod", pl.Name, "image", pl.Ref)
+	}
+	return errors.Join(errs...)
+}

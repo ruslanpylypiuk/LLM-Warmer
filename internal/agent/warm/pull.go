@@ -1,0 +1,153 @@
+package warm
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
+)
+
+const (
+	// LabelImage marks a pull reader, with a hash of the image it pulls.
+	LabelImage = "modelwarm.io/image"
+	imageDir   = "/image"
+)
+
+// PullArgs are a pull reader's arguments, which the modelwarm-readers policy admits with an image volume and no others.
+var PullArgs = []string{"warm", "--image=" + imageDir}
+
+// PullPodName is the pull reader of ref on node, the same for every start, so a node runs one reader of an image at a
+// time.
+func PullPodName(node string, ref v1alpha1.ImageRef) string {
+	return "mw-image-" + imageHash(ref) + "-" + nodeHash(node)
+}
+
+func imageHash(ref v1alpha1.ImageRef) string {
+	sum := sha256.Sum256([]byte(ref))
+	return hex.EncodeToString(sum[:6])
+}
+
+func nodeHash(node string) string {
+	sum := sha256.Sum256([]byte(node))
+	return hex.EncodeToString(sum[:4])
+}
+
+// Pull is a pull reader on this node, as the agent's cache shows it.
+type Pull struct {
+	Name string
+	UID  types.UID
+	// Ref is the image the reader mounts, empty for a pod of the label without an image volume.
+	Ref     v1alpha1.ImageRef
+	Created time.Time
+	// Ended is set once the reader has ended, and Succeeded when it ended well: the kubelet had pulled the image.
+	Ended     bool
+	Succeeded bool
+	// EndedAt is when its container ended, zero if it never ran.
+	EndedAt time.Time
+	// Message is what the pod's status says of a reader that did not succeed: why it waits, or why it failed.
+	Message  string
+	Deleting bool
+}
+
+// Puller pulls images onto this node through pull readers: pods that mount an image as an image volume, so the kubelet
+// pulls it with the node's credentials, and run the agent image's warm subcommand, which opens the volume and exits.
+// Nothing from the image runs. A reader belongs to the node, not to an agent pod, so an agent that starts finds the
+// readers an earlier one left.
+type Puller struct {
+	client client.Client
+	cfg    Config
+	// deadline is the reader's activeDeadlineSeconds, so a reader whose agent is gone ends too.
+	deadline time.Duration
+}
+
+// NewPuller returns a Puller whose readers run until deadline. c reads this node's readers from the cache that
+// Config.PodCache limits, and writes them.
+func NewPuller(c client.Client, cfg Config, deadline time.Duration) *Puller {
+	return &Puller{client: c, cfg: cfg, deadline: deadline}
+}
+
+// List returns the pull readers on this node.
+func (p *Puller) List(ctx context.Context) ([]Pull, error) {
+	var pods corev1.PodList
+	if err := p.client.List(ctx, &pods, client.InNamespace(p.cfg.Namespace), client.MatchingLabels(readerLabels), client.HasLabels{LabelImage}); err != nil {
+		return nil, err
+	}
+	out := make([]Pull, 0, len(pods.Items))
+	for i := range pods.Items {
+		out = append(out, pullOf(&pods.Items[i]))
+	}
+	return out, nil
+}
+
+func pullOf(pod *corev1.Pod) Pull {
+	pl := Pull{Name: pod.Name, UID: pod.UID, Created: pod.CreationTimestamp.Time, Ended: finished(pod),
+		Succeeded: pod.Status.Phase == corev1.PodSucceeded, Deleting: !pod.DeletionTimestamp.IsZero()}
+	if !pl.Succeeded {
+		pl.Message = why(pod)
+	}
+	if vs := pod.Spec.Volumes; len(vs) == 1 && vs[0].Image != nil {
+		pl.Ref = v1alpha1.ImageRef(vs[0].Image.Reference)
+	}
+	if term := terminated(pod); term != nil {
+		pl.EndedAt = term.FinishedAt.Time
+	}
+	return pl
+}
+
+// why is what a reader's status says of why it has not succeeded. It is never empty, as a Failed image has a
+// message.
+func why(pod *corev1.Pod) string {
+	if pod.Status.Reason != "" {
+		return reasoned(pod.Status.Reason, pod.Status.Message)
+	}
+	for _, s := range pod.Status.ContainerStatuses {
+		switch t, w := s.State.Terminated, s.State.Waiting; {
+		case t != nil:
+			return cmp.Or(strings.TrimSpace(t.Message), fmt.Sprintf("%s, exit code %d", cmp.Or(t.Reason, "ended"), t.ExitCode))
+		case w != nil && w.Reason != "":
+			return reasoned(w.Reason, w.Message)
+		}
+	}
+	return "the reader has not started"
+}
+
+func reasoned(reason, message string) string {
+	if message = strings.TrimSpace(message); message == "" {
+		return reason
+	}
+	return reason + ": " + message
+}
+
+// Start creates the pull reader of ref. One that exists already counts as started.
+func (p *Puller) Start(ctx context.Context, ref v1alpha1.ImageRef) error {
+	err := p.client.Create(ctx, p.pullPod(ref))
+	if apierrors.IsAlreadyExists(err) {
+		return nil
+	}
+	return err
+}
+
+// Stop deletes the pull reader r, unless it is another pod of its name by now.
+func (p *Puller) Stop(ctx context.Context, r Pull) error {
+	pod := &corev1.Pod{}
+	pod.Namespace, pod.Name = p.cfg.Namespace, r.Name
+	return client.IgnoreNotFound(p.client.Delete(ctx, pod, client.Preconditions{UID: &r.UID}))
+}
+
+// pullPod mounts ref as an image volume, pulled only if the node does not have it.
+func (p *Puller) pullPod(ref v1alpha1.ImageRef) *corev1.Pod {
+	return p.cfg.readerPod(PullPodName(p.cfg.NodeName, ref), map[string]string{LabelImage: imageHash(ref)}, p.deadline, PullArgs, imageDir,
+		corev1.Volume{Name: "image", VolumeSource: corev1.VolumeSource{
+			Image: &corev1.ImageVolumeSource{Reference: string(ref), PullPolicy: corev1.PullIfNotPresent},
+		}})
+}
