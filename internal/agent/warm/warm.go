@@ -6,6 +6,10 @@
 // Readers run in a namespace of their own, where the agent may create pods. They belong to the node, not to an agent
 // pod: the agent watches every reader on its node, so it deletes the finished ones when it starts and as each
 // finishes, including those a previous agent started. A reader whose agent is gone ends at its deadline.
+//
+// A pull reader is the same pod with an image volume in place of the revision: the kubelet pulls the image before
+// the container starts, and the container only opens the volume. The NodeCache reconciler runs pull readers, through
+// Puller.
 package warm
 
 import (
@@ -15,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -192,7 +197,11 @@ func (w *Warmer) start(log logr.Logger, rev manifest.RevisionName) (types.UID, e
 	if err != nil {
 		return "", err
 	}
-	p := w.readerPod(name, rev, filepath.Join(w.cfg.HostStoreDir, rel))
+	p := w.cfg.readerPod(name, map[string]string{LabelRevision: rev.String()}, readerDeadline,
+		[]string{"warm", "--dir=" + modelDir, "--result-file=" + corev1.TerminationMessagePathDefault}, modelDir,
+		corev1.Volume{Name: "model", VolumeSource: corev1.VolumeSource{
+			HostPath: &corev1.HostPathVolumeSource{Path: filepath.Join(w.cfg.HostStoreDir, rel), Type: ptr.To(corev1.HostPathDirectory)},
+		}})
 	// A publish that raced this one created it first, and holds the revision for it.
 	if err := w.client.Create(w.ctx, p); apierrors.IsAlreadyExists(err) {
 		return "", nil
@@ -203,19 +212,17 @@ func (w *Warmer) start(log logr.Logger, rev manifest.RevisionName) (types.UID, e
 	return p.UID, nil
 }
 
-// readerPod reads hostDir on this node. It has no memory limit, so its reads are never reclaimed to fit one: they
-// fill the page cache up to what the node holds.
-func (w *Warmer) readerPod(name string, rev manifest.RevisionName, hostDir string) *corev1.Pod {
-	l := map[string]string{LabelRevision: rev.String()}
-	for k, v := range readerLabels {
-		l[k] = v
-	}
+// readerPod runs the agent image's args on this node, with one volume mounted read-only at dir. It has no memory
+// limit, so its reads are never reclaimed to fit one: they fill the page cache up to what the node holds.
+func (c Config) readerPod(name string, l map[string]string, deadline time.Duration, args []string, dir string, v corev1.Volume) *corev1.Pod {
+	l = maps.Clone(l)
+	maps.Copy(l, readerLabels)
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: w.cfg.Namespace, Labels: l},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: c.Namespace, Labels: l},
 		Spec: corev1.PodSpec{
-			NodeName:                      w.cfg.NodeName,
+			NodeName:                      c.NodeName,
 			RestartPolicy:                 corev1.RestartPolicyNever,
-			ActiveDeadlineSeconds:         ptr.To(int64(readerDeadline.Seconds())),
+			ActiveDeadlineSeconds:         ptr.To(int64(deadline.Seconds())),
 			TerminationGracePeriodSeconds: ptr.To[int64](1),
 			// It runs wherever a pod mounted the model, whatever that node's taints.
 			Tolerations:                  []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
@@ -229,12 +236,12 @@ func (w *Warmer) readerPod(name string, rev manifest.RevisionName, hostDir strin
 			},
 			Containers: []corev1.Container{{
 				Name:  "warm",
-				Image: w.cfg.Image,
-				Args:  []string{"warm", "--dir=" + modelDir, "--result-file=" + corev1.TerminationMessagePathDefault},
+				Image: c.Image,
+				Args:  args,
 				Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("32Mi"),
 				}},
-				VolumeMounts:             []corev1.VolumeMount{{Name: "model", MountPath: modelDir, ReadOnly: true}},
+				VolumeMounts:             []corev1.VolumeMount{{Name: v.Name, MountPath: dir, ReadOnly: true}},
 				TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 				SecurityContext: &corev1.SecurityContext{
 					AllowPrivilegeEscalation: ptr.To(false),
@@ -242,9 +249,7 @@ func (w *Warmer) readerPod(name string, rev manifest.RevisionName, hostDir strin
 					Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 				},
 			}},
-			Volumes: []corev1.Volume{{Name: "model", VolumeSource: corev1.VolumeSource{
-				HostPath: &corev1.HostPathVolumeSource{Path: hostDir, Type: ptr.To(corev1.HostPathDirectory)},
-			}}},
+			Volumes: []corev1.Volume{v},
 		},
 	}
 }

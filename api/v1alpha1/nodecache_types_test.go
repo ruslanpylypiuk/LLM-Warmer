@@ -119,7 +119,7 @@ func TestLargestNodeCacheFitsInEtcd(t *testing.T) {
 	// A Present image with a message is the largest pull state the CRD admits.
 	for i := range images {
 		r := ImageRef(fmt.Sprintf("%s@sha256:%064x", strings.Repeat("r", ref-len("@sha256:")-64), i))
-		nc.Spec.Images = append(nc.Spec.Images, NodeImage{Ref: r})
+		nc.Spec.Images = append(nc.Spec.Images, NodeImage{Ref: r, PlacedAt: metav1.Now()})
 		s := NodeImageStatus{Ref: r, Phase: ImagePresent, PullSeconds: math.MaxInt32, Message: expandingText(imageMessage)}
 		nc.Status.Images = append(nc.Status.Images, s)
 		addObject(t, agent, fieldpath.MakePathOrDie("status", "images", fieldpath.KeyByFields("ref", string(s.Ref))), s)

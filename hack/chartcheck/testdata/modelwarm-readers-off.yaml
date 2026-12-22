@@ -1,0 +1,52 @@
+failurePolicy: Fail
+matchConditions:
+- expression: request.userInfo.username == "system:serviceaccount:modelwarm-system:modelwarm-agent"
+  name: by-the-agent
+matchConstraints:
+  resourceRules:
+  - apiGroups:
+    - ""
+    apiVersions:
+    - v1
+    operations:
+    - CREATE
+    resources:
+    - pods
+validations:
+- expression: variables.node != '' && has(object.spec.nodeName) && object.spec.nodeName
+    == variables.node
+  message: the agent may start a reader only on its own node
+- expression: '!(has(object.spec.hostNetwork) && object.spec.hostNetwork) && !(has(object.spec.hostPID)
+    && object.spec.hostPID) && !(has(object.spec.hostIPC) && object.spec.hostIPC)'
+  message: a reader may not use the node's namespaces
+- expression: has(object.spec.securityContext) && has(object.spec.securityContext.runAsNonRoot)
+    && object.spec.securityContext.runAsNonRoot
+  message: a reader must run as non-root
+- expression: has(object.spec.volumes) && object.spec.volumes.all(v, has(v.hostPath)
+    && v.hostPath.path.startsWith("/mnt/nvme/modelwarm/revisions/") && !v.hostPath.path.contains('..'))
+  message: a reader may mount only hostPaths of revisions in the store, and no service
+    account token
+- expression: '!has(object.spec.initContainers) || size(object.spec.initContainers)
+    == 0'
+  message: a reader has no init containers
+- expression: object.spec.containers.all(c, c.image == "ghcr.io/ruslanpylypiuk/llm-warmer/agent:golden"
+    && !has(c.command) && has(c.args) && size(c.args) > 0 && c.args[0] == 'warm' &&
+    !has(c.env) && !has(c.envFrom) && !has(c.ports))
+  message: a reader runs the agent image's warm subcommand, with no environment and
+    no ports
+- expression: object.spec.containers.all(c, !has(c.volumeMounts) || c.volumeMounts.all(m,
+    has(m.readOnly) && m.readOnly))
+  message: a reader mounts its volumes read-only
+- expression: object.spec.containers.all(c, has(c.securityContext) && has(c.securityContext.allowPrivilegeEscalation)
+    && !c.securityContext.allowPrivilegeEscalation && !(has(c.securityContext.privileged)
+    && c.securityContext.privileged) && !(has(c.securityContext.runAsNonRoot) && !c.securityContext.runAsNonRoot)
+    && !(has(c.securityContext.runAsUser) && c.securityContext.runAsUser == 0) &&
+    has(c.securityContext.capabilities) && has(c.securityContext.capabilities.drop)
+    && 'ALL' in c.securityContext.capabilities.drop && !(has(c.securityContext.capabilities.add)
+    && size(c.securityContext.capabilities.add) > 0))
+  message: a reader drops every capability and may not gain privileges
+variables:
+- expression: 'has(request.userInfo.extra) && ''authentication.kubernetes.io/node-name''
+    in request.userInfo.extra ? request.userInfo.extra[''authentication.kubernetes.io/node-name''][0]
+    : '''''
+  name: node

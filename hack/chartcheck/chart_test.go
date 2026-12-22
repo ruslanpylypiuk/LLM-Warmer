@@ -36,11 +36,21 @@ var clusterScoped = []string{"Namespace", "ClusterRole", "ClusterRoleBinding", "
 
 func helmTemplate(t *testing.T, sets ...string) (rendered, error) {
 	t.Helper()
+	return helmTemplateOn(t, "", sets...)
+}
+
+// helmTemplateOn renders the chart as for a cluster of the given Kubernetes version, or of helm's default when it is
+// empty.
+func helmTemplateOn(t *testing.T, kube string, sets ...string) (rendered, error) {
+	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
 		t.Skip("helm is not on the PATH")
 	}
 	args := []string{"template", "modelwarm", chartDir, "--namespace", release}
+	if kube != "" {
+		args = append(args, "--kube-version", kube)
+	}
 	for _, s := range sets {
 		args = append(args, "--set", s)
 	}
@@ -73,7 +83,12 @@ func helmTemplate(t *testing.T, sets ...string) (rendered, error) {
 
 func render(t *testing.T, sets ...string) rendered {
 	t.Helper()
-	objs, err := helmTemplate(t, sets...)
+	return renderOn(t, "", sets...)
+}
+
+func renderOn(t *testing.T, kube string, sets ...string) rendered {
+	t.Helper()
+	objs, err := helmTemplateOn(t, kube, sets...)
 	if err != nil {
 		t.Fatalf("helm template %v: %v", sets, err)
 	}

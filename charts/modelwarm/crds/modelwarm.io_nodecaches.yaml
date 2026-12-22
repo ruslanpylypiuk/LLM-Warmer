@@ -200,6 +200,12 @@ spec:
                 items:
                   description: NodeImage is an image the node should hold.
                   properties:
+                    placedAt:
+                      description: |-
+                        PlacedAt is when placement listed the image on this node. Placement keeps the node's warming taint for an image
+                        the agent has not reported until 5 minutes after it.
+                      format: date-time
+                      type: string
                     ref:
                       description: |-
                         ImageRef is a container image reference pinned by digest: a name, an optional tag, then @sha256: and 64 lowercase
@@ -211,6 +217,7 @@ spec:
                           :tag, then @sha256: and 64 lowercase hex digits'
                         rule: self.matches('^[a-zA-Z0-9][a-zA-Z0-9_./:-]*@sha256:[0-9a-f]{64}$')
                   required:
+                  - placedAt
                   - ref
                   type: object
                 maxItems: 8

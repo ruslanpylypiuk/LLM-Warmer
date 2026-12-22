@@ -92,6 +92,19 @@ compileCache:
   # then opens without a capture. A Go duration.
   captureTimeout: 30s
 
+# Image warming (decision 0004): each node pulls the images its caches list in ModelCache.spec.images while it fetches
+# the model, and placement keeps the node's warming taint until the pulls end. A node pulls with its own credentials,
+# through a pod that mounts the image as an image volume and runs nothing from it. Off, placement lists no image, a
+# cache that lists one has Images=False with reason Disabled, and the reader policy is as without the feature. On, it
+# needs Kubernetes 1.35 or later, where image volumes are on by default, and containerd 2.1 or later on the nodes. The
+# chart refuses to render it for an older cluster. helm template without a cluster assumes a version of its own, so
+# pass it --kube-version with the cluster's.
+imageWarm:
+  enabled: false
+  # How long a node's pull of an image may take. The image is then Failed, which lets the taint go, and is pulled
+  # again after a backoff. A Go duration.
+  pullDeadline: 15m
+
 # The controller and the agent serve Prometheus metrics on port 8080 at /metrics, over plain HTTP.
 metrics:
   # Needs the Prometheus operator.

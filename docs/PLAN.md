@@ -75,6 +75,16 @@ A separate PR is a prerequisite of CC5a. It adds a ValidatingAdmissionPolicy tha
 
 CC1 and CC2 can run in parallel after CC0. CC3 needs both, CC5a needs CC3, and CC5b needs CC4 and CC5a. The expected win is 15 s of engine init, from arm f against arm b. vLLM's 13 s trace stays unless the model class uses vLLM's ahead-of-time path, which CC0 measures. Later, and not in version 1: distribution between nodes (the old CC6), replacing a tree, marking an unstable key, and a time-based expiry.
 
+### Image warming (after the compile cache)
+
+Designed in [decisions/0004](decisions/0004-image-warming.md), amended by the IW0 probe on 22 Dec: only the pull is built. Each node pulls the images its caches list while it fetches the model, and placement keeps the warming taint until the pulls end. Reading image files into RAM at mount (IW3, IW4) missed its mark and is not built.
+
+| PR | Status | What lands | Pass mark |
+|---|---|---|---|
+| IW0 probe | done | `hack/baseline` only, in `baseline.md` | the checks of 0004 run, and 0004 is amended |
+| IW1 API | done | `ModelCache.spec.images` and the `Images` condition. `NodeCache` `spec.images` and `status.images`, at most 8 rows of the image alone. `api.md` | invalid objects refused. `make crdcheck` |
+| IW2 pull | built, off by default; kind e2e passes with the switch on and off; not measured on a GPU | placement writes `spec.images` with `placedAt`, the earliest cache first, each image once, up to 8, sets `Images`, and holds the taint for `Pulling` and for an image not reported within 5 minutes; the agent's pull reader `mw-image-<hash>-<hash>` (an `image` volume, the agent image's `warm --image=/image`), `Pulling`, `Present` with `pullSeconds`, `Failed` with a message at the pull deadline, retry with the fetch's backoff while the image stays `Failed`, Events `ImagePulled` and `ImagePullFailed`, leftover readers deleted; the reader policy admits the pull reader only with `imageWarm.enabled`; chart `imageWarm.enabled` and `pullDeadline` (15m), refused below Kubernetes 1.35 | unit: `Plan` holds the taint for `Pulling`, not for `Failed` or for a silent agent after 5 minutes, and, with the agent, lets it go within one deadline of two images that never pull, for hours, two caches share an image, a ninth image does not fit, and the switch off writes no row; the agent's phases, backoff, deadline and restart. `chartcheck`: the agent's rights do not change, the policy with the switch off is as before, and the policy, run with cel-go, refuses each change to the pull reader. kind: a listed image is `Present` and on the worker, a digest that does not exist holds the taint until its reader's deadline, then is `Failed` and the taint goes, an agent restart starts no reader for a `Present` image, a pull reader of a tag, as UID 0, with another command or with a probe is refused, the switch off removes a reader before its deadline, and with the switch off no row is written. GPU: arm p, not run |
+
 
 
 | Existing | What it does | Where ModelWarm differs |

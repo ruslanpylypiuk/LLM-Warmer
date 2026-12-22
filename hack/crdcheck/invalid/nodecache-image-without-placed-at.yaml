@@ -1,0 +1,8 @@
+# expect: spec.images[0].placedAt: Required value
+apiVersion: modelwarm.io/v1alpha1
+kind: NodeCache
+metadata:
+  name: crdcheck-image-without-placed-at
+spec:
+  images:
+    - ref: docker.io/vllm/vllm-openai@sha256:195f32f8d7ece98877dc81832c1e500dea0b5b2759481f9098ae58ddbe1757a3

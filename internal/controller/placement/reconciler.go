@@ -27,8 +27,8 @@ import (
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 )
 
-// FieldManager owns, through server-side apply, every NodeCache spec's revisions, the ready labels on each Node, and
-// status.nodes, status.readyAt and the Ready and CompileCache conditions of each ModelCache. The modelcache
+// FieldManager owns, through server-side apply, every NodeCache spec's revisions and images, the ready labels on each
+// Node, and status.nodes, status.readyAt and the Ready, CompileCache and Images conditions of each ModelCache. The modelcache
 // reconciler applies the rest of that status under its own manager, so neither writer can overwrite the other's
 // fields.
 const FieldManager = "modelwarm-placement"
@@ -44,7 +44,9 @@ type Reconciler struct {
 	Source v1alpha1.FetchSource
 	// DiskReservePercent is the share of each node's store filesystem, 0 to 100, that placement leaves free.
 	DiskReservePercent int
-	Now                func() time.Time
+	// ImageWarm lists the images of the caches that target a node in its NodeCache, for its agent to pull.
+	ImageWarm bool
+	Now       func() time.Time
 }
 
 // nodeChanged passes a Node update only when something Plan reads changed: its labels, taints, cordon, deletion, or
@@ -79,7 +81,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 			return ctrl.Result{}, err
 		}
 	}
-	ch := Plan(r.Source, r.DiskReservePercent, nodes.Items, caches.Items, revs.Items, ncs.Items, r.Now())
+	ch := Plan(r.Source, r.DiskReservePercent, r.ImageWarm, nodes.Items, caches.Items, revs.Items, ncs.Items, r.Now())
 
 	logger := log.FromContext(ctx)
 	var errs []error
@@ -109,7 +111,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 		for i, rev := range s.Revisions {
 			names[i] = rev.Name
 		}
-		logger.Info("set NodeCache revisions", "node", s.Node, "revisions", names)
+		images := make([]v1alpha1.ImageRef, len(s.Images))
+		for i, im := range s.Images {
+			images[i] = im.Ref
+		}
+		logger.Info("set NodeCache revisions", "node", s.Node, "revisions", names, "images", images)
 	}
 	for _, s := range ch.Statuses {
 		ac, err := statusApply(s)
@@ -171,23 +177,32 @@ func nodeCacheApply(s NodeCacheSpec) runtime.ApplyConfiguration {
 		revs = append(revs, m)
 	}
 	// An empty list still states that placement owns no revision there, so the ones it placed before go.
-	u.Object["spec"] = map[string]any{"revisions": revs}
+	spec := map[string]any{"revisions": revs}
+	// Left out when there is none, so that with image warming off a NodeCache is written as it was before. The images
+	// placement listed before still go, as fields it no longer applies.
+	if len(s.Images) > 0 {
+		images := make([]any, len(s.Images))
+		for i, im := range s.Images {
+			images[i] = map[string]any{"ref": string(im.Ref), "placedAt": im.PlacedAt.UTC().Format(time.RFC3339)}
+		}
+		spec["images"] = images
+	}
+	u.Object["spec"] = spec
 	return client.ApplyConfigurationFromUnstructured(u)
 }
 
-// statusApply carries only the status fields placement owns. A CompileCache condition left out is removed.
+// statusApply carries only the status fields placement owns. A CompileCache or Images condition left out is removed.
 func statusApply(s CacheStatus) (runtime.ApplyConfiguration, error) {
-	ready, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&s.Ready)
-	if err != nil {
-		return nil, err
-	}
-	conds := []any{ready}
-	if s.CompileCache != nil {
-		compile, err := runtime.DefaultUnstructuredConverter.ToUnstructured(s.CompileCache)
+	var conds []any
+	for _, c := range []*metav1.Condition{&s.Ready, s.CompileCache, s.Images} {
+		if c == nil {
+			continue
+		}
+		m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(c)
 		if err != nil {
 			return nil, err
 		}
-		conds = append(conds, compile)
+		conds = append(conds, m)
 	}
 	u := &unstructured.Unstructured{}
 	u.SetAPIVersion(v1alpha1.GroupVersion.String())

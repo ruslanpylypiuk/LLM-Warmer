@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/warm"
 )
@@ -28,12 +29,13 @@ func TestFlagsAsTheChartPassesThem(t *testing.T) {
 	o := parse(t, map[string]string{"NODE_NAME": "gpu-node-1"},
 		"--store-dir=/var/lib/modelwarm", "--workers=32", "--csi-socket=/csi/csi.sock", "--kubelet-dir=/var/lib/kubelet",
 		"--hf-endpoint=https://hf-proxy.example", "--warm-image=registry.example/agent:v1", "--store-host-dir=/var/lib/modelwarm",
-		"--namespace=modelwarm-system-node", "--compile-volume-bytes=21474836480", "--disk-floor-percent=10")
+		"--namespace=modelwarm-system-node", "--compile-volume-bytes=21474836480", "--disk-floor-percent=10",
+		"--image-pull-deadline=10m")
 	want := options{
 		healthAddr: ":8081", metricsAddr: ":8080", storeDir: "/var/lib/modelwarm", nodeName: "gpu-node-1",
 		csiSocket: "/csi/csi.sock", kubeletDir: "/var/lib/kubelet", workers: 32, warmImage: "registry.example/agent:v1",
 		storeHostDir: "/var/lib/modelwarm", namespace: "modelwarm-system-node", hfEndpoint: "https://hf-proxy.example",
-		compileVolumeBytes: 20 << 30, diskFloorPercent: 10,
+		compileVolumeBytes: 20 << 30, diskFloorPercent: 10, pullDeadline: 10 * time.Minute,
 	}
 	if o != want {
 		t.Errorf("options = %+v\nwant      %+v", o, want)
@@ -48,6 +50,9 @@ func TestDefaultsTurnOptionalFeaturesOff(t *testing.T) {
 	o := parse(t, map[string]string{"NODE_NAME": "gpu-node-1"})
 	if o.warmImage != "" || o.compileVolumeBytes != 0 {
 		t.Errorf("warm image %q, compile volume bytes %d; want both off", o.warmImage, o.compileVolumeBytes)
+	}
+	if o.pullDeadline != 15*time.Minute {
+		t.Errorf("image pull deadline %v, want the record's 15m", o.pullDeadline)
 	}
 	if err := o.validate(); err != nil {
 		t.Errorf("validate the defaults: %v", err)
@@ -77,6 +82,10 @@ func TestOptionsTheAgentRefuses(t *testing.T) {
 		{"compile volume one byte under the minimum", func(o *options) { o.compileVolumeBytes = 16<<20 - 1 }, false},
 		{"compile volume at the minimum", func(o *options) { o.compileVolumeBytes = 16 << 20 }, true},
 		{"negative compile volume", func(o *options) { o.compileVolumeBytes = -1 }, false},
+		{"no pull deadline", func(o *options) { o.pullDeadline = 0 }, false},
+		{"negative pull deadline", func(o *options) { o.pullDeadline = -time.Second }, false},
+		{"pull deadline under a second", func(o *options) { o.pullDeadline = 999 * time.Millisecond }, false},
+		{"one second pull deadline", func(o *options) { o.pullDeadline = time.Second }, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := valid()
@@ -134,6 +143,38 @@ func TestWarmFailureWritesNoResult(t *testing.T) {
 		}
 		if _, err := os.Stat(result); !os.IsNotExist(err) {
 			t.Errorf("warm %q: result file stat err = %v, want not exist", args, err)
+		}
+	}
+}
+
+// A pull reader runs "agent warm" with warm.PullArgs: it opens the image volume's root and reads nothing.
+func TestWarmImageOpensTheVolume(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "file"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if args := warm.PullArgs; len(args) != 2 || args[0] != "warm" || !strings.HasPrefix(args[1], "--image=") {
+		t.Fatalf("warm.PullArgs = %q, want warm --image=<dir>", args)
+	}
+	if err := warmMain([]string{"--image=" + root}); err != nil {
+		t.Errorf("warm --image on a directory: %v", err)
+	}
+	// An image whose root its user may not read, such as one with a root of mode 0700 owned by root.
+	closed := filepath.Join(root, "closed")
+	if err := os.Mkdir(closed, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+	if err := warmMain([]string{"--image=" + closed}); err != nil {
+		t.Errorf("warm --image on a directory its user may not read: %v", err)
+	}
+	for _, args := range [][]string{
+		{"--image=" + filepath.Join(root, "missing")},
+		{"--image=" + filepath.Join(root, "file")},
+		{"--image=" + root, "--dir=" + root},
+	} {
+		if err := warmMain(args); err == nil {
+			t.Errorf("warm %q: no error", args)
 		}
 	}
 }

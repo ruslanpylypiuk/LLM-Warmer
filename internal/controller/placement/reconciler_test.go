@@ -412,3 +412,50 @@ func TestReconcileAppliesCompileNamespacesAndCondition(t *testing.T) {
 		t.Errorf("after the opt-out, team-a has CompileCache %+v", c)
 	}
 }
+
+// With image warming on, placement applies each node's images with its revisions, and the Images condition with
+// Ready. Turned off, both images and rows go, and the condition says Disabled.
+func TestReconcileAppliesImagesAndCondition(t *testing.T) {
+	n := node("g1", gpu)
+	c := withImages(cache("team-a", "qwen", "r1", 4, gpu), t0, image(1))
+	rev := revision("r1", gb)
+	e := newEnv(t, &n, &c, &rev)
+	e.r.ImageWarm = true
+	e.reconcile()
+	got := e.nodeCache("g1").Spec.Images
+	if len(got) != 1 || got[0].Ref != image(1) || !got[0].PlacedAt.Equal(&metav1.Time{Time: t0}) {
+		t.Fatalf("images %+v, want %s placed at %v", got, image(1), t0)
+	}
+	if c := meta.FindStatusCondition(e.cache("team-a", "qwen").Status.Conditions, ConditionImages); c == nil || c.Status != metav1.ConditionTrue || c.Reason != ReasonEnabled {
+		t.Errorf("Images = %+v, want True/%s", c, ReasonEnabled)
+	}
+
+	e.r.ImageWarm = false
+	e.reconcile()
+	if got := e.nodeCache("g1").Spec.Images; len(got) != 0 {
+		t.Errorf("with image warming off, images %+v, want none", got)
+	}
+	if r := revisionNames(e.nodeCache("g1")); !slices.Equal(r, []string{"r1"}) {
+		t.Errorf("with image warming off, revisions %v, want r1 kept", r)
+	}
+	if c := meta.FindStatusCondition(e.cache("team-a", "qwen").Status.Conditions, ConditionImages); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonDisabled {
+		t.Errorf("with image warming off, Images = %+v, want False/%s", c, ReasonDisabled)
+	}
+}
+
+// With image warming off, a NodeCache is applied as it was before images existed: with no images field at all.
+func TestNodeCacheApplyLeavesImagesOutWhenNone(t *testing.T) {
+	b, err := json.Marshal(nodeCacheApply(NodeCacheSpec{Node: "g1", NodeUID: "uid-g1", Revisions: []v1alpha1.NodeRevision{{Name: "r1", Warm: v1alpha1.WarmOnMount, Source: v1alpha1.SourceMirror}}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var o struct {
+		Spec map[string]json.RawMessage `json:"spec"`
+	}
+	if err := json.Unmarshal(b, &o); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(slices.Sorted(maps.Keys(o.Spec)), []string{"revisions"}) {
+		t.Errorf("applied spec %s, want revisions alone", b)
+	}
+}

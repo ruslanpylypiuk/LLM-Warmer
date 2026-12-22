@@ -173,6 +173,7 @@ spec:
             - --coldstart-read-logs={{ .Values.coldstart.readLogs }}
             - --compile-cache={{ .Values.compileCache.enabled }}
             - --compile-capture-timeout={{ .Values.compileCache.captureTimeout }}
+            - --image-warm={{ include "modelwarm.imageWarm" . }}
             - --disk-reserve-percent={{ int .Values.placement.diskReservePercent }}
             {{- with .Values.mirror }}
             {{- if .bucket }}

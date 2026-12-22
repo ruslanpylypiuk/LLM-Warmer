@@ -106,3 +106,4 @@ release-check:
 helm-lint:
 	helm lint charts/modelwarm
 	helm lint charts/modelwarm --set metrics.podMonitor.enabled=true,metrics.dashboard.enabled=true,coldstart.readLogs=false,compileCache.enabled=true
+	helm lint charts/modelwarm --kube-version 1.35.0 --set imageWarm.enabled=true

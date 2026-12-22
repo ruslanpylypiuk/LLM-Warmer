@@ -20,7 +20,7 @@ You write a `ModelCache` and a pod. You want the pod to start fast.
 
 You install the chart, choose the nodes, and get called when a cache does not become Ready.
 
-1. [Quickstart, steps 1 to 3](quickstart.md#1-prerequisites) cover the prerequisites, the node choice and the install. The later steps cover [the mirror](quickstart.md#9-the-s3-mirror-opt-in), [the compile cache](quickstart.md#10-the-compile-cache-opt-in), [upgrade](quickstart.md#11-upgrade) and [uninstall](quickstart.md#12-uninstall).
+1. [Quickstart, steps 1 to 3](quickstart.md#1-prerequisites) cover the prerequisites, the node choice and the install. The later steps cover [the mirror](quickstart.md#9-the-s3-mirror-opt-in), [the compile cache](quickstart.md#10-the-compile-cache-opt-in), [image warming](quickstart.md#11-image-warming-opt-in), [upgrade](quickstart.md#12-upgrade) and [uninstall](quickstart.md#13-uninstall).
 2. [Concepts](internals/01-concepts.md) and [Life of a model](internals/02-life-of-a-model.md) explain what happens after `kubectl apply` and where to look when it stalls.
 3. [The node store](internals/04-node-store.md) explains the disk layout, crash recovery, and the two disk limits.
 4. [Architecture](ARCHITECTURE.md) has the [failure modes](ARCHITECTURE.md#6-failure-modes), the [metrics](ARCHITECTURE.md#7-observability) and the [security model](ARCHITECTURE.md#8-security).
@@ -69,9 +69,9 @@ Then read [CONTRIBUTING.md](../CONTRIBUTING.md) for the workflow and the checks,
 | [Decision 0001](decisions/0001-warm-the-start-path.md) | Why ModelWarm warms the start path on the node |
 | [Decision 0002](decisions/0002-origin-direct-by-default.md) | Why nodes fetch from Hugging Face by default, and when the mirror helps |
 | [Decision 0003](decisions/0003-compile-cache.md) | The compile cache: a private volume per pod, captured by the agent before the pod takes traffic |
-| [Decision 0004](decisions/0004-image-warming.md) | Image warming, not built: an image is pulled when its cache is placed. The GPU probe dropped the second half, reading image files at mount |
+| [Decision 0004](decisions/0004-image-warming.md) | Image warming: an image is pulled when its cache is placed. The pull is built, off by default, and not measured on a GPU. The GPU probe dropped the second half, reading image files at mount |
 | [Plan](PLAN.md) | The phases and the order in which the parts were built |
 
 ## What is built
 
-The weight path is built and measured: prefetch, verification, the read-only mount, warming on mount, and the cold-start report. The compile cache is built and opt-in. Its measurement on a GPU is still open. Image warming is a proposal and is not built.
+The weight path is built and measured: prefetch, verification, the read-only mount, warming on mount, and the cold-start report. The compile cache is built and opt-in. Its measurement on a GPU is still open. Image warming is built and off by default: a node pulls the images its caches list while it fetches the model. It is checked on kind and not measured on a GPU.

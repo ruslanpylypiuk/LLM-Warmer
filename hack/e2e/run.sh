@@ -5,13 +5,20 @@
 # Scales the controller to 0 for a moment to check what an outage does, drops the page cache of a node running the
 # agent to check a warm, and, with the chart's compileCache.enabled, restarts that agent, stops it for half a minute,
 # and writes compile cache requests into its NodeCache by hand, so do not run it on a cluster others rely on. The
-# compile cache steps run a stand-in engine, which hack/e2e/engine/load.sh loads into kind.
+# compile cache steps run a stand-in engine, which hack/e2e/engine/load.sh loads into kind. With the chart's
+# imageWarm.enabled it pulls busybox images onto the GPU node, stops the controller again while it gives that node the
+# warming taint, restarts its agent, and turns image warming off in the controller and on again. Each image step waits
+# for imageWarm.pullDeadline, so keep it short, such as 30s.
 set -euo pipefail
+# A check that pipes kubectl into grep sends grep's output to /dev/null rather than use -q: grep -q stops at the match,
+# kubectl dies of SIGPIPE on its next write, and pipefail fails the check.
 
 system=${SYSTEM_NAMESPACE:-modelwarm-system}
 node_ns=${NODE_NAMESPACE:-$system-node}
 selector_key=${SELECTOR_KEY:-nvidia.com/gpu.present}
 image=${POD_IMAGE:-busybox:1.37}
+# An image the GPU node does not have yet, for the image warming steps.
+pull_image=${PULL_IMAGE:-busybox:1.36}
 repo=hf-internal-testing/tiny-random-gpt2
 ns=mw-e2e
 fake_node=mw-e2e-not-a-node
@@ -37,6 +44,8 @@ cleanup() {
 	kubectl delete ns "$ns" "$ns-other" --ignore-not-found --wait=false >/dev/null || true
 	kubectl delete nodecache "$fake_node" --ignore-not-found --wait=false >/dev/null || true
 	if [ -n "${agent_stopped:-}" ]; then start_agent || true; fi
+	if [ -n "${image_warm_off:-}" ]; then set_image_warm true || true; fi
+	if [ -n "${tainted:-}" ]; then kubectl taint node "$gpu" modelwarm.io/warming:NoSchedule- >/dev/null 2>&1 || true; fi
 	# The controller drops its own requests and entries once the namespaces are gone, but not the ones written by hand.
 	if [ -n "${gpu:-}" ]; then
 		kubectl patch nodecache "$gpu" --type=merge -p '{"spec":{"captures":null}}' >/dev/null 2>&1 || true
@@ -69,8 +78,21 @@ YAML
 }
 
 eventually() { # command: waits up to 30 s for it to succeed
-	for _ in $(seq 30); do "$@" >/dev/null 2>&1 && break; sleep 1; done
+	within 30 "$@"
+}
+
+within() { # seconds, command: waits that long for it to succeed
+	local n=$1
+	shift
+	for _ in $(seq "$n"); do "$@" >/dev/null 2>&1 && break; sleep 1; done
 	"$@" || fail "$*"
+}
+
+by() { # epoch seconds, command: waits until then for it to succeed
+	local until=$1
+	shift
+	while [ "$(date +%s)" -lt "$until" ]; do "$@" >/dev/null 2>&1 && return 0; sleep 1; done
+	"$@" || fail "$* by $(date -u -d "@$until" +%T)"
 }
 
 # Every engine pod has a breakdown that runs from its creation to Ready and adds up, to the second of Kubernetes timestamps.
@@ -303,12 +325,125 @@ none_of() { ! entries | awk -v n="$1" '$1 == n {found = 1} END {exit !found}'; }
 
 no_requests() { [ -z "$(kubectl get nodecache "$gpu" -o jsonpath='{.spec.captures[*].podUID}')" ]; }
 
+puller() { # image reference, container args, user, another container field: a pod shaped like the agent's pull readers
+	cat <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: mw-e2e-puller}
+spec:
+  nodeName: $gpu
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  activeDeadlineSeconds: 90
+  securityContext: {runAsNonRoot: true, runAsUser: ${3:-65532}, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: warm
+      image: $agent_image
+      args: ${2:-[warm, --image=/image]}${4:+
+      $4}
+      volumeMounts: [{name: image, mountPath: /image, readOnly: true}]
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+  volumes: [{name: image, image: {reference: "$1", pullPolicy: IfNotPresent}}]
+YAML
+}
+
+list_images() { # references: the images the cache tiny lists, none without one
+	local refs=null
+	if [ $# -gt 0 ]; then refs=$(printf '"%s",' "$@") && refs="[${refs%,}]"; fi
+	kubectl -n "$ns" patch modelcache tiny --type=merge -p "{\"spec\":{\"images\":$refs}}" >/dev/null
+}
+
+listed() { kubectl get nodecache "$gpu" -o jsonpath='{.spec.images[*].ref}'; } # the GPU node's images
+
+image_status() { # reference: the GPU node's pull of the image, as JSON
+	kubectl get nodecache "$gpu" -o json | python3 -c '
+import json, sys
+s = [s for s in json.load(sys.stdin).get("status", {}).get("images", []) if s["ref"] == sys.argv[1]]
+assert s, "no status"
+print(json.dumps(s[0]))' "$1"
+}
+
+image_is() { local s; s=$(image_status "$1") && [[ $s == *"\"phase\": \"$2\""* ]]; } # reference, phase
+
+no_pullers() { [ -z "$(kubectl -n "$node_ns" get pod -l modelwarm.io/image -o name)" ]; }
+
+some_puller() { ! no_pullers; }
+
+pull_reader() { # reference: the name of the GPU node's pull reader of the image
+	echo "mw-image-$(printf %s "$1" | sha256sum | cut -c1-12)-$(printf %s "$gpu" | sha256sum | cut -c1-8)"
+}
+
+tainted_now() { kubectl get node "$gpu" -o jsonpath='{.spec.taints[*].key}' | grep -w modelwarm.io/warming >/dev/null; }
+
+untainted_now() { ! tainted_now; }
+
+images_condition() { # the cache tiny's Images condition: status reason, or nothing
+	kubectl -n "$ns" get modelcache tiny -o jsonpath='{.status.conditions[?(@.type=="Images")].status} {.status.conditions[?(@.type=="Images")].reason}'
+}
+
+images_condition_is() { [ "$(images_condition)" = "$1" ]; }
+
+set_image_warm() { # true or false: sets the controller's --image-warm, and waits for the rollout
+	local i
+	i=$(kubectl -n "$system" get deploy modelwarm-controller -o json | python3 -c '
+import json, sys
+args = json.load(sys.stdin)["spec"]["template"]["spec"]["containers"][0]["args"]
+print(next(i for i, a in enumerate(args) if a.startswith("--image-warm=")))')
+	kubectl -n "$system" patch deploy modelwarm-controller --type=json \
+		-p "[{\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/args/$i\", \"value\": \"--image-warm=$1\"}]" >/dev/null
+	kubectl -n "$system" rollout status deploy/modelwarm-controller --timeout=120s >/dev/null
+}
+
+nodecache_event() { # reason: the message of the GPU node's newest NodeCache Event of that reason
+	kubectl -n default get events --field-selector "reason=$1,involvedObject.name=$gpu" \
+		--sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].message}'
+}
+
+events_of() { # reason, reference: how many Events of that reason the GPU node's NodeCache has for the image
+	kubectl -n default get events --field-selector "reason=$1,involvedObject.name=$gpu" \
+		-o jsonpath='{range .items[*]}{.message}{"\n"}{end}' | grep -cF "Image $2" || true
+}
+
+more_events() { [ "$(events_of "$1" "$2")" -gt "$3" ]; } # reason, reference, count: more Events than that
+
+created_at() { # pod in the node namespace: when it was created, in epoch seconds
+	date -d "$(kubectl -n "$node_ns" get pod "$1" -o jsonpath='{.metadata.creationTimestamp}')" +%s
+}
+
+reader_of() { kubectl -n "$node_ns" get pod "$(pull_reader "$1")" >/dev/null 2>&1; } # reference: its reader exists
+
+pull_deadline() { # the agent's --image-pull-deadline in whole seconds, rounded up
+	kubectl -n "$system" get ds modelwarm-agent -o json | python3 -c '
+import json, math, re, sys
+args = json.load(sys.stdin)["spec"]["template"]["spec"]["containers"][0]["args"]
+d = next(a.split("=", 1)[1] for a in args if a.startswith("--image-pull-deadline="))
+units = {"h": 3600, "m": 60, "s": 1, "ms": 1e-3, "us": 1e-6, "\u00b5s": 1e-6, "ns": 1e-9}
+parts = re.findall(r"([0-9.]+)(ns|us|\u00b5s|ms|h|m|s)", d)
+if "".join(n + u for n, u in parts) != d:
+    sys.exit("cannot read --image-pull-deadline=" + d)
+print(math.ceil(sum(float(n) * units[u] for n, u in parts)))'
+}
+
+stop_controller() {
+	kubectl -n "$system" scale deploy modelwarm-controller --replicas=0 >/dev/null
+	kubectl -n "$system" wait pod -l app.kubernetes.io/name=modelwarm-controller --for=delete --timeout=90s >/dev/null
+}
+
+start_controller() {
+	kubectl -n "$system" scale deploy modelwarm-controller --replicas="$replicas" >/dev/null
+	kubectl -n "$system" rollout status deploy/modelwarm-controller --timeout=120s >/dev/null
+}
+
 reported_as() { # pod, result: its cold-start annotation reports that compile cache result
 	kubectl -n "$ns" get pod "$1" -o json | python3 -c '
 import json, sys
 a = json.load(sys.stdin)["metadata"]["annotations"]["modelwarm.io/coldstart"]
 assert json.loads(a)["compileCache"]["result"] == sys.argv[1], a' "$2"
 }
+
+# A run right after another may find its namespaces still being deleted.
+namespaces_gone() { local left; left=$(kubectl get ns "$ns" "$ns-other" -o name --ignore-not-found) && [ -z "$left" ]; }
+within 180 namespaces_gone
 
 step "a ModelCache becomes Ready"
 for n in "$ns" "$ns-other"; do
@@ -358,7 +493,7 @@ read -r file want < <(kubectl get modelrevision "$rev" -o json |
 	python3 -c 'import json,sys; f=next(f for f in json.load(sys.stdin)["spec"]["files"] if f["digest"].startswith("sha256:")); print(f["path"], f["digest"][7:])')
 for p in $(kubectl -n "$ns" get pod -l app=engine -o name); do
 	node=$(kubectl -n "$ns" get "$p" -o jsonpath='{.spec.nodeName}')
-	kubectl get node "$node" -o json | grep -q "\"rev.modelwarm.io/$rev\": \"ready\"" || fail "$p runs on $node, which does not have the model"
+	kubectl get node "$node" -o json | grep "\"rev.modelwarm.io/$rev\": \"ready\"" >/dev/null || fail "$p runs on $node, which does not have the model"
 	got=$(kubectl -n "$ns" exec "$p" -- sha256sum "/models/tiny/$file" | cut -d' ' -f1)
 	[ "$got" = "$want" ] || fail "$p reads $file with sha256 $got, want $want"
 	if out=$(kubectl -n "$ns" exec "$p" -- touch /models/tiny/x 2>&1); then fail "$p can write to the model"; fi
@@ -508,6 +643,142 @@ kubectl -n "$ns" rollout status deploy/engine --timeout=120s
 eventually reported 4
 eventually metric modelwarm-controller "modelwarm_coldstart_seconds_count{$of_tiny}" -eq 1
 
+missing="docker.io/library/busybox@sha256:$(printf '%064d' 1)" # a digest no registry has
+image_warm=$(kubectl -n "$system" get deploy modelwarm-controller -o json | python3 -c '
+import json, sys
+args = json.load(sys.stdin)["spec"]["template"]["spec"]["containers"][0]["args"]
+print("--image-warm=true" in args)')
+if [ "$image_warm" != True ]; then
+	step "with image warming off, a listed image writes no row, and the policy refuses a pull reader"
+	list_images "$missing"
+	eventually images_condition_is "False Disabled"
+	sleep 5
+	[ -z "$(listed)" ] || fail "placement listed $(listed) on $gpu with image warming off"
+	puller "$missing" | denied "a pull reader with image warming off" "$node_ns" "only hostPaths of revisions in the store, and no service account token" as_agent
+	list_images
+	eventually images_condition_is " "
+	echo "the cache lists $missing and says Images=False Disabled, and $gpu lists no image"
+else
+	step "with image warming on, the policy admits a pull reader of an image by digest, as a user other than root"
+	puller "$missing" | as_agent -n "$node_ns" create --dry-run=server -f -
+	puller "${pull_image}" | denied "a pull reader of a tag" "$node_ns" "one image pinned by digest" as_agent
+	puller "$missing" "" 0 | denied "a pull reader as UID 0" "$node_ns" "as a user other than root" as_agent
+	puller "$missing" "[warm, --dir=/image]" | denied "a pull reader with another command" "$node_ns" "runs warm --image=/image" as_agent
+	puller "$missing" "" "" "startupProbe: {exec: {command: [/image/bin/true]}}" |
+		denied "a pull reader with a probe" "$node_ns" "with no lifecycle hooks, probes or workingDir" as_agent
+
+	step "a listed image is pulled onto the GPU node, and its reader deleted"
+	# The other worker pulls the image by its tag, which gives its digest.
+	kubectl -n "$ns" apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: digest}
+spec:
+  nodeName: $other
+  restartPolicy: Never
+  securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: c
+      image: $pull_image
+      command: ["true"]
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+YAML
+	kubectl -n "$ns" wait pod/digest --for=jsonpath='{.status.phase}'=Succeeded --timeout=120s >/dev/null
+	pulled=$(kubectl -n "$ns" get pod digest -o jsonpath='{.status.containerStatuses[0].imageID}')
+	kubectl -n "$ns" delete pod digest >/dev/null
+	[[ $pulled == *@sha256:* ]] || fail "no digest for $pull_image: $pulled"
+	pulled_events=$(events_of ImagePulled "$pulled")
+	list_images "$pulled"
+	eventually images_condition_is "True Enabled"
+	within 120 image_is "$pulled" Present
+	echo "$(image_status "$pulled")"
+	# The kubelet starts a container of the image only if the node has it.
+	kubectl -n "$ns" apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: on-gpu}
+spec:
+  nodeName: $gpu
+  restartPolicy: Never
+  tolerations: [{operator: Exists}]
+  securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: c
+      image: $pulled
+      imagePullPolicy: Never
+      command: ["true"]
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+YAML
+	kubectl -n "$ns" wait pod/on-gpu --for=jsonpath='{.status.phase}'=Succeeded --timeout=60s >/dev/null || fail "$gpu does not have $pulled"
+	kubectl -n "$ns" delete pod on-gpu >/dev/null
+	eventually no_pullers
+	eventually more_events ImagePulled "$pulled" "$pulled_events"
+	echo "$gpu has $pulled, pulled by $(pull_reader "$pulled"), which is gone: $(nodecache_event ImagePulled)"
+
+	step "an image that cannot be pulled keeps the warming taint for one pull deadline, then is Failed and lets it go"
+	deadline=$(pull_deadline)
+	failed_events=$(events_of ImagePullFailed "$missing")
+	# Placement takes the taint off at once while nothing holds it, so the controller is stopped while the node gets
+	# the taint and the cache lists the image, as for a node that joins with the taint.
+	stop_controller
+	kubectl taint node "$gpu" modelwarm.io/warming=:NoSchedule >/dev/null
+	tainted=1
+	list_images "$pulled" "$missing"
+	start_controller
+	within 60 reader_of "$missing"
+	created=$(created_at "$(pull_reader "$missing")")
+	eventually image_is "$missing" Pulling
+	wait=$((created + deadline / 2 - $(date +%s)))
+	if [ "$wait" -gt 0 ]; then sleep "$wait"; fi
+	tainted_now || fail "placement removed the warming taint of $gpu while $missing was Pulling"
+	# The agent fails the pull at the deadline, counted from the reader's creation, and placement lets the taint go.
+	by $((created + deadline + 15)) image_is "$missing" Failed
+	by $((created + deadline + 30)) untainted_now
+	tainted=
+	eventually more_events ImagePullFailed "$missing" "$failed_events"
+	image_is "$pulled" Present || fail "$pulled is $(image_status "$pulled"), want Present"
+	echo "the taint stayed while $missing was Pulling, and went when it failed: $(image_status "$missing")"
+	echo "its Event: $(nodecache_event ImagePullFailed)"
+
+	step "an agent that restarts keeps Present, and starts no reader for it"
+	before=$(started "$node_ns" "$(pull_reader "$pulled")")
+	old=$agent_pod
+	kubectl -n "$system" delete pod "$old" >/dev/null
+	restarted() {
+		agent_pod=$(kubectl -n "$system" get pod -l app.kubernetes.io/name=modelwarm-agent --field-selector "spec.nodeName=$gpu" -o jsonpath='{.items[0].metadata.name}')
+		[ -n "$agent_pod" ] && [ "$agent_pod" != "$old" ]
+	}
+	within 90 restarted
+	kubectl -n "$system" wait pod "$agent_pod" --for=condition=Ready --timeout=120s >/dev/null
+	# The new agent's first pass reads the node's GPUs and logs what it found; a reader it started would run soon after.
+	reconciled() { kubectl -n "$system" logs "$agent_pod" -c agent | grep -E "no NVIDIA driver|read the node's GPUs|cannot read the node's GPUs" >/dev/null; }
+	within 60 reconciled
+	sleep 10
+	[ "$(started "$node_ns" "$(pull_reader "$pulled")")" -eq "$before" ] || fail "the restarted agent pulled $pulled again"
+	image_is "$pulled" Present || fail "$pulled is $(image_status "$pulled") after the restart, want Present"
+	echo "$agent_pod replaced $old, and $pulled is still Present with no new reader"
+
+	step "turning image warming off removes the rows and the readers, and says so on the cache"
+	# A reader of the missing image that has just started, so that it goes because of the switch, before its deadline.
+	fresh_reader() { reader_of "$missing" && [ $(($(date +%s) - $(created_at "$(pull_reader "$missing")"))) -le 3 ]; }
+	within 300 fresh_reader
+	created=$(created_at "$(pull_reader "$missing")")
+	image_warm_off=1
+	set_image_warm false
+	by $((created + deadline)) no_pullers
+	echo "the reader of $missing went $(($(date +%s) - created))s after its creation, before its ${deadline}s deadline"
+	within 60 images_condition_is "False Disabled"
+	no_rows() { [ -z "$(listed)" ] && [ -z "$(kubectl get nodecache "$gpu" -o jsonpath='{.status.images}')" ]; }
+	within 60 no_rows
+	echo "with --image-warm=false, $gpu lists no image and runs no pull reader: $(images_condition)"
+	set_image_warm true
+	image_warm_off=
+	list_images
+	within 60 no_rows
+	eventually no_pullers
+	eventually images_condition_is " "
+fi
+
 cap=$(kubectl -n "$system" get ds modelwarm-agent -o json | python3 -c '
 import json, sys
 args = json.load(sys.stdin)["spec"]["template"]["spec"]["containers"][0]["args"]
@@ -549,7 +820,7 @@ new_agent() {
 eventually new_agent
 kubectl -n "$system" wait pod "$agent_pod" --for=condition=Ready --timeout=120s
 # The plugin serves once it has removed the scratch of the volumes no pod mounts.
-serving() { kubectl -n "$system" logs "$agent_pod" -c agent | grep -q "CSI node plugin serving"; }
+serving() { kubectl -n "$system" logs "$agent_pod" -c agent | grep "CSI node plugin serving" >/dev/null; }
 eventually serving
 [ "$(kubectl -n "$ns" exec cc-1 -- sh -c 'echo again >>/cache/f && cat /cache/f')" = $'hello\nagain' ] || fail "cc-1 lost its volume when the agent restarted"
 state=$(node_state) || fail "could not read the scratch of $gpu"

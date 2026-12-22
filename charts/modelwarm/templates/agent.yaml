@@ -172,6 +172,11 @@ spec:
             # The size of each pod's compile cache volume. Without the flag the agent refuses every one.
             - --compile-volume-bytes={{ int64 .Values.compileCache.volumeBytes }}
             {{- end }}
+            {{- if .Values.imageWarm.enabled }}
+            # How long a pull reader may run before its image is Failed. Without image warming placement lists no
+            # image, and the agent only deletes the pull readers it finds.
+            - --image-pull-deadline={{ .Values.imageWarm.pullDeadline }}
+            {{- end }}
           env:
             - name: NODE_NAME
               valueFrom: {fieldRef: {fieldPath: spec.nodeName}}

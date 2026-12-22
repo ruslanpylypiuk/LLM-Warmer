@@ -212,7 +212,7 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 - [x] **Metrics.** A cold-start breakdown on every pod with a model, Prometheus metrics, and a Grafana dashboard
 - [x] **MVP proof.** The annotated vLLM Deployment on a GPU: 104 s to Ready, 15 s faster than S3 streaming. Release workflow and quickstart
 - [x] **Compile cache.** Opt-in. Each engine pod gets a private volume, and the agent captures it before the pod takes traffic. vLLM reaches Ready in 90 s, 15 s faster than without it
-- [ ] **Image warming.** Pull the engine image onto a node while it fetches the model. Designed in [decisions/0004](docs/decisions/0004-image-warming.md), not built. Reading image files into RAM missed its mark in the GPU probe
+- [ ] **Image warming.** Opt-in. A node pulls the engine image while it fetches the model, and keeps its warming taint until the pull ends ([decisions/0004](docs/decisions/0004-image-warming.md)). Built, off by default, checked on kind, and not measured on a GPU. Reading image files into RAM missed its mark in the GPU probe and is not built
 - [ ] **Lifecycle and distribution.** Rollout-aware prefetch, autoscaling with a startup taint, GC, peer-to-peer fetch
 
 &nbsp;
@@ -230,7 +230,7 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 | [Decision 0001](docs/decisions/0001-warm-the-start-path.md) | Why warm the start path on the node, filled from a regional mirror |
 | [Decision 0002](docs/decisions/0002-origin-direct-by-default.md) | Why nodes fetch from Hugging Face by default, and when to turn the mirror on |
 | [Decision 0003](docs/decisions/0003-compile-cache.md) | The compile cache: a private volume per pod, captured by the agent before the pod takes traffic |
-| [Decision 0004](docs/decisions/0004-image-warming.md) | Image warming, not built: an image is pulled when its cache is placed. The GPU probe dropped the second half, reading image files at mount |
+| [Decision 0004](docs/decisions/0004-image-warming.md) | Image warming: an image is pulled when its cache is placed. The pull is built, off by default, and not measured on a GPU. The GPU probe dropped the second half, reading image files at mount |
 | [API reference](docs/api.md) | Every field of the three CRDs |
 
 &nbsp;

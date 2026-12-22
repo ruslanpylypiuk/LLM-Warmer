@@ -282,7 +282,25 @@ kubectl -n team-a get "$pod" -o jsonpath='{.status.conditions[?(@.type=="modelwa
 
 - **Opting out.** `compileCache: None` removes every tree of the namespace from every node. A pod admitted with the volume before then, and not yet started, fails its mount: delete it, and its controller creates one without the volume.
 
-## 11. Upgrade
+## 11. Image warming (opt-in)
+
+A new node pulls the engine image only once it has the model, which took 251 s for vLLM on the playground after a 126 s fetch ([decision 0004](decisions/0004-image-warming.md)). With image warming, each node pulls the images its caches list while it fetches the model, and keeps the warming taint until the pull ends. It is built, off by default, and not measured on a GPU. It needs Kubernetes 1.35 or later, where `image` volumes are on by default, and containerd 2.1 or later on the nodes. The chart refuses to render it on an older cluster. The operator turns it on for the cluster, and each cache lists its pods' images, pinned by digest:
+
+```bash
+helm upgrade modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version <version> \
+  --namespace modelwarm-system --reuse-values --set imageWarm.enabled=true
+kubectl -n team-a patch modelcache qwen --type=merge \
+  -p '{"spec":{"images":["docker.io/vllm/vllm-openai:v0.11.0@sha256:<64 hex>"]}}'
+kubectl -n team-a wait modelcache/qwen --for=condition=Images --timeout=2m
+kubectl get nodecache -o custom-columns='NODE:.metadata.name,IMAGES:.status.images[*].phase'
+```
+
+- **The pull.** The agent pulls each image through a pod in the node namespace that mounts the image as a volume, so the kubelet pulls it with the node's own credentials, and nothing from the image runs. The image is `Pulling`, then `Present`. An image the node cannot pull, such as one that needs a pull secret, is `Failed` after `imageWarm.pullDeadline` (15 minutes), and the agent tries again with backoff. It stays `Failed` while the retries run, and is `Present` once one succeeds. The deadline counts from the reader's creation, and the kubelet pulls one image at a time by default, so set it to cover the node's pulls in a row. Pods still pull for themselves what the node could not.
+- **The taint.** A node that joins with the warming taint keeps it while one of its images is `Pulling`, so the first pod there finds the image and the model. A `Failed` image does not hold it.
+- **Bounds.** A cache lists at most 2 images and a node at most 8, those of the earliest caches first. A cache whose images did not all fit has `Images=False` with reason `TooManyImages`.
+- **Turning it off.** `imageWarm.enabled=false` removes every node's image rows and pull readers, and each cache that lists images says `Images=False`, `Disabled`. Turn it off before you roll back to a release whose agent does not pull images, or the pull readers that ended stay in the node namespace. ModelWarm never deletes an image from a node: the kubelet's image garbage collection does.
+
+## 12. Upgrade
 
 `helm upgrade` never updates a chart's CRDs: helm applies them only at install. Apply the new version's CRDs first, or the API server drops the fields the new controller and agent write and refuses the new fields of a `ModelCache`. They then log `the cluster's CRDs are older than the binary` at ERROR.
 
@@ -295,7 +313,7 @@ helm upgrade modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm 
 
 `--force-conflicts` takes the CRDs' fields over from helm, which created them. From a clone of the repository, apply `charts/modelwarm/crds/` instead.
 
-## 12. Uninstall
+## 13. Uninstall
 
 Remove the workloads that mount models, then the caches, so the agents delete the files from the nodes and the controller removes its node labels:
 
