@@ -115,8 +115,9 @@ func (o options) validate() error {
 	if o.warmImage != "" && (o.storeHostDir == "" || o.namespace == "") {
 		return errors.New("--warm-image needs --store-host-dir and --namespace")
 	}
-	if o.pullDeadline <= 0 {
-		return errors.New("--image-pull-deadline must be positive")
+	// A pull reader's activeDeadlineSeconds counts whole seconds.
+	if o.pullDeadline < time.Second {
+		return errors.New("--image-pull-deadline must be at least 1s")
 	}
 	if o.compileVolumeBytes != 0 && o.compileVolumeBytes < minCompileVolumeBytes {
 		return fmt.Errorf("--compile-volume-bytes must be 0 or at least %d", minCompileVolumeBytes)

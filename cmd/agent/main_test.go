@@ -84,6 +84,7 @@ func TestOptionsTheAgentRefuses(t *testing.T) {
 		{"negative compile volume", func(o *options) { o.compileVolumeBytes = -1 }, false},
 		{"no pull deadline", func(o *options) { o.pullDeadline = 0 }, false},
 		{"negative pull deadline", func(o *options) { o.pullDeadline = -time.Second }, false},
+		{"pull deadline under a second", func(o *options) { o.pullDeadline = 999 * time.Millisecond }, false},
 		{"one second pull deadline", func(o *options) { o.pullDeadline = time.Second }, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
