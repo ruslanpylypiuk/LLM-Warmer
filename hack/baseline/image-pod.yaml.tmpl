@@ -1,0 +1,40 @@
+# IW0: the engine image as an image volume (decision 0004), read by two containers with every capability dropped,
+# nonroot as UID 65532 as the design's pull and read jobs run, and root as UID 0 as its record job runs. The helper is
+# imagepages.py from the ConfigMap iw0-helper, and the profile directory a hostPath that only root may write. iw0.sh
+# fills the placeholders; COMMAND is what nonroot runs.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: __NAME__
+  namespace: __NAMESPACE__
+  labels: {app: modelwarm-iw0}
+spec:
+  nodeSelector: {playground/pool: __POOL__}
+  tolerations: [{operator: Exists}]
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 1
+  automountServiceAccountToken: false
+  securityContext: {seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: nonroot
+      image: __TOOLS_IMAGE__
+      command: __COMMAND__
+      resources: {requests: {cpu: 100m, memory: 32Mi}}
+      securityContext: {runAsUser: 65532, runAsGroup: 65532, runAsNonRoot: true, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      volumeMounts:
+        - {name: image, mountPath: /image, readOnly: true}
+        - {name: helper, mountPath: /helper, readOnly: true}
+        - {name: profile, mountPath: /profile, readOnly: true}
+    - name: root
+      image: __TOOLS_IMAGE__
+      command: [sleep, infinity]
+      resources: {requests: {cpu: 100m, memory: 32Mi}}
+      securityContext: {runAsUser: 0, runAsGroup: 0, runAsNonRoot: false, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      volumeMounts:
+        - {name: image, mountPath: /image, readOnly: true}
+        - {name: helper, mountPath: /helper, readOnly: true}
+        - {name: profile, mountPath: /profile}
+  volumes:
+    - {name: image, image: {reference: "__IMAGE__", pullPolicy: IfNotPresent}}
+    - {name: helper, configMap: {name: iw0-helper}}
+    - {name: profile, hostPath: {path: "__SCRATCH__/iw0", type: DirectoryOrCreate}}
