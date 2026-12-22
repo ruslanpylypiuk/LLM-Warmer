@@ -1651,6 +1651,31 @@ func TestImageWarmingOff(t *testing.T) {
 	}
 }
 
+// A row without placedAt, as an API server whose CRD lacks the field stores it, is not left as it is: placement
+// writes the time now, so it holds the taint for AgentTimeout from then, and not for good.
+func TestImageRowWithoutPlacementTimeIsRewritten(t *testing.T) {
+	nc := nodeCache("a", 100*gb, ready("r1"))
+	nc.Spec.Images = []v1alpha1.NodeImage{{Ref: image(1)}}
+	w := world{
+		imageWarm: true,
+		nodes:     []corev1.Node{node("a", labelled(gpu, "r1"), WarmingTaint)},
+		caches:    []v1alpha1.ModelCache{withImages(cache("team-a", "qwen", "r1", 4, gpu), t0, image(1))},
+		revs:      []v1alpha1.ModelRevision{revision("r1", gb)},
+		ncs:       []v1alpha1.NodeCache{nc},
+	}
+	at := t0.Add(time.Hour)
+	ch := w.reconcile(t, at)
+	if got, _ := refs(ch, "a"); len(got) != 1 || slices.Contains(ch.Untaint, "a") {
+		t.Fatalf("images %v, untaint %v; want the image listed again, and the taint kept for now", got, ch.Untaint)
+	}
+	if got := w.ncs[0].Spec.Images[0].PlacedAt.Time; !got.Equal(at) {
+		t.Errorf("placedAt = %v, want %v", got, at)
+	}
+	if ch := w.reconcile(t, at.Add(AgentTimeout)); !slices.Contains(ch.Untaint, "a") {
+		t.Errorf("AgentTimeout after the rewrite: untaint %v, want a", ch.Untaint)
+	}
+}
+
 // An image keeps the time placement first listed it on a node while it stays listed, so a node does not wait for it
 // again each time placement writes the NodeCache. An image listed again after it left gets a new time.
 func TestImagePlacementTimesAreKept(t *testing.T) {

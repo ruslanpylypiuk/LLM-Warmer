@@ -594,7 +594,8 @@ func compileCondition(c *v1alpha1.ModelCache, rev *v1alpha1.ModelRevision, kept 
 }
 
 // listImages sets each node's images: those of the caches that target it, the earliest cache first, each image once,
-// up to v1alpha1.MaxNodeImages. An image keeps the time placement first listed it on the node.
+// up to v1alpha1.MaxNodeImages. An image keeps the time placement first listed it on the node. A row without one, as
+// an API server whose CRD lacks placedAt stores it, gets the time now.
 func listImages(caches []*v1alpha1.ModelCache, targets map[*v1alpha1.ModelCache][]*nodeState, now time.Time) {
 	byAge := slices.Clone(caches)
 	slices.SortStableFunc(byAge, func(a, b *v1alpha1.ModelCache) int { return a.CreationTimestamp.Compare(b.CreationTimestamp.Time) })
@@ -606,7 +607,7 @@ func listImages(caches []*v1alpha1.ModelCache, targets map[*v1alpha1.ModelCache]
 					continue
 				}
 				placed := at
-				if t, ok := n.imagePlaced[ref]; ok {
+				if t := n.imagePlaced[ref]; !t.IsZero() {
 					placed = metav1.NewTime(t)
 				}
 				n.images = append(n.images, v1alpha1.NodeImage{Ref: ref, PlacedAt: placed})
