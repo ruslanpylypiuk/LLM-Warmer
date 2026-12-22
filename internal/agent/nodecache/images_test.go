@@ -448,6 +448,58 @@ func TestRestartKeepsPresentAndAdoptsReaders(t *testing.T) {
 	}
 }
 
+// The pass after a pull's status write may read a NodeCache from before the write, as the delete of the finished
+// reader wakes it first. The agent goes by the images it wrote, so it starts no second pull and sends no second Event.
+func TestStaleNodeCacheAfterAPullIsWritten(t *testing.T) {
+	e := newEnv(t)
+	e.setImages(img(1))
+	e.pull()
+	r := e.running(img(1))
+	e.pulls.set(r)
+	e.now = e.now.Add(time.Second)
+	e.pull()
+	stale := e.nodeCache()
+	e.pulls.set(succeeded(r, 5*time.Second))
+	e.pull()
+	e.events()
+
+	e.stale = stale
+	e.now = e.now.Add(time.Second)
+	starts, _, _ := e.pull()
+	e.stale = nil
+	if len(starts) != 0 {
+		t.Errorf("starts with a NodeCache from before the write = %v, want none", starts)
+	}
+	if ev := e.events(); len(ev) != 0 {
+		t.Errorf("events = %q, want none", ev)
+	}
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePresent, PullSeconds: 5})
+}
+
+// A NodeCache that is deleted and created again is another object: its own status counts, not what the agent wrote
+// to the one before.
+func TestNewNodeCacheIsNotShadowedByTheLastWrite(t *testing.T) {
+	e := newEnv(t)
+	e.setImages(img(1))
+	e.pull()
+	e.pulls.set(succeeded(e.running(img(1)), 5*time.Second))
+	e.pull()
+	e.events()
+
+	old := e.nodeCache()
+	if err := e.c.Delete(t.Context(), old); err != nil {
+		t.Fatal(err)
+	}
+	nc := &v1alpha1.NodeCache{ObjectMeta: metav1.ObjectMeta{Name: node, UID: "uid-nodecache-2"}, Spec: old.Spec}
+	if err := e.c.Create(t.Context(), nc); err != nil {
+		t.Fatal(err)
+	}
+	e.now = e.now.Add(time.Second)
+	if starts, _, _ := e.pull(); !slices.Equal(starts, []v1alpha1.ImageRef{img(1)}) {
+		t.Errorf("starts for the new NodeCache = %v, want the image", starts)
+	}
+}
+
 // An agent without a puller fails each image at once, so placement does not keep the taint for it.
 func TestAgentWithoutAPullerFailsEveryImage(t *testing.T) {
 	e := newEnv(t)

@@ -117,6 +117,8 @@ type env struct {
 	rec   *events.FakeRecorder
 	// failStatus makes every status write fail.
 	failStatus bool
+	// stale, when set, is the NodeCache every read by the agent gets, as from a cache that has not seen the last write.
+	stale *v1alpha1.NodeCache
 }
 
 // space is a filesystem's size and free space as a test sets them. The store's own writes do not change them.
@@ -169,7 +171,7 @@ func newEnvOn(t *testing.T, d disk, objs ...client.Object) *env {
 	}
 	e := &env{t: t, srv: s3test.NewServer(t, "mirror"), hub: newHub(t), root: t.TempDir(), now: t0, space: &space{capacity: 1 << 40, free: 1 << 39},
 		pulls: &fakePulls{}, rec: events.NewFakeRecorder(16)}
-	objs = append(objs, &v1alpha1.NodeCache{ObjectMeta: metav1.ObjectMeta{Name: node}, Status: v1alpha1.NodeCacheStatus{IO: d.io}})
+	objs = append(objs, &v1alpha1.NodeCache{ObjectMeta: metav1.ObjectMeta{Name: node, UID: "uid-nodecache"}, Status: v1alpha1.NodeCacheStatus{IO: d.io}})
 	e.c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(&v1alpha1.NodeCache{}).Build()
 	st, err := store.OpenWith(e.root, store.Options{FloorPercent: store.DefaultFloorPercent, Statfs: e.space.statfs})
 	if err != nil {
@@ -186,6 +188,10 @@ func newEnvOn(t *testing.T, d disk, objs ...client.Object) *env {
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if _, ok := obj.(*v1alpha1.ModelRevision); ok {
 				e.revisionReads = append(e.revisionReads, "get "+key.Name)
+			}
+			if nc, ok := obj.(*v1alpha1.NodeCache); ok && e.stale != nil {
+				e.stale.DeepCopyInto(nc)
+				return nil
 			}
 			return c.Get(ctx, key, obj, opts...)
 		},

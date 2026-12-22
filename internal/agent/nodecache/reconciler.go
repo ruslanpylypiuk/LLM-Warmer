@@ -96,6 +96,15 @@ type Reconciler struct {
 	gpuRead string
 	// pullFailures are each image's last failed pull, as the last written status has them.
 	pullFailures map[v1alpha1.ImageRef]pullFailure
+	// written is the images of the last status this agent wrote, nil before its first write.
+	written *writtenImages
+}
+
+// writtenImages are the images of a status write, and the NodeCache it went to. The cache may not show the write yet
+// at the next pass: the delete of a finished pull reader, which follows the write, wakes that pass.
+type writtenImages struct {
+	uid    types.UID
+	images []v1alpha1.NodeImageStatus
 }
 
 // New returns a Reconciler whose fetches run until ctx ends. mirror builds the source for a mirror location, and api
@@ -146,8 +155,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	prev := nc.Status
+	if w := r.written; w != nil && w.uid == nc.UID {
+		prev.Images = w.images
+	}
 	// Fetches are read before the disk, so a fetch seen as ended has its result on disk.
-	o := observed{spec: nc.Spec.Revisions, prev: nc.Status, fetches: r.fetcher.snapshot(),
+	o := observed{spec: nc.Spec.Revisions, prev: prev, fetches: r.fetcher.snapshot(),
 		revisions: revs, resident: map[manifest.RevisionName]int64{}}
 	if r.cfg.InUse != nil {
 		if o.inUse, err = r.cfg.InUse(); err != nil {
@@ -265,6 +278,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			errs = append(errs, err)
 		} else {
 			r.lastWrite, written = o.now, true
+			r.written = &writtenImages{uid: nc.UID, images: p.status.Images}
 		}
 	}
 	// A pull that ended is reported, and its reader deleted, only once the status says so: otherwise the next pass
