@@ -18,8 +18,9 @@ metadata:
 # A pod the agent creates in the node namespace must be a reader: on the agent's own node, running the agent image's
 # warm subcommand as a non-root user with no privileges, no service account token, and only read-only hostPaths of
 # revisions in the store. A stolen agent token then starts nothing the agent could not run on its own node. With image
-# warming on, a reader may instead be a pull reader: one image, pinned by digest, mounted read-only into the agent image
-# running warm --image=/image. The token can then make its own node pull an image, which root on the node can anyway.
+# warming on, a reader may instead be a pull reader: one image, pinned by digest, mounted read-only at /image into the
+# agent image running warm --image=/image, with a deadline and no hooks, probes, working directory or pull secret. The
+# token can then make its own node pull an image, which root on the node can anyway.
 # The wider rule is rendered only then, because CEL that names a field an older API server lacks may not compile, and
 # the policy would fail closed.
 apiVersion: admissionregistration.k8s.io/v1
@@ -71,6 +72,21 @@ spec:
         has(object.spec.volumes) && object.spec.volumes.all(v, has(v.hostPath)
         && v.hostPath.path.startsWith({{ $revisions | toJson }}) && !v.hostPath.path.contains('..'))
       message: a reader may mount only hostPaths of revisions in the store, and no service account token
+    {{- end }}
+    {{- if $imageWarm }}
+    # The rules below this one hold for every reader: the agent image, no command, environment or ports, read-only
+    # mounts.
+    - expression: >-
+        !has(object.spec.volumes) || !object.spec.volumes.exists(v, has(v.image))
+        || has(object.spec.activeDeadlineSeconds) && !has(object.spec.imagePullSecrets)
+        && has(object.spec.containers[0].volumeMounts) && size(object.spec.containers[0].volumeMounts) == 1
+        && object.spec.containers[0].volumeMounts[0].mountPath == '/image'
+        && !has(object.spec.containers[0].lifecycle) && !has(object.spec.containers[0].livenessProbe)
+        && !has(object.spec.containers[0].readinessProbe) && !has(object.spec.containers[0].startupProbe)
+        && !has(object.spec.containers[0].workingDir)
+      message: >-
+        a pull reader has an activeDeadlineSeconds and no imagePullSecrets, and mounts its image only, at /image, with no
+        lifecycle hooks, probes or workingDir
     {{- end }}
     - expression: >-
         !has(object.spec.initContainers) || size(object.spec.initContainers) == 0
