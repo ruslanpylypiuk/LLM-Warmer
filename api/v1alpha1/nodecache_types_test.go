@@ -22,6 +22,7 @@ const (
 	secretName = 253
 
 	dnsSubdomain = `^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`
+	imageRule    = `self.matches('^[a-zA-Z0-9][a-zA-Z0-9_./:-]*@sha256:[0-9a-f]{64}$')`
 )
 
 // The largest NodeCache the CRD admits, stored with the managedFields its three writers' requests record, fits in etcd
@@ -62,6 +63,11 @@ func TestLargestNodeCacheFitsInEtcd(t *testing.T) {
 	if got := status.Properties["gpu"].Properties["driverMajor"].Pattern; got != DriverMajorPattern {
 		t.Fatalf("status.gpu.driverMajor has pattern %q, DriverMajorPattern is %q", got, DriverMajorPattern)
 	}
+	images := listBound(t, "spec.images", spec.Properties["images"], MaxNodeImages)
+	listBound(t, "status.images", status.Properties["images"], MaxNodeImages)
+	ref := refBound(t, "spec.images[].ref", spec.Properties["images"].Items.Properties["ref"])
+	refBound(t, "status.images[].ref", status.Properties["images"].Items.Properties["ref"])
+	imageMessage := textBound(t, "status.images[].message", status.Properties["images"].Items.Properties["message"], "")
 
 	node := strings.Repeat("n", nodeName)
 	nodeUID := types.UID("8e0a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8")
@@ -110,6 +116,14 @@ func TestLargestNodeCacheFitsInEtcd(t *testing.T) {
 		nc.Status.Captures = append(nc.Status.Captures, s)
 		addObject(t, agent, fieldpath.MakePathOrDie("status", "captures", fieldpath.KeyByFields("podUID", string(s.PodUID))), s)
 	}
+	// A Present image with a message is the largest pull state the CRD admits.
+	for i := range images {
+		r := ImageRef(fmt.Sprintf("%s@sha256:%064x", strings.Repeat("r", ref-len("@sha256:")-64), i))
+		nc.Spec.Images = append(nc.Spec.Images, NodeImage{Ref: r})
+		s := NodeImageStatus{Ref: r, Phase: ImagePresent, PullSeconds: math.MaxInt32, Message: expandingText(imageMessage)}
+		nc.Status.Images = append(nc.Status.Images, s)
+		addObject(t, agent, fieldpath.MakePathOrDie("status", "images", fieldpath.KeyByFields("ref", string(s.Ref))), s)
+	}
 	agentEntry := managedEntry(t, agent, "status")
 	agentEntry.Manager = "modelwarm-agent"
 
@@ -128,6 +142,10 @@ func TestLargestNodeCacheFitsInEtcd(t *testing.T) {
 			nc.Annotations[placed] = "2026-12-21T12:00:00Z"
 			managed.Insert(fieldpath.MakePathOrDie("metadata", "annotations", placed))
 		}
+		// Placement applies spec.images with spec.revisions.
+		for _, im := range nc.Spec.Images {
+			addObject(t, managed, fieldpath.MakePathOrDie("spec", "images", fieldpath.KeyByFields("ref", string(im.Ref))), im)
+		}
 		placement := managedEntry(t, managed, "")
 		placement.Manager, placement.Operation = "modelwarm-placement", metav1.ManagedFieldsOperationApply
 		nc.ManagedFields = []metav1.ManagedFieldsEntry{placement, compileEntry, agentEntry}
@@ -136,8 +154,8 @@ func TestLargestNodeCacheFitsInEtcd(t *testing.T) {
 	list := revisions.Items.Properties["authorizedNamespaces"]
 	n := namespaceBound(t, list, nodeStatusRoom, size)
 	got := size(n)
-	t.Logf("%d revisions with %d authorized and %d compile namespaces each, %d capture requests and answers, and %d compile caches take %d bytes, leaving %d",
-		revisions.MaxItems, n, compileNamespaces, captures, trees, got, etcdLimit-nodeStatusRoom-got)
+	t.Logf("%d revisions with %d authorized and %d compile namespaces each, %d capture requests and answers, %d compile caches and %d images take %d bytes, leaving %d",
+		revisions.MaxItems, n, compileNamespaces, captures, trees, images, got, etcdLimit-nodeStatusRoom-got)
 	fitsInEtcd(t, got, nodeStatusRoom)
 }
 
@@ -159,6 +177,19 @@ func textBound(t *testing.T, path string, s bounds, pattern string) int {
 	}
 	if s.Pattern != pattern {
 		t.Fatalf("%s has pattern %q, and this test builds its longest value for %q", path, s.Pattern, pattern)
+	}
+	return s.MaxLength
+}
+
+// refBound returns an image reference's maxLength, after checking that its rule is the one whose characters JSON
+// writes as one byte each.
+func refBound(t *testing.T, path string, s bounds) int {
+	t.Helper()
+	if s.MaxLength == 0 {
+		t.Fatalf("the CRD does not bound %s", path)
+	}
+	if len(s.XValidations) != 1 || s.XValidations[0].Rule != imageRule {
+		t.Fatalf("%s has rules %v, and this test builds its longest value for %q", path, s.XValidations, imageRule)
 	}
 	return s.MaxLength
 }

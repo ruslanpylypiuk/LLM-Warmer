@@ -193,6 +193,31 @@ spec:
                   rule: self.all(c, self.exists_one(d, d.__namespace__ == c.__namespace__
                     && d.serviceAccount == c.serviceAccount && d.revision == c.revision
                     && d.podKey == c.podKey))
+              images:
+                description: |-
+                  Images are the container images the agent pulls ahead: those of the caches that target the node, the earliest
+                  cache first, up to MaxNodeImages. Placement writes them.
+                items:
+                  description: NodeImage is an image the node should hold.
+                  properties:
+                    ref:
+                      description: |-
+                        ImageRef is a container image reference pinned by digest: a name, an optional tag, then @sha256: and 64 lowercase
+                        hex digits, as docker.io/vllm/vllm-openai:v0.11.0@sha256:<64 hex>.
+                      maxLength: 255
+                      type: string
+                      x-kubernetes-validations:
+                      - message: 'an image must be pinned by digest: a name, an optional
+                          :tag, then @sha256: and 64 lowercase hex digits'
+                        rule: self.matches('^[a-zA-Z0-9][a-zA-Z0-9_./:-]*@sha256:[0-9a-f]{64}$')
+                  required:
+                  - ref
+                  type: object
+                maxItems: 8
+                type: array
+                x-kubernetes-list-map-keys:
+                - ref
+                x-kubernetes-list-type: map
               revisions:
                 items:
                   description: NodeRevision is a revision this node should hold.
@@ -471,6 +496,56 @@ spec:
                 - driverMajor
                 - models
                 type: object
+              images:
+                description: Images has the pull state of each spec.images entry.
+                items:
+                  description: |-
+                    NodeImageStatus is the agent's pull of one image, through a reader pod that mounts the image as a volume, so that
+                    the kubelet pulls it with the node's credentials.
+                  properties:
+                    message:
+                      maxLength: 128
+                      type: string
+                    phase:
+                      description: |-
+                        ImagePhase is where the pull of an image stands. Pulling: the agent created the reader, and it has not ended.
+                        Present: the reader ended well, so the kubelet had pulled the image. Failed: the reader failed, or had not ended
+                        within the pull deadline, and the agent retries after a backoff.
+                      enum:
+                      - Pulling
+                      - Present
+                      - Failed
+                      type: string
+                    pullSeconds:
+                      description: PullSeconds is how long the pull took, from the
+                        agent creating the reader until it ended.
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    ref:
+                      description: |-
+                        ImageRef is a container image reference pinned by digest: a name, an optional tag, then @sha256: and 64 lowercase
+                        hex digits, as docker.io/vllm/vllm-openai:v0.11.0@sha256:<64 hex>.
+                      maxLength: 255
+                      type: string
+                      x-kubernetes-validations:
+                      - message: 'an image must be pinned by digest: a name, an optional
+                          :tag, then @sha256: and 64 lowercase hex digits'
+                        rule: self.matches('^[a-zA-Z0-9][a-zA-Z0-9_./:-]*@sha256:[0-9a-f]{64}$')
+                  required:
+                  - phase
+                  - ref
+                  type: object
+                  x-kubernetes-validations:
+                  - message: only a Present image has pullSeconds
+                    rule: self.phase == 'Present' || !has(self.pullSeconds)
+                  - message: a Failed image has a message
+                    rule: self.phase != 'Failed' || has(self.message)
+                maxItems: 8
+                type: array
+                x-kubernetes-list-map-keys:
+                - ref
+                x-kubernetes-list-type: map
               io:
                 description: |-
                   NodeIO is read throughput the agent measured, in bytes per second: the disk once per store disk, the mirror once

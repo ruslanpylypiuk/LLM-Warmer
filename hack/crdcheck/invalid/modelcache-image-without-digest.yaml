@@ -1,0 +1,10 @@
+# expect: an image must be pinned by digest
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelCache
+metadata:
+  name: crdcheck-image-without-digest
+spec:
+  source:
+    huggingFace: {repo: Qwen/Qwen2.5-0.5B}
+  placement: {nodeSelector: {}}
+  images: [docker.io/vllm/vllm-openai:v0.11.0]

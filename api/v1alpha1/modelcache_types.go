@@ -45,7 +45,20 @@ type ModelCacheSpec struct {
 
 	// +kubebuilder:default=None
 	CompileCache CompileCachePolicy `json:"compileCache,omitempty"`
+
+	// Images are the container images of the cache's pods, which each node that holds the model pulls while it fetches
+	// the model, so that a new node has them before a pod needs them. Each is pinned by digest.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=2
+	Images []ImageRef `json:"images,omitempty"`
 }
+
+// ImageRef is a container image reference pinned by digest: a name, an optional tag, then @sha256: and 64 lowercase
+// hex digits, as docker.io/vllm/vllm-openai:v0.11.0@sha256:<64 hex>.
+// +kubebuilder:validation:MaxLength=255
+// +kubebuilder:validation:XValidation:rule="self.matches('^[a-zA-Z0-9][a-zA-Z0-9_./:-]*@sha256:[0-9a-f]{64}$')",message="an image must be pinned by digest: a name, an optional :tag, then @sha256: and 64 lowercase hex digits"
+type ImageRef string
 
 // ModelSource names where the model comes from. Exactly one member is set.
 // +kubebuilder:validation:XValidation:rule="[has(self.huggingFace)].filter(x, x).size() == 1",message="exactly one source must be set"

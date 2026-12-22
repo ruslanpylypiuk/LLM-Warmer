@@ -1,0 +1,12 @@
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelCache
+metadata:
+  name: crdcheck-images-registry-port
+spec:
+  source:
+    huggingFace: {repo: Qwen/Qwen2.5-0.5B}
+  placement:
+    nodeSelector: {}
+  images:
+    - registry.example.com:5000/ml/inference/vllm-openai:v0.11.0-cu128@sha256:cba140bf2d767dbe5194cc3d4bd99bfbbf60062473bcc8e146809f305765b81f
+    - localhost:5000/vllm_openai@sha256:188e39d50d8fd2a33263793b1d43dfda34266827289b775e395f9c38ac0e66a0
