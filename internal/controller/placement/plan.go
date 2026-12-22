@@ -1,6 +1,7 @@
-// Package placement decides which nodes hold which model revision, rolls each cache out in waves, sums node
-// progress into ModelCache status, and projects readiness onto node labels and the startup taint. Plan makes every
-// choice from the cluster's current objects with no I/O, so a scale harness can drive it without an API server.
+// Package placement decides which nodes hold which model revision and pull which images, rolls each cache out in
+// waves, sums node progress into ModelCache status, and projects readiness onto node labels and the startup taint.
+// Plan makes every choice from the cluster's current objects with no I/O, so a scale harness can drive it without an
+// API server.
 package placement
 
 import (
@@ -33,9 +34,10 @@ const (
 	WarmingTaint = "modelwarm.io/warming"
 	// MaxRevisionsPerNode is NodeCache.spec.revisions' MaxItems.
 	MaxRevisionsPerNode = 64
-	// AgentTimeout is how long a node's agent may take to report a revision placement added to its NodeCache, and
-	// to report anything at all once that NodeCache exists. Past it the node is taken to have no working agent: it
-	// keeps what it holds, but holds no slot in a wave and does not count in status.nodes.
+	// AgentTimeout is how long a node's agent may take to report a revision or an image placement added to its
+	// NodeCache, and to report anything at all once that NodeCache exists. Past it the node is taken to have no
+	// working agent: it keeps what it holds, but holds no slot in a wave and does not count in status.nodes, and an
+	// image it has not reported no longer keeps its warming taint.
 	AgentTimeout = 5 * time.Minute
 
 	ConditionReady = "Ready"
@@ -72,6 +74,8 @@ type NodeCacheSpec struct {
 	// Placed is when placement added each of Revisions, which the NodeCache keeps in its v1alpha1.PlacedAnnotationPrefix
 	// annotations.
 	Placed map[string]time.Time
+	// Images are the images the node pulls ahead, each with when placement listed it.
+	Images []v1alpha1.NodeImage
 }
 
 // NodeLabels is every ready label a node should carry, given only when that differs from what it carries.
@@ -85,8 +89,9 @@ type CacheStatus struct {
 	Namespace, Name string
 	Nodes           v1alpha1.NodeCounts
 	Ready           metav1.Condition
-	// CompileCache is nil when the cache has no CompileCache condition.
+	// CompileCache and Images are nil when the cache has no such condition.
 	CompileCache *metav1.Condition
+	Images       *metav1.Condition
 	ReadyAt      *metav1.Time
 }
 
@@ -123,6 +128,12 @@ type nodeState struct {
 	// unheardSince is when the node's NodeCache was created, while its agent has never written its status. Zero
 	// otherwise.
 	unheardSince time.Time
+	// imagePlaced is when placement listed each image in the NodeCache spec, and pulls is the agent's phase of each
+	// image it reports.
+	imagePlaced map[v1alpha1.ImageRef]time.Time
+	pulls       map[v1alpha1.ImageRef]v1alpha1.ImagePhase
+	// images are the images the plan lists on the node, in the order placement chose them.
+	images []v1alpha1.NodeImage
 }
 
 func (n *nodeState) phase(rev string) v1alpha1.RevisionPhase { return n.stat[rev].Phase }
@@ -188,7 +199,12 @@ func (n *nodeState) progressing(rev string, proven bool, c *clock) bool {
 // NodeCache lists every revision some cache placed there, and a revision leaves it once no cache does. The NodeCache
 // stays when its list empties, so the agent deletes the files. While a cache's ModelRevision is missing, as until the
 // resolver recreates it, the nodes that list the revision keep their entry for it as it is, and no other node gets it.
-func Plan(src v1alpha1.FetchSource, reservePercent int, nodes []corev1.Node, caches []v1alpha1.ModelCache, revisions []v1alpha1.ModelRevision, nodeCaches []v1alpha1.NodeCache, now time.Time) Changes {
+//
+// With imageWarm, each node also lists the images of the caches that target it, those whose revision it holds or gets:
+// the earliest cache first, each image once, up to v1alpha1.MaxNodeImages. Its agent pulls them, and the node keeps
+// its warming taint while one of them is Pulling, or has not been reported for AgentTimeout since placement listed it.
+// A Failed image does not keep it. Without imageWarm no node lists an image, and a cache that lists one says Disabled.
+func Plan(src v1alpha1.FetchSource, reservePercent int, imageWarm bool, nodes []corev1.Node, caches []v1alpha1.ModelCache, revisions []v1alpha1.ModelRevision, nodeCaches []v1alpha1.NodeCache, now time.Time) Changes {
 	revs := map[string]*v1alpha1.ModelRevision{}
 	size := map[string]int64{}
 	for i := range revisions {
@@ -201,7 +217,8 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, nodes []corev1.Node, cac
 	ns := make([]*nodeState, 0, len(nodes))
 	byName := map[string]*nodeState{}
 	for i := range nodes {
-		n := &nodeState{obj: &nodes[i], have: map[string]bool{}, want: map[string]bool{}, warm: map[string]bool{}, stat: map[string]v1alpha1.NodeRevisionStatus{}, placed: map[string]time.Time{}}
+		n := &nodeState{obj: &nodes[i], have: map[string]bool{}, want: map[string]bool{}, warm: map[string]bool{}, stat: map[string]v1alpha1.NodeRevisionStatus{}, placed: map[string]time.Time{},
+			imagePlaced: map[v1alpha1.ImageRef]time.Time{}, pulls: map[v1alpha1.ImageRef]v1alpha1.ImagePhase{}}
 		n.up = kubeletReady(n.obj) && !n.obj.Spec.Unschedulable
 		ns = append(ns, n)
 		byName[n.obj.Name] = n
@@ -230,6 +247,12 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, nodes []corev1.Node, cac
 			if s.Phase == v1alpha1.PhaseReady {
 				proven[s.Name] = true
 			}
+		}
+		for _, im := range nc.Spec.Images {
+			n.imagePlaced[im.Ref] = im.PlacedAt.Time
+		}
+		for _, s := range nc.Status.Images {
+			n.pulls[s.Ref] = s.Phase
 		}
 		if nc.Status.CapacityBytes > 0 {
 			// The agent preallocates the files it fetches, so free space already lacks their unfetched chunks, which
@@ -260,6 +283,16 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, nodes []corev1.Node, cac
 	var ch Changes
 	clk := clock{now: now}
 	var all []placed
+	// results are each cache's placement status but its Images condition, which needs every cache's targets first.
+	type result struct {
+		cache       *v1alpha1.ModelCache
+		counts      v1alpha1.NodeCounts
+		st          metav1.ConditionStatus
+		reason, msg string
+		compile     *metav1.Condition
+		matches     []*nodeState
+	}
+	var results []result
 	for _, c := range order {
 		if !c.DeletionTimestamp.IsZero() {
 			continue
@@ -278,9 +311,7 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, nodes []corev1.Node, cac
 		}
 		rev := revs[c.Status.ResolvedRevision]
 		if why := unbound(c, rev); why != "" {
-			if s, changed := status(c, v1alpha1.NodeCounts{}, metav1.ConditionFalse, ReasonPending, why, nil, now); changed {
-				ch.Statuses = append(ch.Statuses, s)
-			}
+			results = append(results, result{cache: c, st: metav1.ConditionFalse, reason: ReasonPending, msg: why, matches: matches})
 			continue
 		}
 		all = append(all, placed{cache: c, rev: rev.Name, wait: unfetchable(src, rev), matches: matches})
@@ -315,9 +346,7 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, nodes []corev1.Node, cac
 					counts.Failed++
 				}
 			}
-			if s, changed := status(p.cache, counts, metav1.ConditionFalse, ReasonPending, p.wait, cc, now); changed {
-				ch.Statuses = append(ch.Statuses, s)
-			}
+			results = append(results, result{cache: p.cache, counts: counts, st: metav1.ConditionFalse, reason: ReasonPending, msg: p.wait, compile: cc, matches: p.matches})
 			continue
 		}
 		inflight := 0
@@ -377,7 +406,22 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, nodes []corev1.Node, cac
 		case counts.Ready == counts.Desired:
 			st, reason = metav1.ConditionTrue, ReasonReady
 		}
-		if s, changed := status(p.cache, counts, st, reason, msg, cc, now); changed {
+		results = append(results, result{cache: p.cache, counts: counts, st: st, reason: reason, msg: msg, compile: cc, matches: p.matches})
+	}
+
+	targets := map[*v1alpha1.ModelCache][]*nodeState{}
+	for _, r := range results {
+		for _, n := range r.matches {
+			if r.cache.Status.ResolvedRevision != "" && n.want[r.cache.Status.ResolvedRevision] {
+				targets[r.cache] = append(targets[r.cache], n)
+			}
+		}
+	}
+	if imageWarm {
+		listImages(order, targets, now)
+	}
+	for _, r := range results {
+		if s, changed := status(r.cache, r.counts, r.st, r.reason, r.msg, r.compile, imagesCondition(r.cache, imageWarm, targets[r.cache]), now); changed {
 			ch.Statuses = append(ch.Statuses, s)
 		}
 	}
@@ -392,8 +436,14 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, nodes []corev1.Node, cac
 			placed[r.Name] = cmp.Or(n.placed[r.Name], now)
 		}
 		if n.nc == nil && len(want) > 0 || n.nc != nil && (!slices.EqualFunc(want, normalized(n.nc.Spec.Revisions), sameRevision) ||
-			!maps.EqualFunc(placed, n.placed, time.Time.Equal)) {
-			ch.NodeCaches = append(ch.NodeCaches, NodeCacheSpec{Node: n.obj.Name, NodeUID: n.obj.UID, Revisions: want, Placed: placed})
+			!maps.EqualFunc(placed, n.placed, time.Time.Equal) || !slices.EqualFunc(n.images, n.nc.Spec.Images, sameImage)) {
+			ch.NodeCaches = append(ch.NodeCaches, NodeCacheSpec{Node: n.obj.Name, NodeUID: n.obj.UID, Revisions: want, Placed: placed, Images: n.images})
+		}
+		for _, im := range n.images {
+			// An image the agent has not reported keeps the taint for AgentTimeout, as a revision keeps its slot.
+			if p := n.pulls[im.Ref]; p == v1alpha1.ImagePulling || p == "" && !clk.passed(im.PlacedAt.Time) {
+				n.cold = true
+			}
 		}
 		if l := readyLabels(n); !maps.Equal(l, ownLabels(n.obj.Labels)) {
 			ch.Labels = append(ch.Labels, NodeLabels{Node: n.obj.Name, Labels: l})
@@ -441,27 +491,33 @@ func unfetchable(src v1alpha1.FetchSource, rev *v1alpha1.ModelRevision) string {
 	return ""
 }
 
-// status returns c's placement status, with its CompileCache condition when compile is set, and whether it differs
-// from what c has.
-func status(c *v1alpha1.ModelCache, counts v1alpha1.NodeCounts, st metav1.ConditionStatus, reason, msg string, compile *metav1.Condition, now time.Time) (CacheStatus, bool) {
+// status returns c's placement status, with its CompileCache and Images conditions when compile and images are set,
+// and whether it differs from what c has.
+func status(c *v1alpha1.ModelCache, counts v1alpha1.NodeCounts, st metav1.ConditionStatus, reason, msg string, compile, images *metav1.Condition, now time.Time) (CacheStatus, bool) {
 	conds := slices.Clone(c.Status.Conditions)
 	at := metav1.NewTime(now).Rfc3339Copy()
 	meta.SetStatusCondition(&conds, metav1.Condition{
 		Type: ConditionReady, Status: st, Reason: reason, Message: msg, ObservedGeneration: c.Generation, LastTransitionTime: at,
 	})
-	if compile != nil {
-		compile.ObservedGeneration, compile.LastTransitionTime = c.Generation, at
-		meta.SetStatusCondition(&conds, *compile)
-		compile = meta.FindStatusCondition(conds, ConditionCompileCache)
+	set := func(cond *metav1.Condition) *metav1.Condition {
+		if cond == nil {
+			return nil
+		}
+		cond.ObservedGeneration, cond.LastTransitionTime = c.Generation, at
+		meta.SetStatusCondition(&conds, *cond)
+		kept := *meta.FindStatusCondition(conds, cond.Type)
+		return &kept
 	}
+	compile, images = set(compile), set(images)
 	ready := *meta.FindStatusCondition(conds, ConditionReady)
 	readyAt := c.Status.ReadyAt
 	if readyAt == nil && st == metav1.ConditionTrue {
 		readyAt = &ready.LastTransitionTime
 	}
-	return CacheStatus{Namespace: c.Namespace, Name: c.Name, Nodes: counts, Ready: ready, CompileCache: compile, ReadyAt: readyAt},
+	return CacheStatus{Namespace: c.Namespace, Name: c.Name, Nodes: counts, Ready: ready, CompileCache: compile, Images: images, ReadyAt: readyAt},
 		!sameCondition(meta.FindStatusCondition(c.Status.Conditions, ConditionReady), &ready) ||
 			!sameCondition(meta.FindStatusCondition(c.Status.Conditions, ConditionCompileCache), compile) ||
+			!sameCondition(meta.FindStatusCondition(c.Status.Conditions, ConditionImages), images) ||
 			c.Status.Nodes != counts || readyAt != c.Status.ReadyAt
 }
 
@@ -536,6 +592,58 @@ func compileCondition(c *v1alpha1.ModelCache, rev *v1alpha1.ModelRevision, kept 
 		Message: fmt.Sprintf("%d other namespaces already keep compile caches of ModelRevision %s, the most one revision allows; this namespace's pods start without one until one of them opts out",
 			v1alpha1.MaxCompileNamespaces, rev.Name)}
 }
+
+// listImages sets each node's images: those of the caches that target it, the earliest cache first, each image once,
+// up to v1alpha1.MaxNodeImages. An image keeps the time placement first listed it on the node.
+func listImages(caches []*v1alpha1.ModelCache, targets map[*v1alpha1.ModelCache][]*nodeState, now time.Time) {
+	byAge := slices.Clone(caches)
+	slices.SortStableFunc(byAge, func(a, b *v1alpha1.ModelCache) int { return a.CreationTimestamp.Compare(b.CreationTimestamp.Time) })
+	at := metav1.NewTime(now).Rfc3339Copy()
+	for _, c := range byAge {
+		for _, n := range targets[c] {
+			for _, ref := range c.Spec.Images {
+				if len(n.images) == v1alpha1.MaxNodeImages || slices.ContainsFunc(n.images, func(im v1alpha1.NodeImage) bool { return im.Ref == ref }) {
+					continue
+				}
+				placed := at
+				if t, ok := n.imagePlaced[ref]; ok {
+					placed = metav1.NewTime(t)
+				}
+				n.images = append(n.images, v1alpha1.NodeImage{Ref: ref, PlacedAt: placed})
+			}
+		}
+	}
+}
+
+// imagesCondition is c's Images condition, given the nodes it targets and their images. It is nil when c lists no
+// image.
+func imagesCondition(c *v1alpha1.ModelCache, imageWarm bool, targets []*nodeState) *metav1.Condition {
+	if len(c.Spec.Images) == 0 {
+		return nil
+	}
+	if !imageWarm {
+		return &metav1.Condition{Type: ConditionImages, Status: metav1.ConditionFalse, Reason: ReasonDisabled,
+			Message: "the operator has not turned image warming on (the chart's imageWarm.enabled), so a node pulls the cache's images only when a pod needs them"}
+	}
+	short := 0
+	for _, n := range targets {
+		for _, ref := range c.Spec.Images {
+			if !slices.ContainsFunc(n.images, func(im v1alpha1.NodeImage) bool { return im.Ref == ref }) {
+				short++
+				break
+			}
+		}
+	}
+	if short > 0 {
+		return &metav1.Condition{Type: ConditionImages, Status: metav1.ConditionFalse, Reason: ReasonTooManyImages,
+			Message: fmt.Sprintf("%d of the %d nodes the cache targets list %d images, the most a node lists, without all of this cache's: the images of caches created before it come first, and those nodes pull the rest only when a pod needs them",
+				short, len(targets), v1alpha1.MaxNodeImages)}
+	}
+	return &metav1.Condition{Type: ConditionImages, Status: metav1.ConditionTrue, Reason: ReasonEnabled,
+		Message: fmt.Sprintf("the %d nodes the cache targets pull its images while they fetch the model", len(targets))}
+}
+
+func sameImage(a, b v1alpha1.NodeImage) bool { return a.Ref == b.Ref && a.PlacedAt.Equal(&b.PlacedAt) }
 
 // wantedRevisions is n's planned NodeCache spec, in name order. Each revision carries the namespaces its
 // ModelRevision authorizes, and of those the ones that keep compile caches of it, which the CSI driver checks at mount

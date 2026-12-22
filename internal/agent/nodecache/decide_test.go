@@ -463,7 +463,7 @@ func TestPlacementNeverHitsTheFloor(t *testing.T) {
 	placedAll := false
 	for free := int64(0); free <= capacity; free += 50 {
 		nc := v1alpha1.NodeCache{ObjectMeta: metav1.ObjectMeta{Name: node}, Status: v1alpha1.NodeCacheStatus{CapacityBytes: capacity, FreeBytes: free}}
-		ch := placement.Plan(v1alpha1.SourceMirror, reserve, nodes, caches, mrs, []v1alpha1.NodeCache{nc}, t0)
+		ch := placement.Plan(v1alpha1.SourceMirror, reserve, false, nodes, caches, mrs, []v1alpha1.NodeCache{nc}, t0)
 		var spec []v1alpha1.NodeRevision
 		if len(ch.NodeCaches) == 1 {
 			spec = ch.NodeCaches[0].Revisions

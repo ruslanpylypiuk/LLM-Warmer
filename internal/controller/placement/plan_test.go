@@ -29,14 +29,16 @@ type world struct {
 	src v1alpha1.FetchSource
 	// reserve is the disk reserve percent, none when zero.
 	reserve int
-	nodes   []corev1.Node
-	caches  []v1alpha1.ModelCache
-	revs    []v1alpha1.ModelRevision
-	ncs     []v1alpha1.NodeCache
+	// imageWarm turns image warming on.
+	imageWarm bool
+	nodes     []corev1.Node
+	caches    []v1alpha1.ModelCache
+	revs      []v1alpha1.ModelRevision
+	ncs       []v1alpha1.NodeCache
 }
 
 func (w world) plan() Changes {
-	return Plan(cmp.Or(w.src, v1alpha1.SourceMirror), w.reserve, w.nodes, w.caches, w.revs, w.ncs, t0)
+	return Plan(cmp.Or(w.src, v1alpha1.SourceMirror), w.reserve, w.imageWarm, w.nodes, w.caches, w.revs, w.ncs, t0)
 }
 
 // node is a node whose kubelet is Ready.
@@ -715,7 +717,7 @@ func TestAgentTimeout(t *testing.T) {
 		t.Errorf("Recheck = %v, want %v", ch.Recheck, want)
 	}
 
-	ch = Plan(v1alpha1.SourceMirror, w.reserve, w.nodes, w.caches, w.revs, w.ncs, t0.Add(AgentTimeout))
+	ch = Plan(v1alpha1.SourceMirror, w.reserve, w.imageWarm, w.nodes, w.caches, w.revs, w.ncs, t0.Add(AgentTimeout))
 	if s := summarize(ch); s.Specs["b"] != "r1" || s.Statuses["team-a/qwen"] != "1/0/0/0 Ready=False/Warming" {
 		t.Errorf("after the timeout got %+v, want b placed and a not counted", s)
 	}
@@ -794,7 +796,7 @@ func TestPlacementTimesAreAddedOnce(t *testing.T) {
 // cache's placement status.
 func (w *world) reconcile(t *testing.T, now time.Time) Changes {
 	t.Helper()
-	ch := Plan(cmp.Or(w.src, v1alpha1.SourceMirror), w.reserve, w.nodes, w.caches, w.revs, w.ncs, now)
+	ch := Plan(cmp.Or(w.src, v1alpha1.SourceMirror), w.reserve, w.imageWarm, w.nodes, w.caches, w.revs, w.ncs, now)
 	for _, s := range ch.NodeCaches {
 		b, err := json.Marshal(nodeCacheApply(s))
 		if err != nil {
@@ -810,18 +812,21 @@ func (w *world) reconcile(t *testing.T, now time.Time) Changes {
 			i = len(w.ncs) - 1
 		}
 		nc := &w.ncs[i]
-		if reflect.DeepEqual(nc.Spec.Revisions, applied.Spec.Revisions) && maps.Equal(nc.Annotations, applied.Annotations) {
+		if reflect.DeepEqual(nc.Spec.Revisions, applied.Spec.Revisions) && maps.Equal(nc.Annotations, applied.Annotations) &&
+			slices.EqualFunc(nc.Spec.Images, applied.Spec.Images, sameImage) {
 			continue
 		}
-		nc.Spec.Revisions, nc.Annotations = applied.Spec.Revisions, applied.Annotations
+		nc.Spec.Revisions, nc.Annotations, nc.Spec.Images = applied.Spec.Revisions, applied.Annotations, applied.Spec.Images
 		nc.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: FieldManager, Operation: metav1.ManagedFieldsOperationApply, Time: &metav1.Time{Time: now}}}
 	}
 	for _, s := range ch.Statuses {
 		i := slices.IndexFunc(w.caches, func(c v1alpha1.ModelCache) bool { return c.Namespace == s.Namespace && c.Name == s.Name })
 		c := &w.caches[i]
 		c.Status.Nodes, c.Status.ReadyAt, c.Status.Conditions = s.Nodes, s.ReadyAt, []metav1.Condition{s.Ready}
-		if s.CompileCache != nil {
-			c.Status.Conditions = append(c.Status.Conditions, *s.CompileCache)
+		for _, cond := range []*metav1.Condition{s.CompileCache, s.Images} {
+			if cond != nil {
+				c.Status.Conditions = append(c.Status.Conditions, *cond)
+			}
 		}
 	}
 	return ch
@@ -1128,7 +1133,7 @@ func TestConvergedClusterGetsNoWrites(t *testing.T) {
 		w.caches[i].Status.Conditions = []metav1.Condition{s.Ready}
 		w.caches[i].Status.ReadyAt = s.ReadyAt
 	}
-	ch := Plan(v1alpha1.SourceMirror, w.reserve, w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour))
+	ch := Plan(v1alpha1.SourceMirror, w.reserve, w.imageWarm, w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour))
 	if !reflect.DeepEqual(ch, Changes{}) {
 		t.Errorf("a converged cluster got writes: %+v", summarize(ch))
 	}
@@ -1430,7 +1435,7 @@ func TestCompileCacheConvergesAndOptsOut(t *testing.T) {
 		t.Fatalf("compileNamespaces = %v, want [team-a]", got)
 	}
 	apply(ch)
-	if ch := Plan(v1alpha1.SourceMirror, w.reserve, w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour)); !reflect.DeepEqual(ch, Changes{}) {
+	if ch := Plan(v1alpha1.SourceMirror, w.reserve, w.imageWarm, w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour)); !reflect.DeepEqual(ch, Changes{}) {
 		t.Errorf("a converged cluster got writes: %+v", ch)
 	}
 
@@ -1441,5 +1446,273 @@ func TestCompileCacheConvergesAndOptsOut(t *testing.T) {
 	}
 	if got := compileConditions(ch); !maps.Equal(got, map[string]string{"team-a/qwen": ""}) {
 		t.Errorf("after the opt-out, CompileCache conditions = %v, want team-a/qwen rewritten without one", got)
+	}
+}
+
+func image(i int) v1alpha1.ImageRef {
+	return v1alpha1.ImageRef(fmt.Sprintf("registry.example.com/engine@sha256:%064x", i))
+}
+
+// withImages has c list refs, and says it was created at.
+func withImages(c v1alpha1.ModelCache, at time.Time, refs ...v1alpha1.ImageRef) v1alpha1.ModelCache {
+	c.CreationTimestamp = metav1.NewTime(at)
+	c.Spec.Images = refs
+	return c
+}
+
+// listed has nc list ref, placed at, with the agent's phase for it, none when phase is empty.
+func listed(nc v1alpha1.NodeCache, ref v1alpha1.ImageRef, at time.Time, phase v1alpha1.ImagePhase) v1alpha1.NodeCache {
+	nc.Spec.Images = append(slices.Clone(nc.Spec.Images), v1alpha1.NodeImage{Ref: ref, PlacedAt: metav1.NewTime(at)})
+	if phase != "" {
+		s := v1alpha1.NodeImageStatus{Ref: ref, Phase: phase}
+		if phase == v1alpha1.ImageFailed {
+			s.Message = "not Present 15m0s after the reader was created"
+		}
+		nc.Status.Images = append(slices.Clone(nc.Status.Images), s)
+	}
+	return nc
+}
+
+// refs are the images a NodeCache spec in ch lists for node, and whether ch writes that spec.
+func refs(ch Changes, node string) ([]v1alpha1.ImageRef, bool) {
+	for _, nc := range ch.NodeCaches {
+		if nc.Node == node {
+			var out []v1alpha1.ImageRef
+			for _, im := range nc.Images {
+				out = append(out, im.Ref)
+			}
+			return out, true
+		}
+	}
+	return nil, false
+}
+
+// imagesOf is each cache's Images condition in ch, as "<status>/<reason>", by namespace/name, "none" when it has none.
+func imagesOf(ch Changes) map[string]string {
+	out := map[string]string{}
+	for _, s := range ch.Statuses {
+		out[s.Namespace+"/"+s.Name] = "none"
+		if s.Images != nil {
+			out[s.Namespace+"/"+s.Name] = string(s.Images.Status) + "/" + s.Images.Reason
+		}
+	}
+	return out
+}
+
+// A node keeps its warming taint while an image it lists is Pulling, or while its agent has not reported the image for
+// AgentTimeout since placement listed it. A Failed or Present image does not keep it, nor does a silent agent past
+// AgentTimeout, nor an image listed before image warming was turned off.
+func TestImagesKeepTheWarmingTaint(t *testing.T) {
+	long, recent := t0.Add(-AgentTimeout), t0.Add(-time.Minute)
+	held := nodeCache("a", 100*gb, ready("r1"))
+	one := []v1alpha1.ImageRef{image(1)}
+	for _, tc := range []struct {
+		name      string
+		imageWarm bool
+		images    []v1alpha1.ImageRef
+		nc        v1alpha1.NodeCache
+		untaint   bool
+		recheck   time.Duration
+	}{
+		{"Pulling keeps it", true, one, listed(held, image(1), long, v1alpha1.ImagePulling), false, 0},
+		{"Present lets it go", true, one, listed(held, image(1), long, v1alpha1.ImagePresent), true, 0},
+		{"Failed lets it go", true, one, listed(held, image(1), recent, v1alpha1.ImageFailed), true, 0},
+		{"unreported, listed less than AgentTimeout ago, keeps it", true, one, listed(held, image(1), recent, ""), false, AgentTimeout - time.Minute},
+		{"unreported, listed AgentTimeout ago, lets it go: the agent is silent", true, one, listed(held, image(1), long, ""), true, 0},
+		{"listed in this plan keeps it", true, one, held, false, AgentTimeout},
+		{
+			"one image Pulling keeps it while the other is Present", true, []v1alpha1.ImageRef{image(1), image(2)},
+			listed(listed(held, image(1), long, v1alpha1.ImagePresent), image(2), long, v1alpha1.ImagePulling), false, 0,
+		},
+		{"with image warming off, a Pulling image keeps nothing", false, one, listed(held, image(1), recent, v1alpha1.ImagePulling), true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := world{
+				imageWarm: tc.imageWarm,
+				nodes:     []corev1.Node{node("a", labelled(gpu, "r1"), WarmingTaint)},
+				caches:    []v1alpha1.ModelCache{withImages(cache("team-a", "qwen", "r1", 4, gpu), t0, tc.images...)},
+				revs:      []v1alpha1.ModelRevision{revision("r1", gb)},
+				ncs:       []v1alpha1.NodeCache{tc.nc},
+			}
+			ch := w.plan()
+			if got := slices.Contains(ch.Untaint, "a"); got != tc.untaint {
+				t.Errorf("untaint = %v, want %v", got, tc.untaint)
+			}
+			if ch.Recheck != tc.recheck {
+				t.Errorf("Recheck = %v, want %v", ch.Recheck, tc.recheck)
+			}
+		})
+	}
+}
+
+// Each node lists the images of the caches that target it, each once, and a cache whose images are all listed says
+// Enabled. Nodes the cache does not target list none of its images.
+func TestTwoCachesShareAnImage(t *testing.T) {
+	w := world{
+		imageWarm: true,
+		nodes:     []corev1.Node{node("a", gpu), node("cpu", nil)},
+		caches: []v1alpha1.ModelCache{
+			withImages(cache("team-b", "llama", "r2", 4, gpu), t0.Add(time.Minute), image(2), image(3)),
+			withImages(cache("team-a", "qwen", "r1", 4, gpu), t0, image(1), image(2)),
+		},
+		revs: []v1alpha1.ModelRevision{revision("r1", gb), revision("r2", gb)},
+	}
+	ch := w.plan()
+	if got, _ := refs(ch, "a"); !slices.Equal(got, []v1alpha1.ImageRef{image(1), image(2), image(3)}) {
+		t.Errorf("a lists %v, want qwen's images then llama's, image 2 once", got)
+	}
+	if _, ok := refs(ch, "cpu"); ok {
+		t.Error("a node no cache targets got a NodeCache")
+	}
+	for _, nc := range ch.NodeCaches {
+		for _, im := range nc.Images {
+			if !im.PlacedAt.Equal(&metav1.Time{Time: t0}) {
+				t.Errorf("%s placed at %v, want %v", im.Ref, im.PlacedAt, t0)
+			}
+		}
+	}
+	if got := imagesOf(ch); !maps.Equal(got, map[string]string{"team-a/qwen": "True/Enabled", "team-b/llama": "True/Enabled"}) {
+		t.Errorf("Images conditions %v, want both Enabled", got)
+	}
+}
+
+// A node lists at most v1alpha1.MaxNodeImages images, those of the caches created first. A cache with an image that
+// does not fit on a node it targets says TooManyImages, and the other nodes it targets still list its images.
+func TestANinthImageDoesNotFit(t *testing.T) {
+	w := world{imageWarm: true, nodes: []corev1.Node{node("a", gpu), node("b", labelled(gpu, "last"))}}
+	// c0 is created last, so it is the one whose images do not fit on a.
+	for i := range 5 {
+		name := fmt.Sprintf("c%d", i)
+		created := t0.Add(time.Duration(5-i) * time.Minute)
+		if i == 0 {
+			created = t0.Add(time.Hour)
+		}
+		c := withImages(cache("team-a", name, "r"+name, 4, gpu), created, image(2*i), image(2*i+1))
+		if i == 0 {
+			c.Spec.Placement.NodeSelector = nil
+		}
+		w.caches = append(w.caches, c)
+		w.revs = append(w.revs, revision("r"+name, gb))
+	}
+	// Only c0 targets b.
+	w.nodes[1].Labels = map[string]string{}
+	ch := w.plan()
+	want := []v1alpha1.ImageRef{image(8), image(9), image(6), image(7), image(4), image(5), image(2), image(3)}
+	if got, _ := refs(ch, "a"); !slices.Equal(got, want) {
+		t.Errorf("a lists %v\nwant     %v, the 8 images of the caches created first", got, want)
+	}
+	if got, _ := refs(ch, "b"); !slices.Equal(got, []v1alpha1.ImageRef{image(0), image(1)}) {
+		t.Errorf("b lists %v, want c0's images", got)
+	}
+	conds := map[string]*metav1.Condition{}
+	for _, s := range ch.Statuses {
+		conds[s.Name] = s.Images
+	}
+	if c := conds["c0"]; c == nil || c.Reason != ReasonTooManyImages || !strings.HasPrefix(c.Message, "1 of the 2 nodes") {
+		t.Errorf("c0 Images = %+v, want TooManyImages on 1 of its 2 nodes", c)
+	}
+	for _, name := range []string{"c1", "c2", "c3", "c4"} {
+		if c := conds[name]; c == nil || c.Status != metav1.ConditionTrue {
+			t.Errorf("%s Images = %+v, want True", name, c)
+		}
+	}
+}
+
+// With image warming off, no node lists an image, the images listed before go, and a cache that lists images says
+// Disabled. A cache that lists none has no Images condition either way.
+func TestImageWarmingOff(t *testing.T) {
+	w := world{
+		nodes: []corev1.Node{node("a", gpu)},
+		caches: []v1alpha1.ModelCache{
+			withImages(cache("team-a", "qwen", "r1", 4, gpu), t0, image(1)),
+			cache("team-a", "plain", "r1", 4, gpu),
+			withImages(cache("team-a", "unresolved", "", 4, gpu), t0, image(2)),
+		},
+		revs: []v1alpha1.ModelRevision{revision("r1", gb)},
+		ncs:  []v1alpha1.NodeCache{listed(nodeCache("a", 100*gb, ready("r1")), image(1), t0, v1alpha1.ImagePresent)},
+	}
+	ch := w.plan()
+	if got, ok := refs(ch, "a"); !ok || got != nil {
+		t.Errorf("a lists %v (written %v), want its NodeCache written with no image", got, ok)
+	}
+	want := map[string]string{"team-a/qwen": "False/Disabled", "team-a/plain": "none", "team-a/unresolved": "False/Disabled"}
+	if got := imagesOf(ch); !maps.Equal(got, want) {
+		t.Errorf("Images conditions %v, want %v", got, want)
+	}
+
+	w.imageWarm = true
+	ch = w.plan()
+	if got, ok := refs(ch, "a"); ok {
+		t.Errorf("with image warming on, a is written with %v, want it left listing qwen's image", got)
+	}
+	want = map[string]string{"team-a/qwen": "True/Enabled", "team-a/plain": "none", "team-a/unresolved": "True/Enabled"}
+	if got := imagesOf(ch); !maps.Equal(got, want) {
+		t.Errorf("with image warming on, Images conditions %v, want %v", got, want)
+	}
+}
+
+// An image keeps the time placement first listed it on a node while it stays listed, so a node does not wait for it
+// again each time placement writes the NodeCache. An image listed again after it left gets a new time.
+func TestImagePlacementTimesAreKept(t *testing.T) {
+	w := world{
+		imageWarm: true,
+		nodes:     []corev1.Node{node("a", gpu, WarmingTaint)},
+		caches:    []v1alpha1.ModelCache{withImages(cache("team-a", "qwen", "r1", 4, gpu), t0, image(1))},
+		revs:      []v1alpha1.ModelRevision{revision("r1", gb), revision("r2", gb)},
+	}
+	placedAt := func() time.Time {
+		t.Helper()
+		if len(w.ncs) != 1 || len(w.ncs[0].Spec.Images) != 1 {
+			t.Fatalf("NodeCaches %+v, want a with one image", w.ncs)
+		}
+		return w.ncs[0].Spec.Images[0].PlacedAt.Time
+	}
+	w.reconcile(t, t0)
+	if at := placedAt(); !at.Equal(t0) {
+		t.Fatalf("image placed at %v, want %v", at, t0)
+	}
+	w.report("a", ready("r1"))
+	w.caches = append(w.caches, cache("team-a", "later", "r2", 4, gpu))
+	if ch := w.reconcile(t, t0.Add(time.Minute)); len(ch.NodeCaches) != 1 {
+		t.Fatalf("NodeCaches %+v, want r2 placed on a", ch.NodeCaches)
+	}
+	if at := placedAt(); !at.Equal(t0) {
+		t.Errorf("after placement wrote r2, the image is placed at %v, want %v", at, t0)
+	}
+	w.report("a", ready("r1"), ready("r2"))
+	if ch := w.reconcile(t, t0.Add(AgentTimeout-time.Second)); slices.Contains(ch.Untaint, "a") {
+		t.Error("just before AgentTimeout, a lost its taint while its agent has not reported the image")
+	}
+	if ch := w.reconcile(t, t0.Add(AgentTimeout)); !slices.Contains(ch.Untaint, "a") {
+		t.Errorf("AgentTimeout after the image was listed, untaint %v, want a: its agent has not reported the image", ch.Untaint)
+	}
+
+	w.caches[0].Spec.Images = nil
+	w.reconcile(t, t0.Add(time.Hour))
+	if len(w.ncs[0].Spec.Images) != 0 {
+		t.Fatalf("a lists %v once no cache lists an image, want none", w.ncs[0].Spec.Images)
+	}
+	w.caches[0].Spec.Images = []v1alpha1.ImageRef{image(1)}
+	w.reconcile(t, t0.Add(2*time.Hour))
+	if at := placedAt(); !at.Equal(t0.Add(2 * time.Hour)) {
+		t.Errorf("listed again, the image is placed at %v, want %v", at, t0.Add(2*time.Hour))
+	}
+}
+
+// Once the rows and conditions are written and the agent has reported, a later plan writes nothing.
+func TestConvergedImagesGetNoWrites(t *testing.T) {
+	w := world{
+		imageWarm: true,
+		nodes:     []corev1.Node{node("a", gpu)},
+		caches:    []v1alpha1.ModelCache{withImages(cache("team-a", "qwen", "r1", 4, gpu), t0, image(1), image(2))},
+		revs:      []v1alpha1.ModelRevision{revision("r1", gb)},
+	}
+	w.reconcile(t, t0)
+	w.report("a", ready("r1"))
+	w.ncs[0].Status.Images = []v1alpha1.NodeImageStatus{{Ref: image(1), Phase: v1alpha1.ImagePresent, PullSeconds: 3}, {Ref: image(2), Phase: v1alpha1.ImageFailed, Message: "no such image"}}
+	w.nodes[0].Labels = labelled(gpu, "r1")
+	w.reconcile(t, t0.Add(time.Minute))
+	if ch := w.reconcile(t, t0.Add(time.Hour)); !reflect.DeepEqual(ch, Changes{}) {
+		t.Errorf("a converged cluster got writes: %+v", ch)
 	}
 }
