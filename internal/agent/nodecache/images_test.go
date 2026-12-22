@@ -316,6 +316,37 @@ func TestPullThatOutlivesTheDeadlineFails(t *testing.T) {
 	}
 }
 
+// A reader that stays Terminating, as one whose kubelet does not finish its delete, fails at the deadline like a
+// reader that runs, once, and is not deleted again.
+func TestTerminatingReaderFailsAtTheDeadline(t *testing.T) {
+	e := newEnv(t)
+	e.setImages(img(1))
+	e.pull()
+	r := e.running(img(1))
+	r.Deleting = true
+	e.pulls.set(r)
+
+	e.now = r.Created.Add(15*time.Minute - time.Second)
+	_, _, res := e.pull()
+	if res.RequeueAfter != time.Second {
+		t.Errorf("a second before the deadline: requeue after %v, want 1s", res.RequeueAfter)
+	}
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePulling})
+
+	e.now = r.Created.Add(15 * time.Minute)
+	_, stops, _ := e.pull()
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImageFailed,
+		Message: "not Present 15m0s after the reader was created: ContainerCreating"})
+	if len(stops) != 0 {
+		t.Errorf("stops = %v, want none: the reader is being deleted", stops)
+	}
+	e.now = e.now.Add(time.Second)
+	e.pull()
+	if ev := e.events(); len(ev) != 1 || !strings.HasPrefix(ev[0], "Warning ImagePullFailed") {
+		t.Errorf("events = %q, want one ImagePullFailed", ev)
+	}
+}
+
 // A reader the API server refuses, as on a cluster without image volumes, gives Failed with the API server's message
 // at once, within the bound of the message field, and the create is tried again after the backoff.
 func TestRefusedReaderFails(t *testing.T) {

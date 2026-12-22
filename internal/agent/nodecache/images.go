@@ -102,9 +102,14 @@ func decideImages(o observed, p *plan) ([]v1alpha1.NodeImageStatus, time.Duratio
 			p.pulled = append(p.pulled, st)
 		case created:
 			// The cache shows the new reader on a later pass.
-		case running && r.Deleting:
+		case running && r.Deleting && (r.Ended || o.now.Before(r.Created.Add(o.pullDeadline))):
+			// Deleted once the status said how it ended, or by someone else. One that stays Terminating fails at the
+			// deadline, as a reader that runs does.
 			if last.Phase != "" {
 				st = last
+			}
+			if !r.Ended {
+				next = min(next, r.Created.Add(o.pullDeadline).Sub(o.now))
 			}
 		case running && r.Ended && r.Succeeded:
 			st = v1alpha1.NodeImageStatus{Ref: ref, Phase: v1alpha1.ImagePresent,
@@ -124,7 +129,9 @@ func decideImages(o observed, p *plan) ([]v1alpha1.NodeImageStatus, time.Duratio
 				f, failed = pullFailure{n: f.n + 1, at: o.now, reader: r.UID, message: st.Message, readerFailed: true}, true
 				p.pulled = append(p.pulled, st)
 			}
-			p.stopPulls = append(p.stopPulls, r)
+			if !r.Deleting {
+				p.stopPulls = append(p.stopPulls, r)
+			}
 		case running:
 			next = min(next, r.Created.Add(o.pullDeadline).Sub(o.now))
 		case failed && o.now.Before(retryAt):
