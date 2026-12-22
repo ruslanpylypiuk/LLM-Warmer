@@ -1,6 +1,6 @@
 # 0004: An image is pulled when its cache is placed, and the pages a start reads from it are read at mount, by a reader pod that mounts the image as a volume
 
-Status: proposed, 21 Dec 2026. Builds on [0001](0001-warm-the-start-path.md), which named image files as the third part of the start path and left open how the agent warms them. Nothing here is built, and no GPU run has checked this design. A probe on kind on 21 Dec checked how `image` volumes and `mincore` behave ([What the kind probe showed](#what-the-kind-probe-showed)). Each number says whether it is measured, with its source, or inferred. The IW0 probe in [PRs in landing order](#prs-in-landing-order) runs before any code, and its results amend this record, as CC0 amended [0003](0003-compile-cache.md). [Unconfirmed](#unconfirmed) lists what rests on reading and not on a run. [Decisions for the owner](#decisions-for-the-owner) lists what an approval settles.
+Status: accepted, 21 Dec 2026, with the choices in [Decisions for the owner](#decisions-for-the-owner). The IW0 probe can still amend it. Builds on [0001](0001-warm-the-start-path.md), which named image files as the third part of the start path and left open how the agent warms them. Nothing here is built, and no GPU run has checked this design. A probe on kind on 21 Dec checked how `image` volumes and `mincore` behave ([What the kind probe showed](#what-the-kind-probe-showed)). Each number says whether it is measured, with its source, or inferred. The IW0 probe in [PRs in landing order](#prs-in-landing-order) runs before any code, and its results amend this record, as CC0 amended [0003](0003-compile-cache.md). [Unconfirmed](#unconfirmed) lists what rests on reading and not on a run.
 
 ## The question
 
@@ -411,6 +411,8 @@ IW0 does not settle:
 - **The CEL behaviour on an API server without the `image` field.** IW2 checks it.
 
 ## Decisions for the owner
+
+Accepted by the owner on 21 Dec 2026 as this record proposes them. Item 5 stays open until IW0's checks 3 to 5 give its numbers.
 
 1. **A record as UID 0.** `mincore` needs it. The pod has no capability, runs the agent image, and mounts one image read-only and one profile directory. Without it there is no profile, and only the pull (IW2) is left.
 2. **The Kubernetes floor for this feature.** `image` volumes are on by default from Kubernetes 1.35 and need containerd 2.1 or later. The chart's floor stays 1.30 with the feature off. The alternative for older clusters is design 3 with the agent's binary copied into the tenant's image, which widens the reader policy to any image.
