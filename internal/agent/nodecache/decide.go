@@ -152,7 +152,7 @@ type plan struct {
 	startPulls []v1alpha1.ImageRef
 	// pulled are the images whose pull ended this pass, to report, and stopPulls the pull readers to delete. Both wait
 	// for the status to record them, and pullFailures replaces the reconciler's then.
-	pulled       []v1alpha1.NodeImageStatus
+	pulled       []pullEnd
 	stopPulls    []warm.Pull
 	pullFailures map[v1alpha1.ImageRef]pullFailure
 	status       v1alpha1.NodeCacheStatus

@@ -11,8 +11,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
@@ -497,6 +501,81 @@ func TestNewNodeCacheIsNotShadowedByTheLastWrite(t *testing.T) {
 	e.now = e.now.Add(time.Second)
 	if starts, _, _ := e.pull(); !slices.Equal(starts, []v1alpha1.ImageRef{img(1)}) {
 		t.Errorf("starts for the new NodeCache = %v, want the image", starts)
+	}
+}
+
+// eventSink is an Events API that keeps the Events created, and counts the patches that grow a series.
+type eventSink struct {
+	mu      sync.Mutex
+	created []*eventsv1.Event
+	patches int
+}
+
+func (s *eventSink) Create(_ context.Context, e *eventsv1.Event) (*eventsv1.Event, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.created = append(s.created, e.DeepCopy())
+	return e, nil
+}
+
+func (s *eventSink) Update(_ context.Context, e *eventsv1.Event) (*eventsv1.Event, error) {
+	return e, nil
+}
+
+func (s *eventSink) Patch(_ context.Context, e *eventsv1.Event, _ []byte) (*eventsv1.Event, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.patches++
+	return e, nil
+}
+
+// Two pulls that end in one pass give two Events, each with its own message. The recorder folds Events of one reason
+// on one version of the NodeCache into a series that keeps the first one's message, unless they name different
+// readers.
+func TestEachPullHasItsOwnEvent(t *testing.T) {
+	e := newEnv(t)
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	sink := &eventSink{}
+	b := events.NewBroadcaster(sink)
+	if err := b.StartRecordingToSinkWithContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Shutdown)
+	e.r.cfg.Events = b.NewRecorder(scheme, "modelwarm-agent")
+
+	e.setImages(img(1), img(2))
+	e.pull()
+	r1, r2 := e.running(img(1)), e.running(img(2))
+	r1.UID, r2.UID = "uid-reader-1", "uid-reader-2"
+	e.pulls.set(succeeded(r1, time.Second))
+	e.pulls.set(succeeded(r2, 2*time.Second))
+	e.pull()
+
+	var created []*eventsv1.Event
+	for start := time.Now(); time.Since(start) < 5*time.Second; time.Sleep(10 * time.Millisecond) {
+		sink.mu.Lock()
+		created = slices.Clone(sink.created)
+		sink.mu.Unlock()
+		if len(created) == 2 {
+			break
+		}
+	}
+	slices.SortFunc(created, func(a, b *eventsv1.Event) int { return strings.Compare(a.Note, b.Note) })
+	if len(created) != 2 {
+		t.Fatalf("Events created = %d, and %d series patches; want one Event for each pull", len(created), sink.patches)
+	}
+	for i, r := range []warm.Pull{r1, r2} {
+		ev := created[i]
+		if !strings.HasPrefix(ev.Note, "Image "+string(r.Ref)+" is on the node") || ev.Related == nil ||
+			ev.Related.Kind != "Pod" || ev.Related.Name != r.Name || ev.Related.UID != r.UID || ev.Related.Namespace != agentNS {
+			t.Errorf("Event %d: note %q, related %+v; want the pull of %s, related to its reader %s", i, ev.Note, ev.Related, r.Ref, r.UID)
+		}
 	}
 }
 

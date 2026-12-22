@@ -1,6 +1,7 @@
 package nodecache
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -49,6 +51,12 @@ type pullFailure struct {
 	// this agent started. The image then stays Failed, with its last message, through its retries until one succeeds:
 	// a retry that said Pulling would keep the node's warming taint once more at every retry.
 	readerFailed bool
+}
+
+// pullEnd is a pull that ended, and its reader, which has no UID when its create failed.
+type pullEnd struct {
+	status v1alpha1.NodeImageStatus
+	reader warm.Pull
 }
 
 // decideImages returns the pull state of each image in the spec, and when to look again. A reader that ended, or did
@@ -100,7 +108,7 @@ func decideImages(o observed, p *plan) ([]v1alpha1.NodeImageStatus, time.Duratio
 		case created && createErr != nil:
 			st.Phase, st.Message = v1alpha1.ImageFailed, clipStart(msgPullCreate, createErr.Error())
 			f.n, f.at, f.reader, f.message, failed = f.n+1, o.now, "", st.Message, true
-			p.pulled = append(p.pulled, st)
+			p.pulled = append(p.pulled, pullEnd{status: st})
 		case created:
 			// The cache shows the new reader on a later pass.
 		case running && r.Deleting && (r.Ended || o.now.Before(r.Created.Add(o.pullDeadline))):
@@ -118,7 +126,7 @@ func decideImages(o observed, p *plan) ([]v1alpha1.NodeImageStatus, time.Duratio
 			failed = false
 			p.stopPulls = append(p.stopPulls, r)
 			if last.Phase != v1alpha1.ImagePresent {
-				p.pulled = append(p.pulled, st)
+				p.pulled = append(p.pulled, pullEnd{status: st, reader: r})
 			}
 		case running && (r.Ended || !o.now.Before(r.Created.Add(o.pullDeadline))):
 			msg := r.Message
@@ -128,7 +136,7 @@ func decideImages(o observed, p *plan) ([]v1alpha1.NodeImageStatus, time.Duratio
 			st.Phase, st.Message = v1alpha1.ImageFailed, clip(msg)
 			if !failed || f.reader != r.UID {
 				f, failed = pullFailure{n: f.n + 1, at: o.now, reader: r.UID, message: st.Message, readerFailed: true}, true
-				p.pulled = append(p.pulled, st)
+				p.pulled = append(p.pulled, pullEnd{status: st, reader: r})
 			}
 			if !r.Deleting {
 				p.stopPulls = append(p.stopPulls, r)
@@ -191,7 +199,8 @@ func (r *Reconciler) startPulls(ctx context.Context, refs []v1alpha1.ImageRef) m
 func (r *Reconciler) finishPulls(ctx context.Context, nc *v1alpha1.NodeCache, p plan) error {
 	r.pullFailures = p.pullFailures
 	logger := log.FromContext(ctx)
-	for _, st := range p.pulled {
+	for _, end := range p.pulled {
+		st := end.status
 		if st.Phase == v1alpha1.ImagePresent {
 			logger.Info("image pulled", "image", st.Ref, "pullSeconds", st.PullSeconds)
 		} else {
@@ -200,11 +209,15 @@ func (r *Reconciler) finishPulls(ctx context.Context, nc *v1alpha1.NodeCache, p 
 		if r.cfg.Events == nil {
 			continue
 		}
+		// The recorder folds Events of one kind on one object into a series that keeps the first one's message, so each
+		// names its reader too.
+		reader := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: r.cfg.Namespace,
+			Name: cmp.Or(end.reader.Name, warm.PullPodName(r.cfg.NodeName, st.Ref)), UID: end.reader.UID}}
 		if st.Phase == v1alpha1.ImagePresent {
-			r.cfg.Events.Eventf(nc, nil, corev1.EventTypeNormal, "ImagePulled", "Pull",
+			r.cfg.Events.Eventf(nc, reader, corev1.EventTypeNormal, "ImagePulled", "Pull",
 				"Image %s is on the node, %ds after its pull reader was created", st.Ref, st.PullSeconds)
 		} else {
-			r.cfg.Events.Eventf(nc, nil, corev1.EventTypeWarning, "ImagePullFailed", "Pull", "Image %s: %s", st.Ref, st.Message)
+			r.cfg.Events.Eventf(nc, reader, corev1.EventTypeWarning, "ImagePullFailed", "Pull", "Image %s: %s", st.Ref, st.Message)
 		}
 	}
 	var errs []error
