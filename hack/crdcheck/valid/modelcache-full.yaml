@@ -17,3 +17,6 @@ spec:
   integrity: {verify: Checksum}
   warm: OnMount
   compileCache: Capture
+  images:
+    - docker.io/vllm/vllm-openai@sha256:195f32f8d7ece98877dc81832c1e500dea0b5b2759481f9098ae58ddbe1757a3
+    - vllm/vllm-openai:v0.11.0@sha256:c8b7310dbea989354d2c3b69c36ac79463a2f7d697d1db85afe214919d401463

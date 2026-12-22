@@ -1,0 +1,12 @@
+# expect: spec.images[1]: Duplicate value
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelCache
+metadata:
+  name: crdcheck-duplicate-images
+spec:
+  source:
+    huggingFace: {repo: Qwen/Qwen2.5-0.5B}
+  placement: {nodeSelector: {}}
+  images:
+    - docker.io/vllm/vllm-openai@sha256:195f32f8d7ece98877dc81832c1e500dea0b5b2759481f9098ae58ddbe1757a3
+    - docker.io/vllm/vllm-openai@sha256:195f32f8d7ece98877dc81832c1e500dea0b5b2759481f9098ae58ddbe1757a3

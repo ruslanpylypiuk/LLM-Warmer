@@ -45,11 +45,26 @@ type NodeCacheSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(c, self.filter(d, d.__namespace__ == c.__namespace__).size() <= 8)",message="a namespace holds at most 8 compile caches on a node"
 	// +kubebuilder:validation:XValidation:rule="self.all(c, self.exists_one(d, d.__namespace__ == c.__namespace__ && d.serviceAccount == c.serviceAccount && d.revision == c.revision && d.podKey == c.podKey))",message="a node lists at most one compile cache for a namespace, service account, revision and pod key"
 	CompileCaches []NodeCompileCache `json:"compileCaches,omitempty"`
+	// Images are the container images the agent pulls ahead: those of the caches that target the node, the earliest
+	// cache first, up to MaxNodeImages. Placement writes them.
+	// +optional
+	// +listType=map
+	// +listMapKey=ref
+	// +kubebuilder:validation:MaxItems=8
+	Images []NodeImage `json:"images,omitempty"`
 }
 
-// The bounds on a NodeCache's compile cache fields. With them the largest NodeCache, 64 revisions each with
+// NodeImage is an image the node should hold.
+type NodeImage struct {
+	// +required
+	Ref ImageRef `json:"ref"`
+}
+
+// The bounds on a NodeCache's compile cache and image fields. With them the largest NodeCache, 64 revisions each with
 // MaxAuthorizedNamespaces namespaces, still fits in etcd's 1.5 MiB limit on an object.
 const (
+	// MaxNodeImages is the most images one node lists, and so the most it pulls ahead.
+	MaxNodeImages = 8
 	// MaxCompileNamespaces is the most namespaces that may opt in to the compile cache for one revision.
 	MaxCompileNamespaces = 8
 	// MaxCaptures is the most capture requests one node has open at once.
@@ -220,11 +235,47 @@ type NodeCacheStatus struct {
 	// +listMapKey=podUID
 	// +kubebuilder:validation:MaxItems=16
 	Captures []NodeCaptureStatus `json:"captures,omitempty"`
+	// Images has the pull state of each spec.images entry.
+	// +optional
+	// +listType=map
+	// +listMapKey=ref
+	// +kubebuilder:validation:MaxItems=8
+	Images []NodeImageStatus `json:"images,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
+
+// NodeImageStatus is the agent's pull of one image, through a reader pod that mounts the image as a volume, so that
+// the kubelet pulls it with the node's credentials.
+// +kubebuilder:validation:XValidation:rule="self.phase == 'Present' || !has(self.pullSeconds)",message="only a Present image has pullSeconds"
+// +kubebuilder:validation:XValidation:rule="self.phase != 'Failed' || has(self.message)",message="a Failed image has a message"
+type NodeImageStatus struct {
+	// +required
+	Ref ImageRef `json:"ref"`
+	// +required
+	Phase ImagePhase `json:"phase"`
+	// PullSeconds is how long the pull took, from the agent creating the reader until it ended.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	PullSeconds int32 `json:"pullSeconds,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	Message string `json:"message,omitempty"`
+}
+
+// ImagePhase is where the pull of an image stands. Pulling: the agent created the reader, and it has not ended.
+// Present: the reader ended well, so the kubelet had pulled the image. Failed: the reader failed, or had not ended
+// within the pull deadline, and the agent retries after a backoff.
+// +kubebuilder:validation:Enum=Pulling;Present;Failed
+type ImagePhase string
+
+const (
+	ImagePulling ImagePhase = "Pulling"
+	ImagePresent ImagePhase = "Present"
+	ImageFailed  ImagePhase = "Failed"
+)
 
 // The bounds on NodeCache.status.gpu. The agent checks what it read against them before it writes, because the API
 // server refuses a status patch that breaks one, and with it every other field of the patch.

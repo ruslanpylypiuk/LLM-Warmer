@@ -64,6 +64,23 @@ spec:
                 - None
                 - Capture
                 type: string
+              images:
+                description: |-
+                  Images are the container images of the cache's pods, which each node that holds the model pulls while it fetches
+                  the model, so that a new node has them before a pod needs them. Each is pinned by digest.
+                items:
+                  description: |-
+                    ImageRef is a container image reference pinned by digest: a name, an optional tag, then @sha256: and 64 lowercase
+                    hex digits, as docker.io/vllm/vllm-openai:v0.11.0@sha256:<64 hex>.
+                  maxLength: 255
+                  type: string
+                  x-kubernetes-validations:
+                  - message: 'an image must be pinned by digest: a name, an optional
+                      :tag, then @sha256: and 64 lowercase hex digits'
+                    rule: self.matches('^[a-zA-Z0-9][a-zA-Z0-9_./:-]*@sha256:[0-9a-f]{64}$')
+                maxItems: 2
+                type: array
+                x-kubernetes-list-type: set
               integrity:
                 default: {}
                 properties:
