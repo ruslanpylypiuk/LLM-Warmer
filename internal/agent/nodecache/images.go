@@ -44,12 +44,17 @@ type pullFailure struct {
 	// empty when the reader's create failed.
 	reader  types.UID
 	message string
+	// readerFailed is set once a reader of the image failed or outlived the deadline, or the status said Failed when
+	// this agent started. The image then stays Failed, with its last message, through its retries until one succeeds:
+	// a retry that said Pulling would keep the node's warming taint once more at every retry.
+	readerFailed bool
 }
 
 // decideImages returns the pull state of each image in the spec, and when to look again. A reader that ended, or did
 // not end within the deadline, gives its image Present or Failed, and is deleted once the status says so. An image
 // with no reader keeps Present from the status, as the node's disk does not show a pull, waits out its backoff after
-// a failure, or gets a reader. A reader of an image that the spec does not list is deleted.
+// a failure, or gets a reader. An image is Pulling only until a reader of it fails: its retries say Failed. A reader
+// of an image that the spec does not list is deleted.
 func decideImages(o observed, p *plan) ([]v1alpha1.NodeImageStatus, time.Duration) {
 	next := idleInterval
 	p.pullFailures = map[v1alpha1.ImageRef]pullFailure{}
@@ -75,9 +80,16 @@ func decideImages(o observed, p *plan) ([]v1alpha1.NodeImageStatus, time.Duratio
 	var out []v1alpha1.NodeImageStatus
 	for _, im := range o.images {
 		ref := im.Ref
-		st := v1alpha1.NodeImageStatus{Ref: ref, Phase: v1alpha1.ImagePulling}
 		last := prev[ref]
 		f, failed := o.pullFailures[ref]
+		if !failed && last.Phase == v1alpha1.ImageFailed {
+			// The previous agent's failure, whose backoff went with it: the image is pulled again at once.
+			f, failed = pullFailure{message: last.Message, readerFailed: true}, true
+		}
+		st := v1alpha1.NodeImageStatus{Ref: ref, Phase: v1alpha1.ImagePulling}
+		if f.readerFailed {
+			st = v1alpha1.NodeImageStatus{Ref: ref, Phase: v1alpha1.ImageFailed, Message: f.message}
+		}
 		r, running := readers[ref]
 		createErr, created := o.started[ref]
 		retryAt := f.at.Add(backoff(f.n))
@@ -86,7 +98,7 @@ func decideImages(o observed, p *plan) ([]v1alpha1.NodeImageStatus, time.Duratio
 			st.Phase, st.Message = v1alpha1.ImageFailed, msgNoPuller
 		case created && createErr != nil:
 			st.Phase, st.Message = v1alpha1.ImageFailed, clipStart(msgPullCreate, createErr.Error())
-			f, failed = pullFailure{n: f.n + 1, at: o.now, message: st.Message}, true
+			f.n, f.at, f.reader, f.message, failed = f.n+1, o.now, "", st.Message, true
 			p.pulled = append(p.pulled, st)
 		case created:
 			// The cache shows the new reader on a later pass.
@@ -95,8 +107,8 @@ func decideImages(o observed, p *plan) ([]v1alpha1.NodeImageStatus, time.Duratio
 				st = last
 			}
 		case running && r.Ended && r.Succeeded:
-			st.Phase = v1alpha1.ImagePresent
-			st.PullSeconds = int32(math.Round(max(r.EndedAt.Sub(r.Created), 0).Seconds()))
+			st = v1alpha1.NodeImageStatus{Ref: ref, Phase: v1alpha1.ImagePresent,
+				PullSeconds: int32(math.Round(max(r.EndedAt.Sub(r.Created), 0).Seconds()))}
 			failed = false
 			p.stopPulls = append(p.stopPulls, r)
 			if last.Phase != v1alpha1.ImagePresent {
@@ -109,7 +121,7 @@ func decideImages(o observed, p *plan) ([]v1alpha1.NodeImageStatus, time.Duratio
 			}
 			st.Phase, st.Message = v1alpha1.ImageFailed, clip(msg)
 			if !failed || f.reader != r.UID {
-				f, failed = pullFailure{n: f.n + 1, at: o.now, reader: r.UID, message: st.Message}, true
+				f, failed = pullFailure{n: f.n + 1, at: o.now, reader: r.UID, message: st.Message, readerFailed: true}, true
 				p.pulled = append(p.pulled, st)
 			}
 			p.stopPulls = append(p.stopPulls, r)

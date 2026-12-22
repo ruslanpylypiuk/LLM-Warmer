@@ -185,7 +185,7 @@ func TestListedImageIsPulledAndItsReaderDeleted(t *testing.T) {
 }
 
 // A reader that fails gives Failed with its message, once, and the image is pulled again after the fetch's backoff:
-// 10 s, then 20 s.
+// 10 s, then 20 s. It stays Failed while the retries run, and a retry that succeeds makes it Present.
 func TestFailedPullIsRetriedAfterABackoff(t *testing.T) {
 	e := newEnv(t)
 	e.setImages(img(1))
@@ -215,9 +215,13 @@ func TestFailedPullIsRetriedAfterABackoff(t *testing.T) {
 	if starts, _, _ := e.pull(); len(starts) != 1 {
 		t.Errorf("starts after the backoff = %v, want one", starts)
 	}
-	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePulling})
-
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImageFailed, Message: msg})
 	r = e.running(img(1))
+	e.pulls.set(r)
+	e.now = e.now.Add(time.Second)
+	e.pull()
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImageFailed, Message: msg})
+
 	e.pulls.set(failed(r, msg))
 	e.pull()
 	// The cache still shows the failed reader: it counts once.
@@ -238,10 +242,51 @@ func TestFailedPullIsRetriedAfterABackoff(t *testing.T) {
 
 	// Present ends the backoff: a later failure waits 10 s again.
 	r = e.running(img(1))
+	e.pulls.set(r)
+	e.pull()
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImageFailed, Message: msg})
 	e.pulls.set(succeeded(r, time.Second))
 	e.pull()
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePresent, PullSeconds: 1})
 	if got := e.r.pullFailures; len(got) != 0 {
 		t.Errorf("failures after Present = %+v, want none", got)
+	}
+}
+
+// A reader that cannot be created may be a passing API error: once a create works, the image is Pulling, as long as
+// no reader of it has failed. After a reader failed, a create error and the create after it say Failed.
+func TestCreateErrorsShowPullingOnlyBeforeAReaderFailed(t *testing.T) {
+	e := newEnv(t)
+	e.pulls.startErr = errors.New("the server is currently unable to handle the request")
+	e.setImages(img(1))
+	e.pull()
+	if st := e.images(); len(st) != 1 || st[0].Phase != v1alpha1.ImageFailed {
+		t.Fatalf("status.images = %+v, want Failed for the create error", st)
+	}
+	e.pulls.startErr = nil
+	e.now = e.now.Add(10 * time.Second)
+	if starts, _, _ := e.pull(); len(starts) != 1 {
+		t.Fatalf("starts after the backoff = %v, want one", starts)
+	}
+	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePulling})
+
+	const msg = "ErrImagePull: not found"
+	e.pulls.set(failed(e.running(img(1)), msg))
+	e.pull()
+	e.pulls.take()
+	e.pulls.startErr = errors.New("the server is currently unable to handle the request")
+	e.now = e.now.Add(20 * time.Second)
+	e.pull()
+	if st := e.images(); len(st) != 1 || st[0].Phase != v1alpha1.ImageFailed || !strings.HasPrefix(st[0].Message, msgPullCreate) {
+		t.Fatalf("status.images = %+v, want Failed for the create error", st)
+	}
+	e.pulls.startErr = nil
+	e.now = e.now.Add(40 * time.Second)
+	if starts, _, _ := e.pull(); len(starts) != 1 {
+		t.Fatalf("starts after the backoff = %v, want one", starts)
+	}
+	if st := e.images(); len(st) != 1 || st[0].Phase != v1alpha1.ImageFailed {
+		t.Errorf("status.images = %+v, want Failed: a reader of the image has failed", st)
 	}
 }
 
@@ -334,7 +379,8 @@ func TestReadersOfUnlistedImagesAreDeleted(t *testing.T) {
 }
 
 // After a restart the agent keeps Present from its status, so it starts no reader for an image it has, and adopts the
-// readers that run. A Failed image is pulled again at once, as the backoff lived in the previous agent.
+// readers that run. A Failed image is pulled again at once, as the backoff lived in the previous agent, and stays
+// Failed while it is.
 func TestRestartKeepsPresentAndAdoptsReaders(t *testing.T) {
 	e := newEnv(t)
 	nc := e.nodeCache()
@@ -363,7 +409,7 @@ func TestRestartKeepsPresentAndAdoptsReaders(t *testing.T) {
 	wantImages(t, e.images(),
 		v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePresent, PullSeconds: 30},
 		v1alpha1.NodeImageStatus{Ref: img(2), Phase: v1alpha1.ImagePulling},
-		v1alpha1.NodeImageStatus{Ref: img(3), Phase: v1alpha1.ImagePulling},
+		v1alpha1.NodeImageStatus{Ref: img(3), Phase: v1alpha1.ImageFailed, Message: "ErrImagePull"},
 		v1alpha1.NodeImageStatus{Ref: img(4), Phase: v1alpha1.ImagePresent, PullSeconds: 3},
 	)
 	if ev := e.events(); len(ev) != 1 || !strings.HasPrefix(ev[0], "Normal ImagePulled Image "+string(img(4))) {
