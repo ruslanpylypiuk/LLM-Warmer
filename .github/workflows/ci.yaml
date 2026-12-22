@@ -149,4 +149,5 @@ jobs:
           helm install modelwarm charts/modelwarm --namespace modelwarm-system --create-namespace --wait --timeout 3m
           --set image.registry=modelwarm.test --set image.tag=e2e --set agent.storeHostPath=/var/lib/modelwarm
           --set compileCache.enabled=true --set compileCache.volumeBytes=67108864
+          --set imageWarm.enabled=true --set imageWarm.pullDeadline=30s
       - run: make e2e
