@@ -49,8 +49,9 @@ func TestPullReaderPodSpec(t *testing.T) {
 	}
 	p := e.pod(PullPodName(node, image(1)))
 	s := p.Spec
-	if s.NodeName != node || s.RestartPolicy != corev1.RestartPolicyNever || ptr.Deref(s.ActiveDeadlineSeconds, 0) != 900 {
-		t.Errorf("nodeName %q, restartPolicy %q, activeDeadlineSeconds %v; want %s, Never and 900", s.NodeName, s.RestartPolicy, s.ActiveDeadlineSeconds, node)
+	// The kubelet's deadline is a minute after the agent's, so the agent sees why a pull waits.
+	if s.NodeName != node || s.RestartPolicy != corev1.RestartPolicyNever || ptr.Deref(s.ActiveDeadlineSeconds, 0) != 960 {
+		t.Errorf("nodeName %q, restartPolicy %q, activeDeadlineSeconds %v; want %s, Never and 960", s.NodeName, s.RestartPolicy, ptr.Deref(s.ActiveDeadlineSeconds, 0), node)
 	}
 	if p.Labels[LabelImage] == "" || p.Labels[LabelRevision] != "" || p.Labels["app.kubernetes.io/name"] != "modelwarm-warm" {
 		t.Errorf("labels = %v, want the reader labels and %s", p.Labels, LabelImage)
@@ -93,7 +94,7 @@ func TestListShowsPullReaders(t *testing.T) {
 	e := newEnv(t)
 	pl := e.puller()
 	e.publish("hf-on", 1)
-	for i := range 5 {
+	for i := range 9 {
 		if err := pl.Start(t.Context(), image(i)); err != nil {
 			t.Fatal(err)
 		}
@@ -109,6 +110,15 @@ func TestListShowsPullReaders(t *testing.T) {
 		{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{
 			Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 1}}}}},
 		{Phase: corev1.PodPending},
+		// The kubelet's deadline passed while the pull waited: the pull's error is the message.
+		{Phase: corev1.PodFailed, Reason: "DeadlineExceeded", Message: "Pod was active on the node longer than the specified deadline",
+			ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{
+				Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull", Message: "rpc error: code = NotFound"}}}}},
+		{Phase: corev1.PodFailed, Message: "the node was shut down"},
+		{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{
+			Running: &corev1.ContainerStateRunning{StartedAt: end}}}}},
+		{Phase: corev1.PodFailed, Reason: "Evicted", Message: "low on ephemeral-storage", ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{
+			Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}}}}},
 	}
 	for i, st := range statuses {
 		p := e.pod(PullPodName(node, image(i)))
@@ -128,6 +138,10 @@ func TestListShowsPullReaders(t *testing.T) {
 		{Ended: true, Message: "DeadlineExceeded: Pod was active on the node longer than the specified deadline"},
 		{Ended: true, Message: "Error, exit code 1"},
 		{Message: "the reader has not started"},
+		{Ended: true, Message: "ErrImagePull: rpc error: code = NotFound"},
+		{Ended: true, Message: "the node was shut down"},
+		{Message: "the reader has run since " + end.UTC().Format(time.RFC3339) + " and not ended"},
+		{Ended: true, Message: "Evicted: low on ephemeral-storage"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("List = %+v, want the %d pull readers and not the weights reader", got, len(want))

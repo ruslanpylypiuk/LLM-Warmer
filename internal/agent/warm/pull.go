@@ -22,6 +22,10 @@ const (
 	// LabelImage marks a pull reader, with a hash of the image it pulls.
 	LabelImage = "modelwarm.io/image"
 	imageDir   = "/image"
+	// readerSlack is how much longer than the pull deadline the kubelet lets a reader run. The agent fails the pull at
+	// the deadline, while the reader still says why it waits: the kubelet's own deadline, for a reader whose agent is
+	// gone, would end it with DeadlineExceeded first.
+	readerSlack = time.Minute
 )
 
 // PullArgs are a pull reader's arguments, which the modelwarm-readers policy admits with an image volume and no others.
@@ -69,7 +73,8 @@ type Puller struct {
 	// api reads from the API server a pod of a reader's name that the cache does not show.
 	api client.Reader
 	cfg Config
-	// deadline is the reader's activeDeadlineSeconds, so a reader whose agent is gone ends too.
+	// deadline is the pull deadline. The reader's activeDeadlineSeconds is readerSlack more, so a reader whose agent is
+	// gone ends too.
 	deadline time.Duration
 }
 
@@ -108,25 +113,34 @@ func pullOf(pod *corev1.Pod) Pull {
 }
 
 // why is what a reader's status says of why it has not succeeded. It is never empty, as a Failed image has a
-// message.
+// message. A container that waits says why the pull waits, which the pod's DeadlineExceeded would hide.
 func why(pod *corev1.Pod) string {
-	if pod.Status.Reason != "" {
-		return reasoned(pod.Status.Reason, pod.Status.Message)
+	st := pod.Status
+	for _, s := range st.ContainerStatuses {
+		if w := s.State.Waiting; w != nil && w.Reason != "" && (st.Reason == "" || st.Reason == "DeadlineExceeded") {
+			return reasoned(w.Reason, w.Message)
+		}
 	}
-	for _, s := range pod.Status.ContainerStatuses {
-		switch t, w := s.State.Terminated, s.State.Waiting; {
+	if st.Reason != "" || strings.TrimSpace(st.Message) != "" {
+		return reasoned(st.Reason, st.Message)
+	}
+	for _, s := range st.ContainerStatuses {
+		switch t, r := s.State.Terminated, s.State.Running; {
 		case t != nil:
 			return cmp.Or(strings.TrimSpace(t.Message), fmt.Sprintf("%s, exit code %d", cmp.Or(t.Reason, "ended"), t.ExitCode))
-		case w != nil && w.Reason != "":
-			return reasoned(w.Reason, w.Message)
+		case r != nil:
+			return "the reader has run since " + r.StartedAt.UTC().Format(time.RFC3339) + " and not ended"
 		}
 	}
 	return "the reader has not started"
 }
 
 func reasoned(reason, message string) string {
-	if message = strings.TrimSpace(message); message == "" {
+	switch message = strings.TrimSpace(message); {
+	case message == "":
 		return reason
+	case reason == "":
+		return message
 	}
 	return reason + ": " + message
 }
@@ -172,7 +186,7 @@ func (p *Puller) Stop(ctx context.Context, r Pull) error {
 
 // pullPod mounts ref as an image volume, pulled only if the node does not have it.
 func (p *Puller) pullPod(ref v1alpha1.ImageRef) *corev1.Pod {
-	return p.cfg.readerPod(PullPodName(p.cfg.NodeName, ref), map[string]string{LabelImage: imageHash(ref)}, p.deadline, PullArgs, imageDir,
+	return p.cfg.readerPod(PullPodName(p.cfg.NodeName, ref), map[string]string{LabelImage: imageHash(ref)}, p.deadline+readerSlack, PullArgs, imageDir,
 		corev1.Volume{Name: "image", VolumeSource: corev1.VolumeSource{
 			Image: &corev1.ImageVolumeSource{Reference: string(ref), PullPolicy: corev1.PullIfNotPresent},
 		}})
