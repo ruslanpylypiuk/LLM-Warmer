@@ -1,0 +1,19 @@
+# A privileged pod in the host's PID namespace on one GPU node, for compile-arms.sh and iw0.sh: it drops the page cache,
+# reads the node's files through /proc/1/root and runs the node's commands through nsenter, so the scripts need kubectl
+# alone. lib.sh fills the placeholders.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gpu-tools-__POOL__
+  namespace: __NAMESPACE__
+  labels: {app: modelwarm-gpu-tools}
+spec:
+  nodeSelector: {playground/pool: __POOL__}
+  tolerations: [{operator: Exists}]
+  hostPID: true
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: tools
+      image: __TOOLS_IMAGE__
+      command: [sleep, infinity]
+      securityContext: {privileged: true}

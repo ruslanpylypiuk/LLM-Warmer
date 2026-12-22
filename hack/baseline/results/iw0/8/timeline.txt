@@ -1,0 +1,6 @@
+03:11:51 Pending/False {"waiting":{"reason":"ContainerCreating"}}; revision Fetching; readers 
+03:14:13 Pending/False {"waiting":{"reason":"ContainerCreating"}}; revision Ready; readers mw-warm-hf-c30245698e321974-ef63d03f:Running:{"running":{"startedAt":"2026-12-22T03:14:12Z"}} 
+03:16:27 Pending/False {"waiting":{"reason":"ContainerCreating"}}; revision Ready; readers mw-warm-hf-c30245698e321974-ef63d03f:Running:{"terminated":{"containerID":"containerd://4865227f03aade7ff8075fcbf5dc0a7b346a00b3169779fff89ce83d748ebe9e","exitCode":0,"finishedAt":"2026-12-22T03:14:57Z","message":"{\"bytes\":15242788240,\"seconds\":44.597181705}","reason":"Completed","startedAt":"2026-12-22T03:14:12Z"}} 
+03:17:57 Pending/False {"waiting":{"reason":"ContainerCreating"}}; revision Ready; readers 
+03:18:25 Running/False {"running":{"startedAt":"2026-12-22T03:18:23Z"}}; revision Ready; readers 
+03:20:35 Running/True {"running":{"startedAt":"2026-12-22T03:18:23Z"}}; revision Ready; readers 

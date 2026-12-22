@@ -1,0 +1,2 @@
+profile:    13909 lines,  1387801 bytes,   126995 bytes gzipped
+on gpu1, bytes of disk blocks and apparent bytes: 1388544 1387801 

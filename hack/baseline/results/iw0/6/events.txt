@@ -1,0 +1,11 @@
+TIME                   REASON      MESSAGE
+2026-12-22T03:21:40Z   Scheduled   Successfully assigned mw-bench/iw0-image-gpu2 to ip-10-92-1-222
+2026-12-22T03:21:41Z   Pulling     Pulling image "docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff"
+2026-12-22T03:26:01Z   Pulled      Successfully pulled image "docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff" in 4m20.127s (4m20.127s including waiting). Image size: 9998304875 bytes.
+2026-12-22T03:26:01Z   Pulling     Pulling image "python:3.12-slim"
+2026-12-22T03:26:02Z   Pulled      Successfully pulled image "python:3.12-slim" in 1.294s (1.294s including waiting). Image size: 43323465 bytes.
+2026-12-22T03:26:02Z   Created     Container created
+2026-12-22T03:26:03Z   Started     Container started
+2026-12-22T03:26:03Z   Pulled      Container image "python:3.12-slim" already present on machine and can be accessed by the pod
+2026-12-22T03:26:03Z   Created     Container created
+2026-12-22T03:26:03Z   Started     Container started

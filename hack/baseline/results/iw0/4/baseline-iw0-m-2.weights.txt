@@ -1,0 +1,2 @@
+the weights read into the page cache: real	0m45.031s
+MemAvailable before the start: 29.54 GiB

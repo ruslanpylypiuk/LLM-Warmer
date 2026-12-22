@@ -1,0 +1,48 @@
+walked /image in 26.0 s: 189356 files, 23.99 GiB, in 21416 directories
+skipped: 3 files not owned by root (0.0 MiB), 1455 symlinks, 0 other, 0 unreadable, 0 unreadable files, 2 unreadable dirs, 0 changed, 0 past the limit of 1000000 files
+resident: 9 files, 2.2 MiB (0.0% of the bytes)
+
+| top directory | files | bytes | resident files | resident bytes |
+|---|---|---|---|---|
+| `.` | 2 | 21622 | 0 | 0 |
+| `etc` | 242 | 570754 | 3 | 28438 |
+| `opt` | 201 | 4108334 | 0 | 0 |
+| `root` | 21 | 23283454 | 0 | 0 |
+| `run` | 2 | 7 | 0 | 0 |
+| `tmp` | 3 | 256 | 0 | 0 |
+| `usr` | 186135 | 25714713181 | 6 | 2307664 |
+| `var` | 2325 | 12554604 | 0 | 0 |
+| `vllm-workspace` | 425 | 3043081 | 0 | 0 |
+
+| directory, 6 levels, by resident bytes | files | bytes | resident files | resident bytes |
+|---|---|---|---|---|
+| `usr/lib/x86_64-linux-gnu` | 431 | 537560321 | 4 | 2079816 |
+| `usr/bin` | 489 | 95136466 | 2 | 227848 |
+| `etc` | 61 | 204989 | 3 | 28438 |
+| `.` | 2 | 21622 | 0 | 0 |
+| `etc/PackageKit` | 2 | 2424 | 0 | 0 |
+| `etc/X11` | 4 | 22507 | 0 | 0 |
+| `etc/X11/Xreset.d` | 1 | 205 | 0 | 0 |
+| `etc/X11/Xresources` | 1 | 319 | 0 | 0 |
+| `etc/X11/Xsession.d` | 9 | 7311 | 0 | 0 |
+| `etc/alternatives` | 1 | 100 | 0 | 0 |
+| `etc/apt/apt.conf.d` | 9 | 2196 | 0 | 0 |
+| `etc/apt/preferences.d` | 1 | 190 | 0 | 0 |
+| `etc/apt` | 1 | 270 | 0 | 0 |
+| `etc/apt/sources.list.d` | 3 | 5263 | 0 | 0 |
+| `etc/apt/trusted.gpg.d` | 2 | 2332 | 0 | 0 |
+| `etc/cloud` | 1 | 50 | 0 | 0 |
+| `etc/cron.d` | 1 | 201 | 0 | 0 |
+| `etc/cron.daily` | 2 | 1601 | 0 | 0 |
+| `etc/dbus-1/system.d` | 1 | 662 | 0 | 0 |
+| `etc/default` | 2 | 1414 | 0 | 0 |
+| `etc/dpkg` | 3 | 959 | 0 | 0 |
+| `etc/dpkg/dpkg.cfg.d` | 2 | 380 | 0 | 0 |
+| `etc/dpkg/origins` | 2 | 197 | 0 | 0 |
+| `etc/fonts/conf.avail` | 12 | 14750 | 0 | 0 |
+| `etc/fonts/conf.d` | 1 | 979 | 0 | 0 |
+| `etc/fonts` | 1 | 2940 | 0 | 0 |
+| `etc/gnutls` | 1 | 119 | 0 | 0 |
+| `etc/init.d` | 4 | 8179 | 0 | 0 |
+| `etc/iproute2` | 9 | 1300 | 0 | 0 |
+| `etc/iproute2/rt_protos.d` | 1 | 144 | 0 | 0 |

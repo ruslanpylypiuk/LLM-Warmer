@@ -1,0 +1,52 @@
+# The dry run's pod.yaml.tmpl: the same placeholders and the same lines that lib.sh's render edits, without a GPU, and a
+# shell in place of vLLM. It reads some of its image, then writes into the compile cache directories unless they hold
+# a tree, as hack/e2e/engine/engine.sh does, then passes its readiness probe.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: baseline-__ARM__-__RUN__
+  namespace: __NAMESPACE__
+  labels: {app: modelwarm-baseline, arm: "__ARM__"}
+spec:
+  restartPolicy: Never
+  nodeSelector: {playground/pool: gpu1}
+  tolerations: [{operator: Exists}]
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: vllm
+      image: busybox:1.37
+      command:
+        - sh
+        - -c
+        - |
+          set -eu
+          test -s "$0/config.json"
+          find /bin /lib /usr -type f 2>/dev/null | head -200 | xargs cat >/dev/null 2>&1 || true
+          graph=$VLLM_CACHE_ROOT/torch_compile_cache/h/rank_0_0
+          if [ -s "$TRITON_CACHE_DIR/K/k.cubin" ]; then echo "started from a tree"; else
+            mkdir -p "$graph" "$TRITON_CACHE_DIR/K"; echo graph >"$graph/g.py"; echo kernel >"$TRITON_CACHE_DIR/K/k.cubin"; echo compiled
+          fi
+          sleep 2
+          touch /tmp/ready
+          exec sleep 3600
+      args:
+        - "__MODEL_ARG__"
+        __EXTRA_ARGS__
+      env:
+        - {name: HF_HOME, value: /hf}
+        - {name: HF_HUB_OFFLINE, value: "__HF_OFFLINE__"}
+        - {name: VLLM_CACHE_ROOT, value: /tmp/vllm}
+        - {name: TRITON_CACHE_DIR, value: /tmp/triton}
+      readinessProbe:
+        exec: {command: [test, -e, /tmp/ready]}
+        periodSeconds: 1
+      volumeMounts:
+        - {name: hf, mountPath: /hf}
+        - {name: models, mountPath: /models, readOnly: true}
+        - {name: compile, mountPath: /root/.cache/vllm/torch_compile_cache}
+  volumes:
+    - name: hf
+      hostPath: {path: "/mnt/nvme/scratch/hf-__ARM__-__RUN__", type: DirectoryOrCreate}
+    - __MODELS_VOLUME__
+    - name: compile
+      hostPath: {path: "/mnt/nvme/scratch/__COMPILE_DIR__", type: DirectoryOrCreate}

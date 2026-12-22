@@ -1,0 +1,30 @@
+TIME                   REASON        MESSAGE
+2026-12-22T03:11:50Z   Scheduled     Successfully assigned mw-bench/baseline-iw0-8-1 to ip-10-92-1-222
+2026-12-22T03:13:50Z   FailedMount   MountVolume.SetUp failed for volume "modelwarm-model" : rpc error: code = DeadlineExceeded desc = context deadline exceeded
+2026-12-22T03:14:11Z   Pulling       Pulling image "docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff"
+2026-12-22T03:18:18Z   Pulled        Successfully pulled image "docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff" in 4m6.494s (4m6.494s including waiting). Image size: 9998304875 bytes.
+2026-12-22T03:18:18Z   Created       Container created
+2026-12-22T03:18:23Z   Started       Container started
+2026-12-22T03:18:23Z   Unhealthy     Readiness probe failed: Get "http://10.42.2.87:8000/health": dial tcp 10.42.2.87:8000: connect: connection refused
+TIME                   OBJECT                                 REASON    MESSAGE
+2026-12-22T02:19:54Z   mw-warm-hf-c30245698e321974-bed9cbcf   Pulled    Container image "ECR-REDACTED/modelwarm/agent:main-a17457d" already present on machine and can be accessed by the pod
+2026-12-22T02:19:54Z   mw-warm-hf-c30245698e321974-bed9cbcf   Created   Container created
+2026-12-22T02:19:55Z   mw-warm-hf-c30245698e321974-bed9cbcf   Started   Container started
+2026-12-22T02:25:06Z   mw-warm-hf-c30245698e321974-bed9cbcf   Pulled    Container image "ECR-REDACTED/modelwarm/agent:main-a17457d" already present on machine and can be accessed by the pod
+2026-12-22T02:25:06Z   mw-warm-hf-c30245698e321974-bed9cbcf   Created   Container created
+2026-12-22T02:25:06Z   mw-warm-hf-c30245698e321974-bed9cbcf   Started   Container started
+2026-12-22T02:27:29Z   mw-warm-hf-c30245698e321974-bed9cbcf   Pulled    Container image "ECR-REDACTED/modelwarm/agent:main-a17457d" already present on machine and can be accessed by the pod
+2026-12-22T02:27:29Z   mw-warm-hf-c30245698e321974-bed9cbcf   Created   Container created
+2026-12-22T02:27:29Z   mw-warm-hf-c30245698e321974-bed9cbcf   Started   Container started
+2026-12-22T02:40:57Z   mw-warm-hf-c30245698e321974-bed9cbcf   Pulled    Container image "ECR-REDACTED/modelwarm/agent:main-a17457d" already present on machine and can be accessed by the pod
+2026-12-22T02:40:57Z   mw-warm-hf-c30245698e321974-bed9cbcf   Created   Container created
+2026-12-22T02:40:57Z   mw-warm-hf-c30245698e321974-bed9cbcf   Started   Container started
+2026-12-22T02:42:35Z   mw-warm-hf-c30245698e321974-bed9cbcf   Pulled    Container image "ECR-REDACTED/modelwarm/agent:main-a17457d" already present on machine and can be accessed by the pod
+2026-12-22T02:42:35Z   mw-warm-hf-c30245698e321974-bed9cbcf   Created   Container created
+2026-12-22T02:42:35Z   mw-warm-hf-c30245698e321974-bed9cbcf   Started   Container started
+2026-12-22T02:44:14Z   mw-warm-hf-c30245698e321974-bed9cbcf   Pulled    Container image "ECR-REDACTED/modelwarm/agent:main-a17457d" already present on machine and can be accessed by the pod
+2026-12-22T02:44:14Z   mw-warm-hf-c30245698e321974-bed9cbcf   Created   Container created
+2026-12-22T02:44:14Z   mw-warm-hf-c30245698e321974-bed9cbcf   Started   Container started
+2026-12-22T03:14:12Z   mw-warm-hf-c30245698e321974-ef63d03f   Pulled    Container image "ECR-REDACTED/modelwarm/agent:main-a17457d" already present on machine and can be accessed by the pod
+2026-12-22T03:14:12Z   mw-warm-hf-c30245698e321974-ef63d03f   Created   Container created
+2026-12-22T03:14:12Z   mw-warm-hf-c30245698e321974-ef63d03f   Started   Container started

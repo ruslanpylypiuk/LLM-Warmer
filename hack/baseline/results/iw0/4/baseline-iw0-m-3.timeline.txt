@@ -1,0 +1,4 @@
+the image reader read from 1.2 s to 17.4 s after the pods were created
+the engine read its first shard 46.9 s after
+the agent skipped the weights reader 0.0 s after, the weights being resident
+total 89 s

@@ -1,0 +1,3 @@
+1 s: revision Fetching, image pod Running/True
+136 s: revision Ready, image pod Running/True
+fetchSeconds 134

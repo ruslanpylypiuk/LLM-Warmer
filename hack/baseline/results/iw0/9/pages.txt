@@ -1,0 +1,12 @@
+== (a) 4 MiB read through the volume as UID 65532, then mincore for the container of the image: usr/libexec/gcc/x86_64-linux-gnu/13/cc1
+the container, before: 0 of 7444 pages resident, uid 0, usr/libexec/gcc/x86_64-linux-gnu/13/cc1
+4194304 bytes (4.2 MB, 4.0 MiB) copied, 0.0131162 s, 320 MB/s
+the container, after: 1088 of 7444 pages resident, uid 0, usr/libexec/gcc/x86_64-linux-gnu/13/cc1
+the volume as UID 0: 1088 of 7444 pages resident, uid 0, usr/libexec/gcc/x86_64-linux-gnu/13/cc1
+the volume as UID 65532: 7444 of 7444 pages resident, uid 0, usr/libexec/gcc/x86_64-linux-gnu/13/cc1
+== (b) 4 MiB read by the container of the image, then mincore through the volume: usr/libexec/gcc/x86_64-linux-gnu/13/lto1
+the volume as UID 0, before: 0 of 7167 pages resident, uid 0, usr/libexec/gcc/x86_64-linux-gnu/13/lto1
+4194304 bytes (4.2 MB, 4.0 MiB) copied, 0.0150461 s, 279 MB/s
+the volume as UID 0, after: 1088 of 7167 pages resident, uid 0, usr/libexec/gcc/x86_64-linux-gnu/13/lto1
+the volume as UID 65532, after: 7167 of 7167 pages resident, uid 0, usr/libexec/gcc/x86_64-linux-gnu/13/lto1
+the container, after: 1088 of 7167 pages resident, uid 0, usr/libexec/gcc/x86_64-linux-gnu/13/lto1
