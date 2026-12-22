@@ -31,7 +31,7 @@ modelwarm.io
 {{/* Whether image warming is on, "true" or "false". Image volumes are on by default from Kubernetes 1.35. */}}
 {{- define "modelwarm.imageWarm" -}}
 {{- if and .Values.imageWarm.enabled (semverCompare "<1.35-0" .Capabilities.KubeVersion.Version) -}}
-{{- fail (printf "imageWarm.enabled needs Kubernetes 1.35 or later, where image volumes are on by default; this cluster runs %s" .Capabilities.KubeVersion.Version) -}}
+{{- fail (printf "imageWarm.enabled needs Kubernetes 1.35 or later, where image volumes are on by default; this cluster runs %s. helm template without a cluster assumes its own version: pass --kube-version with the cluster's" .Capabilities.KubeVersion.Version) -}}
 {{- end -}}
 {{- .Values.imageWarm.enabled -}}
 {{- end -}}

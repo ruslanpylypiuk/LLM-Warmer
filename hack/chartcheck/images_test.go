@@ -124,8 +124,9 @@ func names(objs rendered, kind string) []string {
 // image warming there, rather than have every pull fail at its deadline.
 func TestImageWarmingNeedsKubernetes135(t *testing.T) {
 	for _, kube := range []string{"1.30.0", "1.34.5"} {
-		if _, err := helmTemplateOn(t, kube, "imageWarm.enabled=true"); err == nil || !strings.Contains(err.Error(), "imageWarm.enabled needs Kubernetes 1.35") {
-			t.Errorf("%s: render err = %v, want a refusal that names imageWarm.enabled and 1.35", kube, err)
+		if _, err := helmTemplateOn(t, kube, "imageWarm.enabled=true"); err == nil || !strings.Contains(err.Error(), "imageWarm.enabled needs Kubernetes 1.35") ||
+			!strings.Contains(err.Error(), "pass --kube-version") {
+			t.Errorf("%s: render err = %v, want a refusal that names imageWarm.enabled, 1.35 and --kube-version", kube, err)
 		}
 		renderOn(t, kube)
 	}
