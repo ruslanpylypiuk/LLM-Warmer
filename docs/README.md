@@ -74,4 +74,4 @@ Then read [CONTRIBUTING.md](../CONTRIBUTING.md) for the workflow and the checks,
 
 ## What is built
 
-The weight path is built and measured: prefetch, verification, the read-only mount, warming on mount, and the cold-start report. The compile cache is built and opt-in. Its measurement on a GPU is still open. Image warming is built and off by default: a node pulls the images its caches list while it fetches the model. It is not measured on a GPU.
+The weight path is built and measured: prefetch, verification, the read-only mount, warming on mount, and the cold-start report. The compile cache is built and opt-in. Its measurement on a GPU is still open. Image warming is built and off by default: a node pulls the images its caches list while it fetches the model. It is checked on kind and not measured on a GPU.

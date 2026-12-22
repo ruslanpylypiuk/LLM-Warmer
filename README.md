@@ -212,7 +212,7 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 - [x] **Metrics.** A cold-start breakdown on every pod with a model, Prometheus metrics, and a Grafana dashboard
 - [x] **MVP proof.** The annotated vLLM Deployment on a GPU: 104 s to Ready, 15 s faster than S3 streaming. Release workflow and quickstart
 - [x] **Compile cache.** Opt-in. Each engine pod gets a private volume, and the agent captures it before the pod takes traffic. vLLM reaches Ready in 90 s, 15 s faster than without it
-- [ ] **Image warming.** Opt-in. A node pulls the engine image while it fetches the model, and keeps its warming taint until the pull ends ([decisions/0004](docs/decisions/0004-image-warming.md)). Built, off by default, and not measured on a GPU. Reading image files into RAM missed its mark in the GPU probe and is not built
+- [ ] **Image warming.** Opt-in. A node pulls the engine image while it fetches the model, and keeps its warming taint until the pull ends ([decisions/0004](docs/decisions/0004-image-warming.md)). Built, off by default, checked on kind, and not measured on a GPU. Reading image files into RAM missed its mark in the GPU probe and is not built
 - [ ] **Lifecycle and distribution.** Rollout-aware prefetch, autoscaling with a startup taint, GC, peer-to-peer fetch
 
 &nbsp;
