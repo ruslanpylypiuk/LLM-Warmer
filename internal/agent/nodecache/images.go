@@ -59,11 +59,11 @@ type pullEnd struct {
 	reader warm.Pull
 }
 
-// decideImages returns the pull state of each image in the spec, and when to look again. A reader that ended, or did
-// not end within the deadline, gives its image Present or Failed, and is deleted once the status says so. An image
-// with no reader keeps Present from the status, as the node's disk does not show a pull, waits out its backoff after
-// a failure, or gets a reader. An image is Pulling only until a reader of it fails: its retries say Failed. A reader
-// of an image that the spec does not list is deleted.
+// decideImages returns the pull state of each image in the spec, and when to look again. A reader whose container
+// started gives its image Present, and one that ended without a start, or had not started within the deadline,
+// Failed. Either is deleted once the status says so. An image with no reader keeps Present from the status, as the
+// node's disk does not show a pull, waits out its backoff after a failure, or gets a reader. An image is Pulling only
+// until a reader of it fails: its retries say Failed. A reader of an image that the spec does not list is deleted.
 func decideImages(o observed, p *plan) ([]v1alpha1.NodeImageStatus, time.Duration) {
 	next := idleInterval
 	p.pullFailures = map[v1alpha1.ImageRef]pullFailure{}
@@ -111,22 +111,27 @@ func decideImages(o observed, p *plan) ([]v1alpha1.NodeImageStatus, time.Duratio
 			p.pulled = append(p.pulled, pullEnd{status: st})
 		case created:
 			// The cache shows the new reader on a later pass.
+		case running && (!r.StartedAt.IsZero() || last.Phase == v1alpha1.ImagePresent):
+			// An image that is Present gets no reader, so a reader of one the status says Present has started, even
+			// once the kubelet no longer shows it, as after it lost track of the container.
+			st = last
+			if last.Phase != v1alpha1.ImagePresent {
+				st = v1alpha1.NodeImageStatus{Ref: ref, Phase: v1alpha1.ImagePresent,
+					PullSeconds: int32(math.Round(max(r.StartedAt.Sub(r.Created), 0).Seconds()))}
+				p.pulled = append(p.pulled, pullEnd{status: st, reader: r})
+			}
+			failed = false
+			if !r.Deleting {
+				p.stopPulls = append(p.stopPulls, r)
+			}
 		case running && r.Deleting && (r.Ended || o.now.Before(r.Created.Add(o.pullDeadline))):
-			// Deleted once the status said how it ended, or by someone else. One that stays Terminating fails at the
-			// deadline, as a reader that runs does.
+			// Deleted once the status said Failed, or by someone else before it started. One that stays Terminating
+			// fails at the deadline, as a reader that waits does.
 			if last.Phase != "" {
 				st = last
 			}
 			if !r.Ended {
 				next = min(next, r.Created.Add(o.pullDeadline).Sub(o.now))
-			}
-		case running && r.Ended && r.Succeeded:
-			st = v1alpha1.NodeImageStatus{Ref: ref, Phase: v1alpha1.ImagePresent,
-				PullSeconds: int32(math.Round(max(r.EndedAt.Sub(r.Created), 0).Seconds()))}
-			failed = false
-			p.stopPulls = append(p.stopPulls, r)
-			if last.Phase != v1alpha1.ImagePresent {
-				p.pulled = append(p.pulled, pullEnd{status: st, reader: r})
 			}
 		case running && (r.Ended || !o.now.Before(r.Created.Add(o.pullDeadline))):
 			msg := r.Message

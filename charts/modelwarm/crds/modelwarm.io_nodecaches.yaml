@@ -515,9 +515,10 @@ spec:
                       type: string
                     phase:
                       description: |-
-                        ImagePhase is where the pull of an image stands. Pulling: the agent created the reader, and it has not ended.
-                        Present: the reader ended well, so the kubelet had pulled the image. Failed: the reader failed, or had not ended
-                        within the pull deadline, and the agent retries after a backoff.
+                        ImagePhase is where the pull of an image stands. Pulling: the agent created the reader, and its container has not
+                        started. Present: the reader's container started, which the kubelet does only once it has pulled the image. Failed:
+                        the reader ended before its container started, or its container had not started within the pull deadline, and the
+                        agent retries after a backoff.
                       enum:
                       - Pulling
                       - Present
@@ -525,7 +526,7 @@ spec:
                       type: string
                     pullSeconds:
                       description: PullSeconds is how long the pull took, from the
-                        agent creating the reader until it ended.
+                        agent creating the reader until its container started.
                       format: int32
                       minimum: 0
                       type: integer

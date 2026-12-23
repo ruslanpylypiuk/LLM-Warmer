@@ -81,8 +81,16 @@ func (e *env) running(ref v1alpha1.ImageRef) warm.Pull {
 		Created: e.now, Message: "ContainerCreating"}
 }
 
+// started is r once the kubelet has pulled the image and started its container, after it was created.
+func started(r warm.Pull, after time.Duration) warm.Pull {
+	r.StartedAt, r.Message = r.Created.Add(after), ""
+	return r
+}
+
+// succeeded is r once its container, started after it was created, has ended well.
 func succeeded(r warm.Pull, after time.Duration) warm.Pull {
-	r.Ended, r.Succeeded, r.EndedAt, r.Message = true, true, r.Created.Add(after), ""
+	r = started(r, after)
+	r.Ended = true
 	return r
 }
 
@@ -138,8 +146,9 @@ func wantImages(t *testing.T, got []v1alpha1.NodeImageStatus, want ...v1alpha1.N
 	}
 }
 
-// A listed image gets a reader at once. It is Pulling until the reader ends, then Present with the time from the
-// reader's create to its end, and the reader goes once the status says so.
+// A listed image gets a reader at once. It is Pulling until the reader's container starts, then Present with the time
+// from the reader's create to that start, without waiting for the reader to end, and the reader goes once the status
+// says so.
 func TestListedImageIsPulledAndItsReaderDeleted(t *testing.T) {
 	e := newEnv(t)
 	e.setImages(img(1))
@@ -169,15 +178,30 @@ func TestListedImageIsPulledAndItsReaderDeleted(t *testing.T) {
 		t.Errorf("events while pulling = %q, want none", ev)
 	}
 
-	e.pulls.set(succeeded(r, 41600*time.Millisecond))
+	r = started(r, 41600*time.Millisecond)
+	e.pulls.set(r)
 	_, stops, _ = e.pull()
 	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePresent, PullSeconds: 42})
 	if !slices.Equal(stops, []string{r.Name}) {
-		t.Errorf("stops = %v, want the finished reader", stops)
+		t.Errorf("stops = %v, want the reader whose container started", stops)
 	}
 	if ev := e.events(); len(ev) != 1 || !strings.HasPrefix(ev[0], "Normal ImagePulled Image "+string(img(1))+" is on the node, 42s") {
 		t.Errorf("events = %q, want one ImagePulled", ev)
 	}
+
+	// The reader stays Terminating while the runtime cleans up its container, then ends: Present stays, with no second
+	// reader, delete or event.
+	r.Deleting = true
+	for _, rd := range []warm.Pull{r, succeeded(r, 41600*time.Millisecond)} {
+		e.pulls.set(rd)
+		e.now = e.now.Add(time.Minute)
+		starts, stops, _ = e.pull()
+		if len(starts) != 0 || len(stops) != 0 || len(e.events()) != 0 {
+			t.Errorf("with the reader Terminating, ended %v: starts %v, stops %v; want none, and no event", rd.Ended, starts, stops)
+		}
+		wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePresent, PullSeconds: 42})
+	}
+	e.pulls.readers = nil
 
 	// Present stays, with no reader and no event.
 	e.now = e.now.Add(time.Hour)
@@ -186,6 +210,92 @@ func TestListedImageIsPulledAndItsReaderDeleted(t *testing.T) {
 		t.Errorf("after Present: starts %v, stops %v; want none, and no event", starts, stops)
 	}
 	wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePresent, PullSeconds: 42})
+}
+
+// Once a reader's container has started, the image is Present however the reader ends: it may fail, be evicted or
+// pass its deadline, its container may show Waiting again or be lost by the kubelet, and the agent may restart before
+// its delete. None makes the image Failed, starts a second reader or sends a second Event.
+func TestStartedReaderKeepsPresentHoweverItEnds(t *testing.T) {
+	lost := func(r warm.Pull) warm.Pull {
+		r.StartedAt, r.Message = time.Time{}, "ContainerCreating"
+		return r
+	}
+	for _, tc := range []struct {
+		name  string
+		after func(warm.Pull) warm.Pull
+	}{
+		{"fails or is evicted", func(r warm.Pull) warm.Pull { r.Ended = true; return r }},
+		{"runs past the deadline", func(r warm.Pull) warm.Pull { return r }},
+		{"shows Waiting again", lost},
+		{"ends, and the kubelet lost its start", func(r warm.Pull) warm.Pull {
+			r = lost(r)
+			r.Ended, r.Message = true, "The container could not be located when the pod was terminated"
+			return r
+		}},
+	} {
+		for _, deleting := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, deleting %v", tc.name, deleting), func(t *testing.T) {
+				e := newEnv(t)
+				e.setImages(img(1))
+				e.pull()
+				r := started(e.running(img(1)), 3*time.Second)
+				e.pulls.set(r)
+				e.now = e.now.Add(5 * time.Second)
+				e.pull()
+				if ev := e.events(); len(ev) != 1 {
+					t.Fatalf("events = %q, want one ImagePulled", ev)
+				}
+				// Not deleting: the agent restarted between its status write and the delete.
+				r.Deleting = deleting
+				e.pulls.set(tc.after(r))
+				e.now = r.Created.Add(time.Hour)
+				starts, stops, _ := e.pull()
+				wantImages(t, e.images(), v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePresent, PullSeconds: 3})
+				var want []string
+				if !deleting {
+					want = []string{r.Name}
+				}
+				if len(starts) != 0 || !slices.Equal(stops, want) {
+					t.Errorf("starts %v, stops %v; want no start, and stops %v", starts, stops, want)
+				}
+				if ev := e.events(); len(ev) != 0 {
+					t.Errorf("events = %q, want none", ev)
+				}
+			})
+		}
+	}
+}
+
+// A reader seen only once it has ended, as when the agent was away or the cache folded its updates, is Present if its
+// container started, however it ended, with the time to that start.
+func TestReaderSeenOnlyAtItsEndIsPresentIfItStarted(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  func(warm.Pull) warm.Pull
+		want v1alpha1.NodeImageStatus
+	}{
+		{"ended after its start", func(r warm.Pull) warm.Pull { return succeeded(r, 7*time.Second) },
+			v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePresent, PullSeconds: 7}},
+		{"ended with no start", func(r warm.Pull) warm.Pull { return failed(r, "DeadlineExceeded") },
+			v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImageFailed, Message: "DeadlineExceeded"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.setImages(img(1))
+			e.pull()
+			r := e.running(img(1))
+			e.pulls.set(tc.end(r))
+			e.now = e.now.Add(time.Minute)
+			_, stops, _ := e.pull()
+			wantImages(t, e.images(), tc.want)
+			if !slices.Equal(stops, []string{r.Name}) {
+				t.Errorf("stops = %v, want the reader", stops)
+			}
+			if ev := e.events(); len(ev) != 1 {
+				t.Errorf("events = %q, want one", ev)
+			}
+		})
+	}
 }
 
 // A reader that fails gives Failed with its message, once, and the image is pulled again after the fetch's backoff:
@@ -294,8 +404,8 @@ func TestCreateErrorsShowPullingOnlyBeforeAReaderFailed(t *testing.T) {
 	}
 }
 
-// A reader that has not ended at the deadline, such as one whose image the kubelet cannot pull, is Failed and
-// deleted, so the taint does not wait for it.
+// A reader whose container has not started by the deadline, such as one whose image the kubelet cannot pull, is
+// Failed and deleted, so the taint does not wait for it.
 func TestPullThatOutlivesTheDeadlineFails(t *testing.T) {
 	e := newEnv(t)
 	e.setImages(img(1))
@@ -320,8 +430,8 @@ func TestPullThatOutlivesTheDeadlineFails(t *testing.T) {
 	}
 }
 
-// A reader that stays Terminating, as one whose kubelet does not finish its delete, fails at the deadline like a
-// reader that runs, once, and is not deleted again.
+// A reader deleted before its container started that stays Terminating, as one whose kubelet does not finish its
+// delete, fails at the deadline like a reader that waits, once, and is not deleted again.
 func TestTerminatingReaderFailsAtTheDeadline(t *testing.T) {
 	e := newEnv(t)
 	e.setImages(img(1))
@@ -424,35 +534,40 @@ func TestRestartKeepsPresentAndAdoptsReaders(t *testing.T) {
 		{Ref: img(2), Phase: v1alpha1.ImagePulling},
 		{Ref: img(3), Phase: v1alpha1.ImageFailed, Message: "ErrImagePull"},
 		{Ref: img(4), Phase: v1alpha1.ImagePulling},
+		{Ref: img(5), Phase: v1alpha1.ImagePulling},
 	}
 	if err := e.c.Status().Update(t.Context(), nc); err != nil {
 		t.Fatal(err)
 	}
-	e.setImages(img(1), img(2), img(3), img(4))
+	e.setImages(img(1), img(2), img(3), img(4), img(5))
 	r2 := e.running(img(2))
 	r4 := succeeded(e.running(img(4)), 3*time.Second)
 	r4.UID = "uid-4"
-	e.pulls.readers = []warm.Pull{r2, r4}
+	r5 := started(e.running(img(5)), 4*time.Second)
+	r5.UID = "uid-5"
+	e.pulls.readers = []warm.Pull{r2, r4, r5}
 
 	starts, stops, _ := e.pull()
 	if !slices.Equal(starts, []v1alpha1.ImageRef{img(3)}) {
 		t.Errorf("starts = %v, want only the Failed image", starts)
 	}
-	if !slices.Equal(stops, []string{r4.Name}) {
-		t.Errorf("stops = %v, want the reader that ended while no agent ran", stops)
+	if !slices.Equal(stops, []string{r4.Name, r5.Name}) {
+		t.Errorf("stops = %v, want the readers that started while no agent ran", stops)
 	}
 	wantImages(t, e.images(),
 		v1alpha1.NodeImageStatus{Ref: img(1), Phase: v1alpha1.ImagePresent, PullSeconds: 30},
 		v1alpha1.NodeImageStatus{Ref: img(2), Phase: v1alpha1.ImagePulling},
 		v1alpha1.NodeImageStatus{Ref: img(3), Phase: v1alpha1.ImageFailed, Message: "ErrImagePull"},
 		v1alpha1.NodeImageStatus{Ref: img(4), Phase: v1alpha1.ImagePresent, PullSeconds: 3},
+		v1alpha1.NodeImageStatus{Ref: img(5), Phase: v1alpha1.ImagePresent, PullSeconds: 4},
 	)
-	if ev := e.events(); len(ev) != 1 || !strings.HasPrefix(ev[0], "Normal ImagePulled Image "+string(img(4))) {
-		t.Errorf("events = %q, want one ImagePulled for the reader that ended", ev)
+	if ev := e.events(); len(ev) != 2 || !strings.HasPrefix(ev[0], "Normal ImagePulled Image "+string(img(4))) ||
+		!strings.HasPrefix(ev[1], "Normal ImagePulled Image "+string(img(5))) {
+		t.Errorf("events = %q, want one ImagePulled for each reader that started", ev)
 	}
 }
 
-// The pass after a pull's status write may read a NodeCache from before the write, as the delete of the finished
+// The pass after a pull's status write may read a NodeCache from before the write, as the delete of the started
 // reader wakes it first. The agent goes by the images it wrote, so it starts no second pull and sends no second Event.
 func TestStaleNodeCacheAfterAPullIsWritten(t *testing.T) {
 	e := newEnv(t)

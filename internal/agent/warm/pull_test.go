@@ -94,21 +94,23 @@ func TestListShowsPullReaders(t *testing.T) {
 	e := newEnv(t)
 	pl := e.puller()
 	e.publish("hf-on", 1)
-	for i := range 9 {
+	const n = 12
+	for i := range n {
 		if err := pl.Start(t.Context(), image(i)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	created := e.pod(PullPodName(node, image(0))).CreationTimestamp.Time
-	end := metav1.NewTime(created.Add(42 * time.Second))
-	statuses := []corev1.PodStatus{
+	start := metav1.NewTime(time.Date(2026, 12, 23, 13, 55, 27, 0, time.UTC))
+	statuses := [n]corev1.PodStatus{
 		{Phase: corev1.PodPending, ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{
 			Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull", Message: "not found"}}}}},
 		{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{
-			Terminated: &corev1.ContainerStateTerminated{Reason: "Completed", FinishedAt: end}}}}},
+			Terminated: &corev1.ContainerStateTerminated{Reason: "Completed", StartedAt: start, FinishedAt: metav1.NewTime(start.Add(time.Second))}}}}},
 		{Phase: corev1.PodFailed, Reason: "DeadlineExceeded", Message: "Pod was active on the node longer than the specified deadline"},
+		// The reader's own check failed, after the kubelet had started it.
 		{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{
-			Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 1}}}}},
+			Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 1, StartedAt: start}}}}},
 		{Phase: corev1.PodPending},
 		// The kubelet's deadline passed while the pull waited: the pull's error is the message.
 		{Phase: corev1.PodFailed, Reason: "DeadlineExceeded", Message: "Pod was active on the node longer than the specified deadline",
@@ -116,9 +118,18 @@ func TestListShowsPullReaders(t *testing.T) {
 				Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull", Message: "rpc error: code = NotFound"}}}}},
 		{Phase: corev1.PodFailed, Message: "the node was shut down"},
 		{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{
-			Running: &corev1.ContainerStateRunning{StartedAt: end}}}}},
+			Running: &corev1.ContainerStateRunning{StartedAt: start}}}}},
 		{Phase: corev1.PodFailed, Reason: "Evicted", Message: "low on ephemeral-storage", ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{
 			Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}}}}},
+		{Phase: corev1.PodFailed, Reason: "Evicted", Message: "low on ephemeral-storage", ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 137, StartedAt: start}}}}},
+		// As kind's kubelet reports a container that failed to start, and one it ended while its image volume waited.
+		{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{Reason: "StartError", ExitCode: 128, Message: "failed to create containerd task",
+				StartedAt: metav1.NewTime(time.Unix(0, 0))}}}}},
+		{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{Reason: "ContainerStatusUnknown", ExitCode: 137,
+				Message: "The container could not be located when the pod was terminated"}}}}},
 	}
 	for i, st := range statuses {
 		p := e.pod(PullPodName(node, image(i)))
@@ -134,14 +145,17 @@ func TestListShowsPullReaders(t *testing.T) {
 	slices.SortFunc(got, func(a, b Pull) int { return strings.Compare(string(a.Ref), string(b.Ref)) })
 	want := []Pull{
 		{Message: "ErrImagePull: not found"},
-		{Ended: true, Succeeded: true, EndedAt: end.Time},
+		{StartedAt: start.Time, Ended: true},
 		{Ended: true, Message: "DeadlineExceeded: Pod was active on the node longer than the specified deadline"},
-		{Ended: true, Message: "Error, exit code 1"},
+		{StartedAt: start.Time, Ended: true},
 		{Message: "the reader has not started"},
 		{Ended: true, Message: "ErrImagePull: rpc error: code = NotFound"},
 		{Ended: true, Message: "the node was shut down"},
-		{Message: "the reader has run since " + end.UTC().Format(time.RFC3339) + " and not ended"},
+		{StartedAt: start.Time},
 		{Ended: true, Message: "Evicted: low on ephemeral-storage"},
+		{StartedAt: start.Time, Ended: true},
+		{Ended: true, Message: "failed to create containerd task"},
+		{Ended: true, Message: "The container could not be located when the pod was terminated"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("List = %+v, want the %d pull readers and not the weights reader", got, len(want))
@@ -151,10 +165,10 @@ func TestListShowsPullReaders(t *testing.T) {
 		w.Name, w.Ref, w.Created = PullPodName(node, image(i)), image(i), created
 		g := got[i]
 		g.UID = ""
-		if !g.Created.Equal(w.Created) || !g.EndedAt.Equal(w.EndedAt) {
-			t.Errorf("reader %d times: created %v ended %v, want %v and %v", i, g.Created, g.EndedAt, w.Created, w.EndedAt)
+		if !g.Created.Equal(w.Created) || !g.StartedAt.Equal(w.StartedAt) {
+			t.Errorf("reader %d times: created %v started %v, want %v and %v", i, g.Created, g.StartedAt, w.Created, w.StartedAt)
 		}
-		g.Created, g.EndedAt, w.Created, w.EndedAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
+		g.Created, g.StartedAt, w.Created, w.StartedAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
 		if g != w {
 			t.Errorf("reader %d = %+v\nwant       %+v", i, g, w)
 		}

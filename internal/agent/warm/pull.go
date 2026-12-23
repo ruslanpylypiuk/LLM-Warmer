@@ -11,6 +11,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -54,12 +55,12 @@ type Pull struct {
 	// Ref is the image the reader mounts, empty for a pod of the label without an image volume.
 	Ref     v1alpha1.ImageRef
 	Created time.Time
-	// Ended is set once the reader has ended, and Succeeded when it ended well: the kubelet had pulled the image.
-	Ended     bool
-	Succeeded bool
-	// EndedAt is when its container ended, zero if it never ran.
-	EndedAt time.Time
-	// Message is what the pod's status says of a reader that did not succeed: why it waits, or why it failed.
+	// StartedAt is when its container started, zero if it has not. The kubelet starts it only once it has pulled the
+	// image, so a start proves the pull however the container ends.
+	StartedAt time.Time
+	// Ended is set once the reader has ended.
+	Ended bool
+	// Message is what the pod's status says of a reader that has not started: why it waits, or why it failed.
 	Message  string
 	Deleting bool
 }
@@ -98,21 +99,36 @@ func (p *Puller) List(ctx context.Context) ([]Pull, error) {
 }
 
 func pullOf(pod *corev1.Pod) Pull {
-	pl := Pull{Name: pod.Name, UID: pod.UID, Created: pod.CreationTimestamp.Time, Ended: finished(pod),
-		Succeeded: pod.Status.Phase == corev1.PodSucceeded, Deleting: !pod.DeletionTimestamp.IsZero()}
-	if !pl.Succeeded {
+	pl := Pull{Name: pod.Name, UID: pod.UID, Created: pod.CreationTimestamp.Time, StartedAt: startedAt(pod),
+		Ended: finished(pod), Deleting: !pod.DeletionTimestamp.IsZero()}
+	if pl.StartedAt.IsZero() {
 		pl.Message = why(pod)
 	}
 	if vs := pod.Spec.Volumes; len(vs) == 1 && vs[0].Image != nil {
 		pl.Ref = v1alpha1.ImageRef(vs[0].Image.Reference)
 	}
-	if term := terminated(pod); term != nil {
-		pl.EndedAt = term.FinishedAt.Time
-	}
 	return pl
 }
 
-// why is what a reader's status says of why it has not succeeded. It is never empty, as a Failed image has a
+// startedAt is when the reader's container started, running or ended since, and zero if it has not. A container the
+// kubelet ended while it waited for the pull has no start, and one that failed to start has a start at the Unix epoch.
+func startedAt(pod *corev1.Pod) time.Time {
+	for _, s := range pod.Status.ContainerStatuses {
+		var at metav1.Time
+		switch {
+		case s.State.Running != nil:
+			at = s.State.Running.StartedAt
+		case s.State.Terminated != nil:
+			at = s.State.Terminated.StartedAt
+		}
+		if at.Unix() > 0 {
+			return at.Time
+		}
+	}
+	return time.Time{}
+}
+
+// why is what the status of a reader that has not started says of why. It is never empty, as a Failed image has a
 // message. A container that waits says why the pull waits, which the pod's DeadlineExceeded would hide.
 func why(pod *corev1.Pod) string {
 	st := pod.Status
@@ -125,11 +141,8 @@ func why(pod *corev1.Pod) string {
 		return reasoned(st.Reason, st.Message)
 	}
 	for _, s := range st.ContainerStatuses {
-		switch t, r := s.State.Terminated, s.State.Running; {
-		case t != nil:
+		if t := s.State.Terminated; t != nil {
 			return cmp.Or(strings.TrimSpace(t.Message), fmt.Sprintf("%s, exit code %d", cmp.Or(t.Reason, "ended"), t.ExitCode))
-		case r != nil:
-			return "the reader has run since " + r.StartedAt.UTC().Format(time.RFC3339) + " and not ended"
 		}
 	}
 	return "the reader has not started"
