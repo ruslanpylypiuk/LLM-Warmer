@@ -137,7 +137,11 @@ print(json.dumps(t+[{"key":sys.argv[1],"value":"true","effect":"NoSchedule"}]))'
     "$MWCTL" coldstart -n "$NS" -o json "$pod" > "$OUT/$node.json"
     "$MWCTL" coldstart -n "$NS" "$pod" > "$OUT/$node.txt" || true
     kubectl -n "$NS" logs "$pod" --timestamps > "$OUT/$node.log"
-    kubectl -n "$NS" get "$pod" -o json > "$OUT/$node.pod.json"
+    kubectl -n "$NS" get "$pod" -o json | python3 -c 'import json,sys
+p = json.load(sys.stdin); c = p["spec"]["containers"][0]
+json.dump({"pod": p["metadata"]["name"], "node": p["spec"]["nodeName"], "created": p["metadata"]["creationTimestamp"],
+           "image": c["image"], "args": c.get("args"), "conditions": p["status"]["conditions"],
+           "container": p["status"]["containerStatuses"][0]["state"]}, sys.stdout, indent=1)' > "$OUT/$node.pod.json"
     kubectl -n "$NS" get events --field-selector "involvedObject.name=${pod#pod/}" \
       -o custom-columns=LAST:.lastTimestamp,REASON:.reason,MESSAGE:.message > "$OUT/$node.events.txt"
     # CC0 (9): the vLLM key factors each replica hashed, or null where the engine wrote none.
@@ -206,17 +210,17 @@ when = lambda e: at(e.get("lastTimestamp") or e.get("eventTime") or e["metadata"
 kubelet_pulled = [e for e in ev if reader and e["involvedObject"]["name"] == reader and e["reason"] == "Pulled" and when(e) >= started]
 taint_gone = ts(first([l for l in ctl if ts(l) >= started], "removed warming taint", node2))
 pod = json.load(open(os.path.join(d, "gpu2.pod.json")))
-cond = {c["type"]: at(c["lastTransitionTime"]) for c in pod["status"]["conditions"]}
+cond = {c["type"]: at(c["lastTransitionTime"]) for c in pod["conditions"]}
 trace = json.load(open(os.path.join(d, "gpu2.json")))
 pull = [x for x in trace["phases"] if x["phase"] == "image-pull"]
-created = at(pod["metadata"]["creationTimestamp"])
+created = at(pod["created"])
 s = lambda t: "%.3f s" % (t - started).total_seconds() if t else "none"
 print("after the start (%s), in seconds: fetch end %s (agent log), pull end %s (agent log, image pulled), kubelet Pulled %s (1 s)%s, taint removed %s (controller log), replica created %s, scheduled %s, Ready %s (1 s)" % (
     started.isoformat(), s(fetch_end), s(ts(pulled_line)), s(when(kubelet_pulled[0]) if kubelet_pulled else None),
     " %r" % kubelet_pulled[0]["message"][-80:] if kubelet_pulled else "", s(taint_gone), s(created),
     s(cond.get("PodScheduled")), s(cond.get("Ready"))))
 print("the gpu2 replica: total %.0f s, image-pull %.1f s (%s), node %s" % (trace["total"] / 1e9, sum(x["duration"] for x in pull) / 1e9,
-      pull[0]["source"] if pull else "no image-pull phase", pod["spec"]["nodeName"] == node2 and "gpu2" or pod["spec"]["nodeName"]))
+      pull[0]["source"] if pull else "no image-pull phase", pod["node"] == node2 and "gpu2" or pod["node"]))
 # The pull's end: the kubelet's Pulled Event when there is one, which is earlier than the agent's line, else that line.
 pull_end = when(kubelet_pulled[0]) if kubelet_pulled else ts(pulled_line)
 if not p:
