@@ -117,10 +117,12 @@ type nodeState struct {
 	want map[string]bool // revisions the plan puts there
 	warm map[string]bool // revisions some cache placing them there wants warmed on mount
 	stat map[string]v1alpha1.NodeRevisionStatus
-	// room is the free bytes left once every revision in the spec has finished fetching and the disk reserve is set
-	// aside, known only once the agent has reported its disk.
+	// room is the free bytes left once every revision the node keeps has finished fetching and the disk reserve is set
+	// aside, known only once the agent has reported its disk. Until unplace runs, it leaves out fresh.
 	room      int64
 	roomKnown bool
+	// fresh are the revisions in the NodeCache spec the agent has not started, once it has reported its disk.
+	fresh []string
 	// cold is set when some cache targeting the node is not Ready there yet.
 	cold bool
 	// up is set when the node's kubelet is Ready and the node is not cordoned.
@@ -140,6 +142,30 @@ type nodeState struct {
 }
 
 func (n *nodeState) phase(rev string) v1alpha1.RevisionPhase { return n.stat[rev].Phase }
+
+// started says the agent's last report has rev on n with bytes on disk, fetching, or Ready.
+func (n *nodeState) started(rev string) bool {
+	s := n.stat[rev]
+	return s.Bytes > 0 || s.Phase == v1alpha1.PhaseFetching || s.Phase == v1alpha1.PhaseReady
+}
+
+// unplace drops from n.want each fresh revision that does not fit on n. A new node is given what matches it before its
+// agent reports its disk, so it can be given more than it holds. The room already lacks what the started revisions
+// have still to fetch. The fresh ones the node keeps go in name order: one that fits takes its size off the room, and
+// one that does not leaves. A revision whose ModelRevision is missing has no size and stays as it is.
+func (n *nodeState) unplace(size map[string]int64, revs map[string]*v1alpha1.ModelRevision) {
+	slices.Sort(n.fresh)
+	for _, r := range n.fresh {
+		if !n.want[r] || revs[r] == nil {
+			continue
+		}
+		if size[r] > n.room {
+			delete(n.want, r)
+			continue
+		}
+		n.room -= size[r]
+	}
+}
 
 // clock answers whether AgentTimeout has passed since a time, and remembers the soonest one still to come.
 type clock struct{ now, next time.Time }
@@ -191,8 +217,10 @@ func (n *nodeState) progressing(rev string, proven bool, c *clock) bool {
 // access is in place (status.origin, which names its token Secret). Until then the nodes that list it keep it, so
 // turning the mirror on or off deletes nothing nodes hold, and the cache is Pending. It targets each node its selector
 // matches that holds its revision already or has room for it beyond reservePercent of the node's store filesystem,
-// which stays free for the kubelet and containerd when they share it. Unknown free space counts as room: the agent
-// reports Failed if the disk fills. A revision goes only to nodes whose kubelet is Ready and that are not cordoned; a
+// which stays free for the kubelet and containerd when they share it. Unknown free space counts as room, so a new node
+// gets every revision that matches it. Once its agent reports the disk, a revision with no bytes there and no fetch
+// leaves the node if it does not fit, the first by name kept, and comes back through the wave once room appears. One
+// with bytes never leaves for room. A revision goes only to nodes whose kubelet is Ready and that are not cordoned; a
 // node that stops being either keeps what it holds. At most rollout.maxConcurrentNodes of a cache's targets are making
 // progress on its revision at once, and the next targets, in name order, join as earlier ones stop: they become Ready,
 // their kubelet stops being Ready, they are cordoned, or their agent has not reported the revision within AgentTimeout.
@@ -265,8 +293,12 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, imageWarm bool, nodes []
 			// the loop below takes away too. Adding them back counts them once.
 			n.roomKnown, n.room = true, nc.Status.FreeBytes+nc.Status.ReservedBytes-nc.Status.CapacityBytes*int64(reservePercent)/100
 			for r := range n.have {
-				if s := n.stat[r]; s.Phase != v1alpha1.PhaseReady {
+				switch s := n.stat[r]; {
+				case s.Phase == v1alpha1.PhaseReady:
+				case n.started(r):
 					n.room -= max(0, size[r]-s.Bytes)
+				default:
+					n.fresh = append(n.fresh, r)
 				}
 			}
 		}
@@ -321,6 +353,11 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, imageWarm bool, nodes []
 			continue
 		}
 		all = append(all, placed{cache: c, rev: rev.Name, wait: unfetchable(src, rev), matches: matches})
+	}
+	// Before any count or wave, so a revision dropped here frees its slot, counts in noRoom, and is not placed again
+	// until room appears.
+	for _, n := range ns {
+		n.unplace(size, revs)
 	}
 	bound := make([]*v1alpha1.ModelCache, len(all))
 	for i, p := range all {

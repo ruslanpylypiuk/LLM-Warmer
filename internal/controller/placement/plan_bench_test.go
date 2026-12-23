@@ -51,7 +51,7 @@ func envelope(tb testing.TB) world {
 func BenchmarkPlanEnvelope(b *testing.B) {
 	w := envelope(b)
 	for b.Loop() {
-		if ch := Plan(v1alpha1.SourceMirror, w.reserve, w.imageWarm, w.nodes, w.caches, w.revs, w.ncs, t0); len(ch.NodeCaches)+len(ch.Labels)+len(ch.Untaint)+len(ch.Statuses) > 0 {
+		if ch := Plan(v1alpha1.SourceMirror, w.reserve, w.imageWarm, w.nodes, w.caches, w.revs, w.ncs, t0); writes(ch) > 0 {
 			b.Fatalf("a converged envelope got writes: %+v", summarize(ch))
 		}
 	}
