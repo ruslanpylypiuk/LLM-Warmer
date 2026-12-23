@@ -2,8 +2,8 @@
 # Follows one tiny model from a ModelCache to pods that mount it, on the cluster of the current kubectl context, which
 # has the chart installed. Creates the namespaces mw-e2e and mw-e2e-other and the NodeCache mw-e2e-not-a-node, and
 # deletes them at the end.
-# Scales the controller to 0 for a moment to check what an outage does, drops the page cache of a node running the
-# agent to check a warm, and, with the chart's compileCache.enabled, restarts that agent, stops it for half a minute,
+# Scales the controller to 0 for a moment to check what an outage does, sets its disk reserve to 100% for a moment to
+# check a node without room, drops the page cache of a node running the agent to check a warm, and, with the chart's compileCache.enabled, restarts that agent, stops it for half a minute,
 # and writes compile cache requests into its NodeCache by hand, so do not run it on a cluster others rely on. The
 # compile cache steps run a stand-in engine, which hack/e2e/engine/load.sh loads into kind. With the chart's
 # imageWarm.enabled it pulls busybox images onto the GPU node, stops the controller again while it gives that node the
@@ -47,6 +47,7 @@ cleanup() {
 	kubectl delete nodecache "$fake_node" --ignore-not-found --wait=false >/dev/null || true
 	if [ -n "${agent_stopped:-}" ]; then start_agent || true; fi
 	if [ -n "${image_warm_off:-}" ]; then set_image_warm true || true; fi
+	if [ -n "${reserve_changed:-}" ]; then set_controller_arg disk-reserve-percent "$reserve" || true; fi
 	if [ -n "${tainted:-}" ]; then kubectl taint node "$gpu" modelwarm.io/warming:NoSchedule- >/dev/null 2>&1 || true; fi
 	# The controller drops its own requests and entries once the namespaces are gone, but not the ones written by hand.
 	if [ -n "${gpu:-}" ]; then
@@ -385,16 +386,22 @@ images_condition() { # the cache tiny's Images condition: status reason, or noth
 
 images_condition_is() { [ "$(images_condition)" = "$1" ]; }
 
-set_image_warm() { # true or false: sets the controller's --image-warm, and waits for the rollout
-	local i
-	i=$(kubectl -n "$system" get deploy modelwarm-controller -o json | python3 -c '
+controller_arg() { # flag name: its index in the controller's args and its value
+	kubectl -n "$system" get deploy modelwarm-controller -o json | python3 -c '
 import json, sys
 args = json.load(sys.stdin)["spec"]["template"]["spec"]["containers"][0]["args"]
-print(next(i for i, a in enumerate(args) if a.startswith("--image-warm=")))')
+print(*next((i, a.partition("=")[2]) for i, a in enumerate(args) if a.partition("=")[0] == "--" + sys.argv[1]))' "$1"
+}
+
+set_controller_arg() { # flag name, value: sets the controller's --name, and waits for the rollout
+	local i
+	read -r i _ < <(controller_arg "$1")
 	kubectl -n "$system" patch deploy modelwarm-controller --type=json \
-		-p "[{\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/args/$i\", \"value\": \"--image-warm=$1\"}]" >/dev/null
+		-p "[{\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/args/$i\", \"value\": \"--$1=$2\"}]" >/dev/null
 	kubectl -n "$system" rollout status deploy/modelwarm-controller --timeout=120s >/dev/null
 }
+
+set_image_warm() { set_controller_arg image-warm "$1"; } # true or false
 
 nodecache_event() { # reason: the message of the GPU node's newest NodeCache Event of that reason
 	kubectl -n default get events --field-selector "reason=$1,involvedObject.name=$gpu" \
@@ -758,6 +765,32 @@ by $((start + 30)) gone_a
 echo "$rev_a left $gpu $(($(date +%s) - start)) s after held was deleted"
 kubectl -n "$ns" delete deploy server --wait=false >/dev/null
 kubectl -n "$ns" delete modelcache "$cache_b" --wait=false >/dev/null
+
+step "a node without room for a new revision keeps its cache from Ready, and the cache says NoRoom until room returns"
+# The fourth e2e mark of decision 0005. A reserve of the whole disk leaves no node room for a revision it does not hold.
+read -r _ reserve < <(controller_arg disk-reserve-percent)
+reserve_changed=1
+set_controller_arg disk-reserve-percent 100
+kubectl -n "$ns" apply -f - <<YAML
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelCache
+metadata: {name: no-room}
+spec:
+  source: {huggingFace: {repo: $repo, revision: $commit_a, include: [config.json]}}
+  placement: {nodeSelector: {$selector_key: "true"}}
+YAML
+no_room() { # want: the cache no-room's noRoom, desired and Ready reason
+	[ "$(kubectl -n "$ns" get modelcache no-room -o jsonpath='{.status.nodes.noRoom} {.status.nodes.desired} {.status.conditions[?(@.type=="Ready")].reason}')" = "$1" ]
+}
+within 120 no_room "$nodes 0 NoRoom"
+kubectl -n "$ns" get modelcache no-room -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}{"\n"}'
+eventually metric modelwarm-controller "modelwarm_cache_nodes{cache=\"no-room\",namespace=\"$ns\",phase=\"NoRoom\"}" -eq $((nodes * replicas))
+set_controller_arg disk-reserve-percent "$reserve"
+reserve_changed=
+kubectl -n "$ns" wait modelcache/no-room --for=condition=Ready --timeout=120s
+no_room " $nodes Ready" || fail "no-room is Ready, but its status says $(kubectl -n "$ns" get modelcache no-room -o jsonpath='{.status.nodes}')"
+echo "no-room said NoRoom for $nodes of $nodes nodes, and is Ready with no noRoom once the reserve is back at $reserve%"
+kubectl -n "$ns" delete modelcache no-room --wait=false >/dev/null
 
 missing="docker.io/library/busybox@sha256:$(printf '%064d' 1)" # a digest no registry has
 image_warm=$(kubectl -n "$system" get deploy modelwarm-controller -o json | python3 -c '
