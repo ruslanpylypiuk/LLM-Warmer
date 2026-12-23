@@ -675,7 +675,7 @@ kubectl -n "$ns" wait "modelcache/$cache_a" --for=condition=Ready --timeout=120s
 rev_a=$(kubectl -n "$ns" get modelcache "$cache_a" -o jsonpath='{.status.resolvedRevision}')
 # Every pod of the Deployment, as the hash of its ReplicaSet and its revision.
 kubectl -n "$ns" get pod -l app=server -w \
-	-o jsonpath='{.metadata.labels.pod-template-hash} {.metadata.labels.modelwarm\.io/revision}{"\n"}' >"$tmp/pods" 2>/dev/null &
+	-o jsonpath='{.metadata.labels.pod-template-hash} {.metadata.labels.modelwarm\.io/revision}{"\n"}' >"$tmp/pods" 2>"$tmp/pods.err" &
 pods_watch=$!
 kubectl -n "$ns" apply -f - <<YAML
 apiVersion: apps/v1
@@ -704,24 +704,25 @@ pod held "annotations: {modelwarm.io/cache: $cache_a}" 'terminationGracePeriodSe
 gpt2 "$commit_b" | kubectl -n "$ns" apply -f -
 kubectl -n "$ns" wait "modelcache/$cache_b" --for=condition=Ready --timeout=120s
 rev_b=$(kubectl -n "$ns" get modelcache "$cache_b" -o jsonpath='{.status.resolvedRevision}')
-kubectl -n "$ns" get deploy server -w -o jsonpath='{.status.availableReplicas}{"\n"}' >"$tmp/available" 2>/dev/null &
+kubectl -n "$ns" get deploy server -w -o jsonpath='{.status.availableReplicas}{"\n"}' >"$tmp/available" 2>"$tmp/available.err" &
 available_watch=$!
 eventually test -s "$tmp/available"
 uses "$cache_b"
 available_throughout 2 || fail "server had fewer than 2 replicas available: $(tr '\n' ' ' <"$tmp/available")"
 # The undo fetches nothing, since the first cache still places its revision.
-kubectl get nodecache -w -o jsonpath='{.metadata.name}{range .status.revisions[*]} {.name}={.phase}{end}{"\n"}' >"$tmp/nodes" 2>/dev/null &
+# No range in the template: kubectl 1.37 ends the watch on one over a NodeCache with no status, as $fake_node's.
+kubectl get nodecache -w -o jsonpath='{.metadata.name} {.status.revisions[*].phase}{"\n"}' >"$tmp/nodes" 2>"$tmp/nodes.err" &
 nodes_watch=$!
 eventually test -s "$tmp/nodes"
 fetched=$(metric modelwarm-agent modelwarm_fetch_bytes_total -ge 0)
 kubectl -n "$ns" rollout undo deploy/server
 kubectl -n "$ns" rollout status deploy/server --timeout=120s
-kill "$nodes_watch" || fail "the watch of the NodeCaches ended early"
-[[ $(<"$tmp/nodes") != *=Fetching* ]] || fail "a node reported Fetching during the undo: $(<"$tmp/nodes")"
+kill "$nodes_watch" || fail "the watch of the NodeCaches ended early: $(<"$tmp/nodes.err")"
+[[ $(<"$tmp/nodes") != *Fetching* ]] || fail "a node reported Fetching during the undo: $(<"$tmp/nodes")"
 # A fetch that ends within the agent's 5 s between status writes never shows as Fetching, but its bytes count.
 metric modelwarm-agent modelwarm_fetch_bytes_total -eq "${fetched##* }" || fail "the agent fetched during the undo"
 uses "$cache_b"
-kill "$pods_watch" "$available_watch" || fail "a watch of the Deployment ended early"
+kill "$pods_watch" "$available_watch" || fail "a watch of the Deployment ended early: $(cat "$tmp/pods.err" "$tmp/available.err")"
 available_throughout 2 || fail "server had fewer than 2 replicas available: $(tr '\n' ' ' <"$tmp/available")"
 want=$(kubectl -n "$ns" get rs -l app=server \
 	-o jsonpath='{range .items[*]}{.metadata.labels.pod-template-hash} {.spec.template.metadata.annotations.modelwarm\.io/cache}{"\n"}{end}' |
