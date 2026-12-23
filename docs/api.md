@@ -44,7 +44,7 @@ A change of `repo` ends in `repo is immutable`. A change of `include`, as adding
 | `totalBytes` | The size of all files in the revision. |
 | `nodes.desired` | The nodes the cache targets that can take the revision: its selector matches them, they hold the revision already or have room for it, their kubelet is `Ready`, they are not cordoned, and their agent reports (see [Which nodes](#placement)). A node that stops being one of these leaves every count, and keeps the revision. |
 | `nodes.ready`, `.fetching`, `.failed` | Of the counted nodes whose `NodeCache.spec` lists the revision, how many report that phase. |
-| `nodes.noRoom` | The nodes the selector matches that could take a revision but cannot take this one: they do not hold it, and their agent reports less room for it than it needs above the disk reserve, or they already list 64 revisions (see [Which nodes](#placement)). They are not in `desired`. Left out at 0. A pod of the cache can still land on such a node, where it waits in `ContainerCreating` until the node has room. |
+| `nodes.noRoom` | The nodes the selector matches that could take a revision but cannot take this one: they do not hold it, and their agent reports less room for it than it needs above the disk reserve, or they already list 64 revisions (see [Which nodes](#placement)). They are not in `desired`. Left out at 0. A pod of the cache can still land on such a node, where it waits in `ContainerCreating`, with an event that says the revision is not placed on the node, until the node has room. |
 | `readyAt` | When `Ready` first turned `True`: every counted node held the model and no matching node lacked room for it. It stays when `Ready` later turns `False`, as when a node joins. |
 | `conditions` | Standard conditions, keyed by `type`. |
 
@@ -251,7 +251,7 @@ When the pod is created, the webhook:
 - sets the label `modelwarm.io/revision`, so `kubectl get pods -l modelwarm.io/revision=<revision>` lists a revision's pods;
 - with the compile cache on and the namespace opted in, adds a private writable [compile cache](#compile-cache) volume to the engine container at `/var/cache/modelwarm`, the variables that point the engine's compile caches into it, and the readiness gate `modelwarm.io/compile-cache` if the pod can be captured.
 
-When no node is ready, the pod starts anyway and waits in `ContainerCreating` until the model is on its node. If the cache is placed on no node the pod fits on, or its node has no room for the model, it waits until that changes: look at the cache's `status.nodes` and the pod's events.
+When no node is ready, the pod starts anyway and waits in `ContainerCreating` until the model is on its node. If the cache is placed on no node the pod fits on, or its node has no room for the model, it waits until that changes, with an event that says the revision is not placed on its node: look at the cache's `status.nodes`.
 
 The pod is refused, with the reason in the event of its ReplicaSet or Job, when:
 
@@ -302,11 +302,11 @@ The volume is a read-only view of the revision's directory, the files at their m
 | Code | Why |
 |---|---|
 | `InvalidArgument` | `readOnly` is not `true`, the volume is a block volume, or `revision` is not a valid revision name. |
-| `PermissionDenied` | The pod's namespace is not in `authorizedNamespaces` of that revision in this node's `NodeCache.spec`, or the revision is not in the spec. This is checked first, so it does not tell whether the revision is on the node, and again after waiting for a fetch, so access taken away meanwhile still refuses the mount. |
-| `FailedPrecondition` | The revision is in the spec but not complete on this node yet, and its files are not being fetched at this moment. The kubelet retries. |
+| `PermissionDenied` | The pod's namespace is not in `authorizedNamespaces` of that revision in this node's `NodeCache.spec`, unless the spec does not name the revision and its `ModelRevision` authorizes the namespace (see `FailedPrecondition`). The message is the same whether the revision exists, is on the node or is another namespace's. This is checked first, and again after waiting for a fetch, so access taken away meanwhile still refuses the mount. |
+| `FailedPrecondition` | The revision is not in this node's spec, and its `ModelRevision` authorizes the pod's namespace: `revision <rev> is not placed on node <node>: see the ModelCache's status`. Placement has not given the node the revision yet, for example because the node has no room for it (`status.nodes.noRoom`) or the cache's wave (`rollout.maxConcurrentNodes`) has not reached the node. Or the revision is in the spec but not complete on this node yet, and its files are not being fetched at this moment. The kubelet retries. |
 | `DeadlineExceeded` | The revision is being fetched, and the kubelet stopped waiting (after 2 minutes). It calls again, with a pause that grows to about 2 minutes. A pod whose call is waiting when the fetch ends starts at once; one that is in a pause starts after it. |
 
-For example: `MountVolume.SetUp failed for volume "model" : rpc error: code = PermissionDenied desc = namespace mw-test-b may not mount revision hf-a77369b4fff58a82 on node ip-10-92-1-208`.
+For example: `MountVolume.SetUp failed for volume "model" : rpc error: code = PermissionDenied desc = namespace mw-test-b may not mount revision hf-a77369b4fff58a82 on node ip-10-92-1-208`. A namespace that may use the revision, on a node that does not hold it, gets `rpc error: code = FailedPrecondition desc = revision hf-a77369b4fff58a82 is not placed on node ip-10-92-1-208: see the ModelCache's status`.
 
 ### Warm-on-mount
 

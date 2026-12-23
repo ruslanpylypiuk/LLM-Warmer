@@ -1,6 +1,6 @@
 # 0005: A new revision is a new ModelCache, and a full node refuses the newcomer and says so
 
-Status: accepted, 23 Dec 2026, with all eight recommendations in [Decisions for the owner](#decisions-for-the-owner). LC1 is built: the rollout is in the [quickstart](../quickstart.md#8-move-to-a-new-model-version), and the kind e2e checks the first three marks of the [test plan](#test-plan-with-pass-marks). LC2 is built: `status.nodes.noRoom`, the reason `NoRoom` and the metric phase, with the kind e2e checking the fourth mark. LC3 and LC4 are not built. It covers the first half of the roadmap item "Lifecycle and distribution": rollouts and disk cleanup. It replaces the Phase 2 outline in [PLAN.md](../PLAN.md#rollouts-and-disk-cleanup-phase-2-first-half).
+Status: accepted, 23 Dec 2026, with all eight recommendations in [Decisions for the owner](#decisions-for-the-owner). LC1 is built: the rollout is in the [quickstart](../quickstart.md#8-move-to-a-new-model-version), and the kind e2e checks the first three marks of the [test plan](#test-plan-with-pass-marks). LC2 is built: `status.nodes.noRoom`, the reason `NoRoom` and the metric phase, with the kind e2e checking the fourth mark. LC3 is not built. LC4 is built: the mount error, with the CSI unit cases of the test plan and a check of the message in the kind `NoRoom` step. It covers the first half of the roadmap item "Lifecycle and distribution": rollouts and disk cleanup. It replaces the Phase 2 outline in [PLAN.md](../PLAN.md#rollouts-and-disk-cleanup-phase-2-first-half).
 
 Every claim carries one of three labels. **Measured** means run on 22 Dec 2026 on a 4-core VM, in a unit test or on a three-node kind cluster, one run each, no GPU. **Read** means read in code at commit `0bd3bac`, with file and line. **Inferred** means neither.
 
@@ -151,7 +151,7 @@ metadata:
 - `Ready` is `True` when `ready == desired > 0` and `noRoom == 0`. The reason is `Warming` while a counted node is not Ready, `NoRoom` when only full nodes are left, and `NoNodes` when no node that can be placed on matches at all.
 - The metric `modelwarm_cache_nodes` gets the phase `NoRoom`.
 - **The un-place rule.** It applies to a node whose agent has reported its disk. The candidates are the revisions in its spec with zero bytes on disk and no fetch running. Start from the node's room with no candidate counted, which is today's number plus the candidates' sizes (read: `plan.go:257-265`). Take the candidates in name order: one that fits stays and its size is taken off the room, and one that does not fit leaves the spec. It comes back through the normal wave when room appears. The room left at the end is the number placement uses, so a revision that was just dropped is not placed again until room appears.
-- **The mount error.** When the revision is not in the node's spec and the pod's namespace is in the `ModelRevision`'s authorized namespaces, the agent answers "revision X is not placed on node Y: see the ModelCache's status". Any other namespace gets today's message. The agent may already read `ModelRevision`s (read: `charts/modelwarm/templates/agent.yaml:20-22`).
+- **The mount error.** When the revision is not in the node's spec and the pod's namespace is in the `ModelRevision`'s authorized namespaces, the agent answers "revision X is not placed on node Y: see the ModelCache's status". Any other namespace gets today's message. The agent may already read `ModelRevision`s (read: `charts/modelwarm/templates/agent.yaml:20-22`). As built, the new answer has the code `FailedPrecondition` in place of `PermissionDenied`. The agent reads the `ModelRevision` by name from the API server, only for a revision its spec does not name, and one it cannot read gives today's message, since an error would tell any namespace that the revision is not in the spec.
 
 ## Trust and security
 
@@ -204,7 +204,7 @@ metadata:
 | LC1, built | Docs and one e2e step: the rollout in the quickstart, api.md says a source change is refused, the PLAN outline is rewritten, a GitOps note. No product code. | The first three e2e marks | no |
 | LC2, built | `status.nodes.noRoom`, reason `NoRoom`, the metric phase. Reports only, places nothing differently. | Unit cases, the kind `NoRoom` check, size test | no |
 | LC3 | The un-place rule | Unit cases, benchmark, a kind run with a new node | **yes**: it changes what placement writes |
-| LC4 | The mount error | CSI unit | **yes**: it changes what an agent tells a pod |
+| LC4, built | The mount error | CSI unit | **yes**: it changes what an agent tells a pod |
 
 LC1 can land alone and is most of the value. LC2 turns a silent state into a visible one. LC3 and LC4 can each be dropped without harm to the others.
 
