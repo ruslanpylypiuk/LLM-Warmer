@@ -1,5 +1,6 @@
 # Two-node test: the pod a user writes (annotation only, as arm j), as a Deployment of 2 replicas, with the compile
 # cache root of decision 0003 on a hostPath of each node so CC0 check (9) can compare the replicas' vLLM keys.
+# twonode.sh puts the engine image by digest in place of __IMAGE__.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -16,7 +17,7 @@ spec:
       tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
       containers:
         - name: vllm
-          image: vllm/vllm-openai:v0.35.0
+          image: __IMAGE__
           imagePullPolicy: IfNotPresent
           args: ["$(MODELWARM_MODEL_PATH)", --served-model-name=qwen, --max-model-len=8192, --gpu-memory-utilization=0.90]
           env:

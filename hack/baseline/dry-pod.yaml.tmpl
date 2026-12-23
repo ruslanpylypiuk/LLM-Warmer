@@ -1,6 +1,7 @@
 # The dry run's pod.yaml.tmpl: the same placeholders and the same lines that lib.sh's render edits, without a GPU, and a
-# shell in place of vLLM. It reads some of its image, then writes into the compile cache directories unless they hold
-# a tree, as hack/e2e/engine/engine.sh does, then passes its readiness probe.
+# shell in place of vLLM. It reads some of its image, then the weights between vLLM's shard and load lines, then writes
+# into the compile cache directories unless they hold a tree, as hack/e2e/engine/engine.sh does, then passes its
+# readiness probe.
 apiVersion: v1
 kind: Pod
 metadata:
@@ -22,6 +23,12 @@ spec:
           set -eu
           test -s "$0/config.json"
           find /bin /lib /usr -type f 2>/dev/null | head -200 | xargs cat >/dev/null 2>&1 || true
+          sleep 2
+          echo "Loading safetensors checkpoint shards:   0% Completed | 0/1"
+          sleep 2
+          cat "$0"/*.safetensors >/dev/null
+          echo "Loading safetensors checkpoint shards: 100% Completed | 1/1"
+          echo "INFO [default_loader.py:572] Loading weights took 2.00 seconds"
           graph=$VLLM_CACHE_ROOT/torch_compile_cache/h/rank_0_0
           if [ -s "$TRITON_CACHE_DIR/K/k.cubin" ]; then echo "started from a tree"; else
             mkdir -p "$graph" "$TRITON_CACHE_DIR/K"; echo graph >"$graph/g.py"; echo kernel >"$TRITON_CACHE_DIR/K/k.cubin"; echo compiled
