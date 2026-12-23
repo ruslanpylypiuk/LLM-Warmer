@@ -1,6 +1,6 @@
 # 0004: An image is pulled when its cache is placed, and the pages a start reads from it are read at mount, by a reader pod that mounts the image as a volume
 
-Status: accepted, 21 Dec 2026, with the choices in [Decisions for the owner](#decisions-for-the-owner). Amended on 22 Dec by the IW0 probe: only the pull is built. [What IW0 settled](#what-iw0-settled) lists the changes. Builds on [0001](0001-warm-the-start-path.md), which named image files as the third part of the start path and left open how the agent warms them. IW1, the API, and IW2, the pull, are built: the pull is off by default (the chart's `imageWarm.enabled`), passes the kind e2e, and is not measured on a GPU. A probe on kind on 21 Dec checked how `image` volumes and `mincore` behave ([What the kind probe showed](#what-the-kind-probe-showed)). Each number says whether it is measured, with its source, or inferred. The IW0 probe in [PRs in landing order](#prs-in-landing-order) ran before any code, and its results amend this record, as CC0 amended [0003](0003-compile-cache.md). [Unconfirmed](#unconfirmed) lists what rests on reading and not on a run.
+Status: accepted, 21 Dec 2026, with the choices in [Decisions for the owner](#decisions-for-the-owner). Amended on 22 Dec by the IW0 probe: only the pull is built. [What IW0 settled](#what-iw0-settled) lists the changes. Builds on [0001](0001-warm-the-start-path.md), which named image files as the third part of the start path and left open how the agent warms them. IW1, the API, and IW2, the pull, are built: the pull is off by default (the chart's `imageWarm.enabled`), passes the kind e2e, and was measured on a GPU on 23 Dec, where it met one of its three marks ([What arm p showed](#what-arm-p-showed)). A probe on kind on 21 Dec checked how `image` volumes and `mincore` behave ([What the kind probe showed](#what-the-kind-probe-showed)). Each number says whether it is measured, with its source, or inferred. The IW0 probe in [PRs in landing order](#prs-in-landing-order) ran before any code, and its results amend this record, as CC0 amended [0003](0003-compile-cache.md). [Unconfirmed](#unconfirmed) lists what rests on reading and not on a run.
 
 ## What IW0 settled
 
@@ -12,8 +12,18 @@ The probe ran on 22 Dec on two g5.2xlarge nodes. The numbers are in [baseline.md
 - **IW1 is smaller.** It leaves out `spec.imageProfiles` and `status.images[].profile`, which only a profile needs. No recording pod runs as UID 0.
 - **A node lists at most 8 images, not 32, and a row holds only the image.** 32 rows do not fit in etcd's limit on an object beside the other bounds of a `NodeCache`. A row's namespace and revision were for the read at mount. A pull's message holds at most 128 characters.
 - **The fetch and the pull can run together.** Each took as long as it does alone.
-- **The late reader in `untainted` is explained.** The kubelet mounts a pod's volumes before it pulls its image, and the mount waits for the fetch. The pull then pushed the weights out of RAM. Holding the taint until the pull ends should avoid both.
+- **The late reader in `untainted` is explained.** The kubelet mounts a pod's volumes before it pulls its image, and the mount waits for the fetch. The pull then pushed the weights out of RAM. Holding the taint until the pull ends should avoid both. Arm p showed that it does not leave the weights in RAM ([What arm p showed](#what-arm-p-showed)).
 - **`warm: Keep` is not next.** Arms m and m0 are equal, so weights in RAM before the mount add nothing at this image disk speed. This answers item 5.
+
+## What arm p showed
+
+Arm p ran twice on 23 Dec, and its control once. The numbers are in [baseline.md](../baseline.md#the-image-pull-on-a-new-node-arm-p-23-dec).
+
+- **The pull works and saves time.** The replica had no `image-pull` phase, and was Ready 454 and 425 s after the node was labelled, against 526 s in the control.
+- **The taint goes 55 s after the pull, not 5 s.** `Present` waits for the pull reader's end, and containerd took 52 s to clean up the ended container before the kubelet could report it. What blocked it is not established. The reader was reported as running before that. Proposed: the image is `Present` once the reader's container has started, which needs the image to be on the node.
+- **The replica is Ready 191 and 162 s after the pull, not 110 s.** 55 s of it is the point above. The rest is the weights: they were not in RAM at the mount, and the reader finished about when the engine asked for them, or after.
+- **A pull that ends before the mount does not keep the weights in RAM.** This record and IW0 expected it to. The control shows that they are not there right after a fetch either.
+- **Item 5 is open again.** `warm: Keep` was put aside because the import from a cold image disk hid the weights. After a fresh pull the import takes 9.9 s, so the weights are what the start waits for. Reading them while the taint is still on is an option. It is not designed.
 
 ## The question
 

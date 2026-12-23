@@ -21,41 +21,6 @@ POOL=gpu1 J_AS=${J_AS:-j4}
 OUT=$RESULTS/compile-arms
 mkdir -p "$OUT"
 
-entries() { # the namespace's trees on the node, one name a line
-  kubectl get nc "$NODE" -o json | python3 -c 'import json,sys
-for e in json.load(sys.stdin)["spec"].get("compileCaches") or []:
-    if e["namespace"] == sys.argv[1]: print(e["name"])' "$NS"
-}
-opted_in() {
-  kubectl get nc "$NODE" -o json | python3 -c 'import json,sys
-r = [r for r in json.load(sys.stdin)["spec"].get("revisions") or [] if r["name"] == sys.argv[1]]
-sys.exit(not r or sys.argv[2] not in (r[0].get("compileNamespaces") or []))' "$REV" "$NS"
-}
-gone() { # tree names: none is listed or on the node's disk
-  local now t
-  now=$(entries; tx "$POOL" ls -A "/proc/1/root$STORE/compile" 2>/dev/null || true)
-  for t in "$@"; do grep -qxF "$t" <<<"$now" && return 1; done
-  return 0
-}
-# compile_cache None|Capture: sets the cache's compileCache and waits until the node follows. None waits for the
-# agent to delete the trees, the product's own removal.
-compile_cache() {
-  local trees cond
-  # shellcheck disable=SC2207 # tree names hold no spaces
-  trees=($(entries))
-  kubectl -n "$NS" patch mc "$CACHE" --type=merge -p "{\"spec\":{\"compileCache\":\"$1\"}}" >/dev/null
-  for _ in $(seq 1 180); do
-    if [ "$1" = None ]; then
-      ! opted_in && gone ${trees[@]+"${trees[@]}"} && return
-    else
-      cond=$(kubectl -n "$NS" get mc "$CACHE" -o jsonpath='{.status.conditions[?(@.type=="CompileCache")].status}')
-      opted_in && [ "$cond" = True ] && return
-    fi
-    sleep 1
-  done
-  die "the node did not follow compileCache: $1 in 3 minutes"
-}
-
 setup() {
   pin_context
   NODE=$(node_of "$POOL") REV=$(revision) IMAGE=$(engine_image) STORE=$(store_dir)
@@ -68,11 +33,6 @@ setup() {
     sleep 1
   done
   echo "revision $REV, image $IMAGE, node $NODE"
-}
-
-result_of() { # pod: the compile cache result the controller recorded, or none
-  kubectl -n "$NS" get pod "$1" -o jsonpath='{.status.conditions[?(@.type=="modelwarm.io/compile-cache")].reason}' \
-    | tr '[:upper:]' '[:lower:]' | grep . || echo none
 }
 
 run_arm() { # arm, run

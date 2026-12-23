@@ -1,0 +1,54 @@
+{
+ "pod": "twonode-b57fc8699-jc7jj",
+ "node": "ip-10-92-1-222",
+ "created": "2026-12-23T13:59:13Z",
+ "image": "docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff",
+ "args": [
+  "$(MODELWARM_MODEL_PATH)",
+  "--served-model-name=qwen",
+  "--max-model-len=8192",
+  "--gpu-memory-utilization=0.90"
+ ],
+ "conditions": [
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2026-12-23T14:04:29Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "PodReadyToStartContainers"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2026-12-23T14:04:28Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "Initialized"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2026-12-23T14:06:16Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "Ready"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2026-12-23T14:06:16Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "ContainersReady"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2026-12-23T14:04:28Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "PodScheduled"
+  }
+ ],
+ "container": {
+  "running": {
+   "startedAt": "2026-12-23T14:04:30Z"
+  }
+ }
+}

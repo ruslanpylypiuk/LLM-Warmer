@@ -20,7 +20,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 . ./lib.sh
-D=$RESULTS/iw0 NODE_NS=${NODE_NS:-modelwarm-system-node} SEL=modelwarm-test/iw0
+D=$RESULTS/iw0 SEL=modelwarm-test/iw0
 
 helper_cm() {
   kubectl -n "$NS" create configmap iw0-helper --from-file=imagepages.py --dry-run=client -o yaml | kubectl apply -f - >/dev/null
@@ -50,12 +50,6 @@ events() { # pod: its events, oldest first
   uid=$(kubectl -n "$NS" get pod "$1" -o jsonpath='{.metadata.uid}')
   kubectl -n "$NS" get events --field-selector "involvedObject.uid=$uid" --sort-by=.metadata.creationTimestamp \
     -o custom-columns=TIME:.metadata.creationTimestamp,REASON:.reason,MESSAGE:.message
-}
-redact() { python3 -c 'import re,sys
-for l in sys.stdin:
-    l = re.sub(r"\bi-[0-9a-f]{8,17}\b", "i-REDACTED", l)
-    l = re.sub(r"\b[0-9]{12}\.dkr\.ecr\.[a-z0-9.-]+", "ECR-REDACTED", l)
-    sys.stdout.write(re.sub(r"\barn:aws[a-z-]*:[^\s\"]*", "ARN-REDACTED", l))'
 }
 engine_up() { # check, run, [pool]: arm j's pod, from a dropped page cache unless NODROP is set, traced at Ready
   local pod=baseline-iw0-$1-$2 pool=${3:-gpu1} started
@@ -301,27 +295,9 @@ on_exit() {
   kubectl -n "$NS" patch mc "$CACHE" --type=json -p "[{\"op\":\"replace\",\"path\":\"/spec/placement/nodeSelector\",\"value\":$PLACED}]" >/dev/null
   kubectl label node "$(node_of gpu1)" "$(node_of gpu2)" "$SEL-" >/dev/null 2>&1 || true
 }
-no_model() { # gpu2 loses the revision: out of its NodeCache and off its disk
-  local nc
-  kubectl label node "$NODE2" "$SEL-" >/dev/null 2>&1 || true
-  for _ in $(seq 1 180); do
-    nc=$(kubectl get nc "$NODE2" -o jsonpath="{.spec.revisions[?(@.name==\"$REV\")].name}{.status.revisions[?(@.name==\"$REV\")].name}" 2>/dev/null || true)
-    [ -z "$nc" ] && ! tx gpu2 test -e "/proc/1/root$STORE/revisions/$REV" 2>/dev/null && return
-    sleep 2
-  done
-  die "gpu2 still holds $REV"
-}
-no_image() { # gpu2 loses the engine image, once no pod there names it
-  local users
+no_image_gpu2() {
   kubectl -n "$NS" delete pod iw0-image-gpu2 --ignore-not-found --wait=true >/dev/null
-  users=$(kubectl get pod -A --field-selector "spec.nodeName=$NODE2" -o json | python3 -c 'import json,sys
-for p in json.load(sys.stdin)["items"]:
-    if sys.argv[1] in json.dumps(p["spec"]): print(p["metadata"]["namespace"] + "/" + p["metadata"]["name"])' "$IMAGE")
-  [ -z "$users" ] || die "pods on gpu2 name $IMAGE: $users"
-  on_node gpu2 "crictl info >/dev/null" || die "crictl does not answer on gpu2"
-  # By ID, every image of the repository: a node may hold the image under its tag alone, and removing the digest
-  # reference then leaves it in place. crictl images ignores a repository argument here, so awk picks the repository.
-  on_node gpu2 "crictl rmi '$IMAGE' >/dev/null 2>&1; for i in \$(crictl images --no-trunc | awk '\$1 == \"${IMAGE%@*}\" {print \$3}'); do crictl rmi \$i >/dev/null 2>&1; done; ! crictl inspecti '$IMAGE' >/dev/null 2>&1 && ! crictl images | awk '{print \$1}' | grep -qxF '${IMAGE%@*}'" || die "$IMAGE is still on gpu2"
+  no_image gpu2 "$D/$CHECK"
 }
 # watch_gpu2 fetch|pull|both: waits for gpu2's copy of the revision, for the probe pod's pull, or for both, and prints
 # each change with the seconds since the call.
@@ -356,7 +332,7 @@ gpu2_up() {
 check6() {
   local d=$D/6 wait=${WAIT:-600}
   gpu2_up
-  no_image
+  no_image_gpu2
   push_profile gpu2
   drop_caches gpu2
   probe_up gpu2
@@ -369,8 +345,8 @@ check6() {
 check7() {
   local d=$D/7
   gpu2_up
-  no_model
-  no_image
+  no_model gpu2 "$SEL"
+  no_image_gpu2
   echo "== the pull alone"
   helper_cm
   image_yaml iw0-image-gpu2 gpu2 '[sleep, infinity]' | kubectl apply -f - >/dev/null
@@ -378,13 +354,13 @@ check7() {
   echo "== the fetch alone"
   place
   watch_gpu2 fetch | tee "$d/fetch-alone.txt"
-  no_model
-  no_image
+  no_model gpu2 "$SEL"
+  no_image_gpu2
   echo "== both, started together"
   place
   image_yaml iw0-image-gpu2 gpu2 '[sleep, infinity]' | kubectl apply -f - >/dev/null
   watch_gpu2 both | tee "$d/together.txt"
-  no_model
+  no_model gpu2 "$SEL"
 }
 
 check8() {
@@ -396,8 +372,8 @@ for k in ("serializeImagePulls", "maxParallelImagePulls", "imagePullCredentialsV
           "registryBurst", "imageGCHighThresholdPercent", "imageGCLowThresholdPercent", "imageMinimumGCAge",
           "imageMaximumGCAge", "nodeStatusMaxImages", "featureGates"):
     print(k, json.dumps(c.get(k)))' | tee "$d/kubelet-config.txt"
-  no_model
-  no_image
+  no_model gpu2 "$SEL"
+  no_image_gpu2
   since=$(on_node gpu2 'date +%s')
   off=$(on_node gpu2 "stat -c %s $log 2>/dev/null || echo 0")
   started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -422,7 +398,7 @@ for k in ("serializeImagePulls", "maxParallelImagePulls", "imagePullCredentialsV
   on_node gpu2 "[ ! -f $log ] || tail -c +$((off + 1)) $log" | redact > "$d/containerd.log"
   wc -l "$d/journal.log" "$d/containerd.log"
   kubectl -n "$NS" delete pod "$pod" --wait=true >/dev/null
-  no_model
+  no_model gpu2 "$SEL"
 }
 
 run_check() {
