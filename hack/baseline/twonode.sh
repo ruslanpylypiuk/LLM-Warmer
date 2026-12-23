@@ -141,7 +141,7 @@ print(json.dumps(t+[{"key":sys.argv[1],"value":"true","effect":"NoSchedule"}]))'
     kubectl -n "$NS" get events --field-selector "involvedObject.name=${pod#pod/}" \
       -o custom-columns=LAST:.lastTimestamp,REASON:.reason,MESSAGE:.message > "$OUT/$node.events.txt"
     # CC0 (9): the vLLM key factors each replica hashed, or null where the engine wrote none.
-    kubectl -n "$NS" exec "${pod#pod/}" -- sh -c 'f=$(ls /var/cache/modelwarm/vllm/torch_compile_cache/*/rank_0_0/backbone/cache_key_factors.json 2>/dev/null | head -1); if [ -n "$f" ]; then cat "$f"; else echo null; fi' \
+    kubectl -n "$NS" exec "${pod#pod/}" -- sh -c 'f=$(ls /var/cache/cc0/vllm/torch_compile_cache/*/rank_0_0/backbone/cache_key_factors.json 2>/dev/null | head -1); if [ -n "$f" ]; then cat "$f"; else echo null; fi' \
       > "$OUT/$node.cache_key_factors.json"
     echo "$node: $(grep -o 'torch_compile_cache/[0-9a-f]*' "$OUT/$node.log" | sort -u | tr '\n' ' ')" | tee -a "$OUT/timeline.txt"
   done

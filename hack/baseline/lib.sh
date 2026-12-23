@@ -217,7 +217,8 @@ no_image() {
   before=$(on_node "$1" "crictl images -o json")
   printf '%s\n' "$before" > "$2/images-before.json"
   ids=$(python3 -c "$IMAGES_PY" ids "$IMAGE" < "$2/images-before.json")
-  for i in $ids; do on_node "$1" "crictl rmi $i" >/dev/null; done
+  # crictl's default 2 s timeout ends the call before containerd has removed a 10 GB image on EBS
+  for i in $ids; do on_node "$1" "crictl --timeout 10m rmi $i" >/dev/null; done
   after=$(on_node "$1" "crictl images -o json")
   printf '%s\n' "$after" > "$2/images-after.json"
   python3 -c "$IMAGES_PY" check "$IMAGE" "$2/images-before.json" < "$2/images-after.json"

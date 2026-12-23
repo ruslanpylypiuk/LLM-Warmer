@@ -1,6 +1,8 @@
 # Two-node test: the pod a user writes (annotation only, as arm j), as a Deployment of 2 replicas, with the compile
 # cache root of decision 0003 on a hostPath of each node so CC0 check (9) can compare the replicas' vLLM keys.
-# twonode.sh puts the engine image by digest in place of __IMAGE__.
+# twonode.sh puts the engine image by digest in place of __IMAGE__. The root is not /var/cache/modelwarm, where the
+# chart's compile cache goes: the webhook refuses a pod that mounts a volume there, and leaves a pod whose engine sets
+# the variables to another path without a compile cache volume, so each run still compiles from an empty root.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -22,8 +24,8 @@ spec:
           args: ["$(MODELWARM_MODEL_PATH)", --served-model-name=qwen, --max-model-len=8192, --gpu-memory-utilization=0.90]
           env:
             - {name: HF_HOME, value: /hf}
-            - {name: VLLM_CACHE_ROOT, value: /var/cache/modelwarm/vllm}
-            - {name: TRITON_CACHE_DIR, value: /var/cache/modelwarm/triton}
+            - {name: VLLM_CACHE_ROOT, value: /var/cache/cc0/vllm}
+            - {name: TRITON_CACHE_DIR, value: /var/cache/cc0/triton}
           ports: [{containerPort: 8000, name: http}]
           readinessProbe:
             httpGet: {path: /health, port: http}
@@ -35,7 +37,7 @@ spec:
           volumeMounts:
             - {name: hf, mountPath: /hf}
             - {name: shm, mountPath: /dev/shm}
-            - {name: compile, mountPath: /var/cache/modelwarm}
+            - {name: compile, mountPath: /var/cache/cc0}
       volumes:
         - {name: hf, emptyDir: {}}
         - {name: shm, emptyDir: {medium: Memory, sizeLimit: 4Gi}}
