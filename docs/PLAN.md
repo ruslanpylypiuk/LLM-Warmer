@@ -85,6 +85,19 @@ Designed in [decisions/0004](decisions/0004-image-warming.md), amended by the IW
 | IW1 API | done | `ModelCache.spec.images` and the `Images` condition. `NodeCache` `spec.images` and `status.images`, at most 8 rows of the image alone. `api.md` | invalid objects refused. `make crdcheck` |
 | IW2 pull | built, off by default; kind e2e passes with the switch on and off; not measured on a GPU | placement writes `spec.images` with `placedAt`, the earliest cache first, each image once, up to 8, sets `Images`, and holds the taint for `Pulling` and for an image not reported within 5 minutes; the agent's pull reader `mw-image-<hash>-<hash>` (an `image` volume, the agent image's `warm --image=/image`), `Pulling`, `Present` with `pullSeconds`, `Failed` with a message at the pull deadline, retry with the fetch's backoff while the image stays `Failed`, Events `ImagePulled` and `ImagePullFailed`, leftover readers deleted; the reader policy admits the pull reader only with `imageWarm.enabled`; chart `imageWarm.enabled` and `pullDeadline` (15m), refused below Kubernetes 1.35 | unit: `Plan` holds the taint for `Pulling`, not for `Failed` or for a silent agent after 5 minutes, and, with the agent, lets it go within one deadline of two images that never pull, for hours, two caches share an image, a ninth image does not fit, and the switch off writes no row; the agent's phases, backoff, deadline and restart. `chartcheck`: the agent's rights do not change, the policy with the switch off is as before, and the policy, run with cel-go, refuses each change to the pull reader. kind: a listed image is `Present` and on the worker, a digest that does not exist holds the taint until its reader's deadline, then is `Failed` and the taint goes, an agent restart starts no reader for a `Present` image, a pull reader of a tag, as UID 0, with another command or with a probe is refused, the switch off removes a reader before its deadline, and with the switch off no row is written. GPU: arm p, not run |
 
+### Rollouts and disk cleanup (Phase 2, first half)
+
+Decided in [decisions/0005](decisions/0005-rollouts-and-disk-cleanup.md), accepted on 23 Dec 2026. It replaces what the [Phase 2 outline](#later-phases-outline-planned-in-detail-when-phase-1-lands) said of rollouts, garbage collection, `OnDemand` and `Track`. A new revision is a new `ModelCache`, and a rollout is the workload's own rolling update: create the second cache, wait for `Ready`, change the annotation, and delete the old cache last. ModelWarm watches no workload, adds no scheduling gate, and evicts nothing. A full node refuses the newcomer and says so.
+
+| PR | Status | What lands | Pass mark |
+|---|---|---|---|
+| LC1 docs and e2e | done | The rollout in [quickstart.md](quickstart.md#8-move-to-a-new-model-version), with a node that cannot hold both versions, one apply of the cache and the workload, and a GitOps note. `api.md` gives the refusal of a source change. No product code | kind e2e: once the new cache is Ready, a Deployment with `maxUnavailable: 0` never has fewer replicas available than wanted, and each ReplicaSet's pods carry one revision; the undo fetches nothing; with the old cache deleted, its revision leaves every spec within 30 s and the node within 30 s of its last unmount, while a pod that still mounts it reads its files. Measured: 18 s added to the suite |
+| LC2 `NoRoom` | planned | `ModelCache.status.nodes.noRoom`, `Ready=False` with reason `NoRoom`, the metric phase `NoRoom`. Reports only, places nothing differently | unit cases; kind: a reserve above the node's free share gives `noRoom` equal to the node count; `TestLargestNodeCacheFitsInEtcd` still 223 bytes |
+| LC3 un-place rule (review-gated) | planned | A revision that never started on a node and does not fit there leaves that node's spec, the first by name kept | unit cases; the `Plan` benchmark within 10% of 316 ms and no write when converged; kind with a new node |
+| LC4 mount error (review-gated) | planned | An authorized namespace is told that the revision is not placed on the node, in place of "may not mount" | CSI unit |
+
+LC1 can land alone. LC3 and LC4 can each be dropped without harm to the others.
+
 
 
 | Existing | What it does | Where ModelWarm differs |
@@ -120,7 +133,7 @@ Why this shape:
 - **No per-file or per-(model, node) objects.** File manifests live inside `ModelRevision` (a typical model has under 100 files). Per-node state is a list inside `NodeCache`. This keeps etcd object counts at O(nodes + revisions).
 - **Node labels are a projection** of `NodeCache.status`, written by the controller. The agent never gets node patch rights. Standard `nodeAffinity` then works with no custom scheduler. A label exists only for revisions some live `ModelCache` currently needs, and each node is capped (default 16). Every Node patch fans out to all Node watchers, so label churn is a cost to measure (PR6), not free.
 - **Authorization is per namespace, not per revision.** Sharing bytes across namespaces is safe only if each namespace proves origin access with its own token before it binds to a shared `ModelRevision`. The controller keeps the list of authorized namespaces in `ModelRevision.status.authorizedNamespaces`.
-- **`ModelRevision` lifetime is refcounted by the controller.** A cluster-scoped object cannot take an ownerReference to a namespaced one. The controller deletes a revision once no `ModelCache` references it, after a TTL. Pods do not count: placement takes the revision off its nodes as soon as no cache uses it, so the object alone would not let a pod mount it again. Keeping a revision for the pods that pin it belongs to `revisionPolicy: Track` (Phase 2), in placement.
+- **`ModelRevision` lifetime is refcounted by the controller.** A cluster-scoped object cannot take an ownerReference to a namespaced one. The controller deletes a revision once no `ModelCache` references it, after a TTL. Pods do not count: placement takes the revision off its nodes as soon as no cache uses it, so the object alone would not let a pod mount it again. Pods keep a revision through its cache: a new revision is a new cache, and the old one is deleted last ([0005](decisions/0005-rollouts-and-disk-cleanup.md)).
 
 ### API sketch (v1alpha1)
 
@@ -135,10 +148,10 @@ spec:
       revision: main                     # branch, tag, or commit
       include: ["*.safetensors", "*.json", "tokenizer*"]
       tokenSecretRef: {name: hf-token, key: token}
-  revisionPolicy: Pin                    # Pin: resolve once. Track (Phase 2): re-resolve on an interval
+  revisionPolicy: Pin                    # Pin: resolve once, the only value (0005)
   placement:
     nodeSelector: {nvidia.com/gpu.present: "true"}
-  strategy: Prefetch                     # OnDemand comes in Phase 2
+  strategy: Prefetch                     # the only value (0005)
   rollout: {maxConcurrentNodes: 4}       # limits origin load and rate limiting
   integrity: {verify: Checksum}          # Signature comes in Phase 5
 status:
@@ -204,7 +217,7 @@ volumes:
 `NodePublishVolume` bind-mounts `revisions/<rev>` read-only. It refuses when `.complete` is missing, and it refuses when the pod's namespace (from `podInfoOnMount`) is not in that revision's `authorizedNamespaces`. The volume attributes are user-writable, and revision names are predictable. So the webhook alone cannot be the access check. Anyone can write the CSI volume by hand and skip the annotation, and the driver is the one place that cannot be bypassed. This is a day-one decision because:
 - Pod Security `restricted` forbids `hostPath` but allows `csi`. A hostPath MVP would have to be migrated later.
 - Each mount gives exact in-use tracking per node, which garbage collection needs.
-- An on-demand fetch (Phase 2) fits behind the same call.
+- An on-demand fetch, if one is built, fits behind the same call.
 
 Users do not write that volume by hand. A mutating webhook expands one annotation:
 
@@ -247,7 +260,7 @@ Stack: Go, kubebuilder and controller-runtime, CSI spec v1, Prometheus metrics, 
 |---|---|---|
 | 0 Baseline | Scaffold plus `mwctl coldstart` tracer | Where cold-start time goes today, measured |
 | 1 MVP (v0.1) | Prefetch, verify, node-local store, CSI, webhook, metrics | A pod on a warm node skips the download phase |
-| 2 Lifecycle | Rollout coordination, autoscaling, GC, on-demand, Track policy | New revisions and new nodes are warm before traffic needs them |
+| 2 Lifecycle | Rollouts as a cache per revision, a full node that says so, autoscaling with the startup taint | New revisions and new nodes are warm before traffic needs them |
 | 3 Distribution | One origin fetch per blob per cluster: P2P between agents, S3/GCS mirror tier, OCI and S3 sources | Fetch cost does not grow with node count |
 | 4 Compile caches | Keyed capture and distribution of vLLM, torch.compile, Triton, TRT-LLM, and Neuron caches | The warmup and compile phase shrinks |
 | 5 Ecosystem | Weight-load phase tracing per engine, KServe/LWS/llm-d integrations, model signing (OpenSSF model-signing), multi-cluster | Production readiness |
@@ -349,11 +362,8 @@ After PR0, PR1, PR2, and PR4 can run in parallel. PR8 changes the user-facing in
 ## Later phases (outline, planned in detail when Phase 1 lands)
 
 **Phase 2: lifecycle and scheduling coordination**
-- Rollout detection. Watch workloads that carry the annotation (Deployment, StatefulSet, LWS, KServe ISVC). When the template points to a new revision, prefetch it to the nodes running the old one before pods roll. A scheduling gate (`modelwarm.io/model-ready`) holds new pods until the revision is Ready on enough nodes.
+- Rollouts and disk cleanup are decided in [decisions/0005](decisions/0005-rollouts-and-disk-cleanup.md) and planned in [their table](#rollouts-and-disk-cleanup-phase-2-first-half). That withdraws the earlier sketch: no watching of workloads, no scheduling gate, no LRU eviction, watermarks or `priority`, and no `revisionPolicy: Track`, so a cache never moves to another commit by itself. `strategy: OnDemand` waits for a user with more models than disk, and is designed with eviction if it is built.
 - Autoscaling. Karpenter `startupTaints` put `modelwarm.io/warming:NoSchedule` on new GPU nodes, and the controller removes it when the caches placed there are Ready (built in PR6, tested with Karpenter here). Nodes then join already warm.
-- Capacity and GC. LRU eviction of unpinned revisions that are not in use, with watermarks and a per-cache `priority`.
-- `strategy: OnDemand`. CSI publish triggers the fetch on a miss and returns retryable until done.
-- `revisionPolicy: Track`, with old revisions kept until no pod pins them. Pinning at pod admission means one ReplicaSet can mix revisions when the cache moves mid-scale. Track mode instead pins on the workload template (the controller writes `modelwarm.io/revision` into the pod template), so a new revision is a normal rollout. In Phase 1, changing `spec.source.revision` on a live `ModelCache` has the same skew. It is documented as unsupported, and the fix is to create a new cache.
 
 **Phase 3: cluster-level dedup and distribution**
 - One origin fetch per blob per cluster. Agents serve verified blobs to peers over mTLS. The controller hands each fetch wave a peer list (seeded first, fan-out after). Digests are verified end to end, so peers need no trust for integrity. Authorization still applies. A peer serves a blob only to a node whose `NodeCache.spec` lists a revision containing it, checked through the node identity in the mTLS cert.
