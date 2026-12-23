@@ -2,8 +2,8 @@
 # Follows one tiny model from a ModelCache to pods that mount it, on the cluster of the current kubectl context, which
 # has the chart installed. Creates the namespaces mw-e2e and mw-e2e-other and the NodeCache mw-e2e-not-a-node, and
 # deletes them at the end.
-# Scales the controller to 0 for a moment to check what an outage does, drops the page cache of a node running the
-# agent to check a warm, and, with the chart's compileCache.enabled, restarts that agent, stops it for half a minute,
+# Scales the controller to 0 for a moment to check what an outage does, sets its disk reserve to 100% for a moment to
+# check a node without room, drops the page cache of a node running the agent to check a warm, and, with the chart's compileCache.enabled, restarts that agent, stops it for half a minute,
 # and writes compile cache requests into its NodeCache by hand, so do not run it on a cluster others rely on. The
 # compile cache steps run a stand-in engine, which hack/e2e/engine/load.sh loads into kind. With the chart's
 # imageWarm.enabled it pulls busybox images onto the GPU node, stops the controller again while it gives that node the
@@ -38,6 +38,8 @@ cleanup() {
 		kubectl -n "$system" logs -l app.kubernetes.io/name=modelwarm-agent -c agent --tail=50 || true
 		kubectl -n "$node_ns" get pod -o wide || true
 	fi
+	# The rollout steps' watches.
+	kill $(jobs -p) 2>/dev/null || true
 	rm -rf "$tmp"
 	kubectl -n "$system" delete pod mw-e2e-drop-caches mw-e2e-node --ignore-not-found --wait=false >/dev/null || true
 	kubectl -n "$system" scale deploy modelwarm-controller --replicas="$replicas" >/dev/null || true
@@ -45,6 +47,7 @@ cleanup() {
 	kubectl delete nodecache "$fake_node" --ignore-not-found --wait=false >/dev/null || true
 	if [ -n "${agent_stopped:-}" ]; then start_agent || true; fi
 	if [ -n "${image_warm_off:-}" ]; then set_image_warm true || true; fi
+	if [ -n "${reserve_changed:-}" ]; then set_controller_arg disk-reserve-percent "$reserve" || true; fi
 	if [ -n "${tainted:-}" ]; then kubectl taint node "$gpu" modelwarm.io/warming:NoSchedule- >/dev/null 2>&1 || true; fi
 	# The controller drops its own requests and entries once the namespaces are gone, but not the ones written by hand.
 	if [ -n "${gpu:-}" ]; then
@@ -383,16 +386,22 @@ images_condition() { # the cache tiny's Images condition: status reason, or noth
 
 images_condition_is() { [ "$(images_condition)" = "$1" ]; }
 
-set_image_warm() { # true or false: sets the controller's --image-warm, and waits for the rollout
-	local i
-	i=$(kubectl -n "$system" get deploy modelwarm-controller -o json | python3 -c '
+controller_arg() { # flag name: its index in the controller's args and its value
+	kubectl -n "$system" get deploy modelwarm-controller -o json | python3 -c '
 import json, sys
 args = json.load(sys.stdin)["spec"]["template"]["spec"]["containers"][0]["args"]
-print(next(i for i, a in enumerate(args) if a.startswith("--image-warm=")))')
+print(*next((i, a.partition("=")[2]) for i, a in enumerate(args) if a.partition("=")[0] == "--" + sys.argv[1]))' "$1"
+}
+
+set_controller_arg() { # flag name, value: sets the controller's --name, and waits for the rollout
+	local i
+	read -r i _ < <(controller_arg "$1")
 	kubectl -n "$system" patch deploy modelwarm-controller --type=json \
-		-p "[{\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/args/$i\", \"value\": \"--image-warm=$1\"}]" >/dev/null
+		-p "[{\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/args/$i\", \"value\": \"--$1=$2\"}]" >/dev/null
 	kubectl -n "$system" rollout status deploy/modelwarm-controller --timeout=120s >/dev/null
 }
+
+set_image_warm() { set_controller_arg image-warm "$1"; } # true or false
 
 nodecache_event() { # reason: the message of the GPU node's newest NodeCache Event of that reason
 	kubectl -n default get events --field-selector "reason=$1,involvedObject.name=$gpu" \
@@ -642,6 +651,146 @@ kubectl -n "$ns" scale deploy/engine --replicas=4
 kubectl -n "$ns" rollout status deploy/engine --timeout=120s
 eventually reported 4
 eventually metric modelwarm-controller "modelwarm_coldstart_seconds_count{$of_tiny}" -eq 1
+
+step "a Deployment moves to a second ModelCache and back with no replica lost, and the first cache's revision leaves the node after its last pod"
+# The rollout of docs/quickstart.md, between two commits of the model, against the first three e2e marks of decision 0005.
+commit_a=914a3832e3d85d1fad25be459c785ca159d3c87a
+commit_b=71034c5d8bde858ff824298bdedc65515b97d2b9
+cache_a=gpt2-${commit_a:0:7}
+cache_b=gpt2-${commit_b:0:7}
+gpt2() { # commit: a cache of that commit, named after it
+	cat <<YAML
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelCache
+metadata: {name: gpt2-${1:0:7}}
+spec:
+  source: {huggingFace: {repo: $repo, revision: $1, include: [config.json, model.safetensors]}}
+  placement: {nodeSelector: {$selector_key: "true"}}
+YAML
+}
+uses() { # cache: points the Deployment server at it, and waits for the rollout
+	kubectl -n "$ns" patch deploy server --type=merge \
+		-p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"modelwarm.io/cache\":\"$1\"}}}}}" >/dev/null
+	kubectl -n "$ns" rollout status deploy/server --timeout=120s
+}
+available_throughout() { # replicas: whether every status of server since its watch began had that many available
+	local n
+	while read -r n; do [ "${n:-0}" -ge "$1" ] || return 1; done <"$tmp/available"
+}
+gpt2 "$commit_a" | kubectl -n "$ns" apply -f -
+kubectl -n "$ns" wait "modelcache/$cache_a" --for=condition=Ready --timeout=120s
+rev_a=$(kubectl -n "$ns" get modelcache "$cache_a" -o jsonpath='{.status.resolvedRevision}')
+# Every pod of the Deployment, as the hash of its ReplicaSet and its revision.
+kubectl -n "$ns" get pod -l app=server -w \
+	-o jsonpath='{.metadata.labels.pod-template-hash} {.metadata.labels.modelwarm\.io/revision}{"\n"}' >"$tmp/pods" 2>"$tmp/pods.err" &
+pods_watch=$!
+kubectl -n "$ns" apply -f - <<YAML
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: server}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: server}}
+  strategy: {rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  template:
+    metadata:
+      labels: {app: server}
+      annotations: {modelwarm.io/cache: $cache_a, modelwarm.io/mount-path: /models/gpt2}
+    spec:
+      terminationGracePeriodSeconds: 1
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: engine
+          image: $image
+          command: [sh, -c, 'test -s /models/gpt2/config.json && exec sleep 3600']
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+YAML
+kubectl -n "$ns" rollout status deploy/server --timeout=120s
+# A pod outside the Deployment, which still mounts the first cache's revision when that cache is deleted.
+pod held "annotations: {modelwarm.io/cache: $cache_a}" 'terminationGracePeriodSeconds: 1' | kubectl -n "$ns" apply -f -
+gpt2 "$commit_b" | kubectl -n "$ns" apply -f -
+kubectl -n "$ns" wait "modelcache/$cache_b" --for=condition=Ready --timeout=120s
+rev_b=$(kubectl -n "$ns" get modelcache "$cache_b" -o jsonpath='{.status.resolvedRevision}')
+kubectl -n "$ns" get deploy server -w -o jsonpath='{.status.availableReplicas}{"\n"}' >"$tmp/available" 2>"$tmp/available.err" &
+available_watch=$!
+eventually test -s "$tmp/available"
+uses "$cache_b"
+available_throughout 2 || fail "server had fewer than 2 replicas available: $(tr '\n' ' ' <"$tmp/available")"
+# The undo fetches nothing, since the first cache still places its revision.
+# No range in the template: kubectl 1.37 ends the watch on one over a NodeCache with no status, as $fake_node's.
+kubectl get nodecache -w -o jsonpath='{.metadata.name} {.status.revisions[*].phase}{"\n"}' >"$tmp/nodes" 2>"$tmp/nodes.err" &
+nodes_watch=$!
+eventually test -s "$tmp/nodes"
+fetched=$(metric modelwarm-agent modelwarm_fetch_bytes_total -ge 0)
+kubectl -n "$ns" rollout undo deploy/server
+kubectl -n "$ns" rollout status deploy/server --timeout=120s
+kill "$nodes_watch" || fail "the watch of the NodeCaches ended early: $(<"$tmp/nodes.err")"
+[[ $(<"$tmp/nodes") != *Fetching* ]] || fail "a node reported Fetching during the undo: $(<"$tmp/nodes")"
+# A fetch that ends within the agent's 5 s between status writes never shows as Fetching, but its bytes count.
+metric modelwarm-agent modelwarm_fetch_bytes_total -eq "${fetched##* }" || fail "the agent fetched during the undo"
+uses "$cache_b"
+kill "$pods_watch" "$available_watch" || fail "a watch of the Deployment ended early: $(cat "$tmp/pods.err" "$tmp/available.err")"
+available_throughout 2 || fail "server had fewer than 2 replicas available: $(tr '\n' ' ' <"$tmp/available")"
+want=$(kubectl -n "$ns" get rs -l app=server \
+	-o jsonpath='{range .items[*]}{.metadata.labels.pod-template-hash} {.spec.template.metadata.annotations.modelwarm\.io/cache}{"\n"}{end}' |
+	sed -e "s/ $cache_a\$/ $rev_a/" -e "s/ $cache_b\$/ $rev_b/" | sort)
+got=$(sort -u "$tmp/pods")
+[ "$got" = "$want" ] || fail "the pods' ReplicaSets and revisions are $(tr '\n' ' ' <<<"$got"), want $(tr '\n' ' ' <<<"$want")"
+echo "rolled out, undone and rolled out again with 2 of 2 available throughout; ReplicaSet and revision: $(tr '\n' ' ' <<<"$got")"
+# With the first cache deleted, its revision leaves every spec, and its node once the last pod that mounts it is gone.
+unplaced_a() { local s; s=$(kubectl get nodecache -o jsonpath='{.items[*].spec.revisions[*].name}') && [[ " $s " != *" $rev_a "* ]]; }
+kept_a() {
+	local s
+	s=$(kubectl get nodecache "$gpu" -o jsonpath="{.status.revisions[?(@.name==\"$rev_a\")].message}") &&
+		[ "$s" = "not in spec; kept until no pod mounts it" ]
+}
+gone_a() { # no status entry and no directory on the GPU node; /var/lib/modelwarm is the agent's --store-dir
+	local s
+	s=$(kubectl get nodecache "$gpu" -o jsonpath='{.status.revisions[*].name}') && [[ " $s " != *" $rev_a "* ]] &&
+		kubectl -n "$system" exec "$agent_pod" -c agent -- test ! -e "/var/lib/modelwarm/revisions/$rev_a"
+}
+kubectl -n "$ns" wait pod/held --for=condition=Ready --timeout=60s >/dev/null
+start=$(date +%s)
+kubectl -n "$ns" delete modelcache "$cache_a" >/dev/null
+by $((start + 30)) unplaced_a
+echo "$rev_a left every spec $(($(date +%s) - start)) s after $cache_a was deleted"
+eventually kept_a
+want=$(kubectl get modelrevision "$rev_a" -o jsonpath='{.spec.files[?(@.path=="model.safetensors")].digest}')
+got=$(kubectl -n "$ns" exec held -- sha256sum "/models/$cache_a/model.safetensors") || fail "held cannot read the files of $rev_a"
+[ "sha256:${got%% *}" = "$want" ] || fail "held reads model.safetensors with sha256 ${got%% *}, want $want"
+echo "$gpu keeps $rev_a for held, which reads model.safetensors with its sha256"
+start=$(date +%s)
+kubectl -n "$ns" delete pod held >/dev/null
+by $((start + 30)) gone_a
+echo "$rev_a left $gpu $(($(date +%s) - start)) s after held was deleted"
+kubectl -n "$ns" delete deploy server --wait=false >/dev/null
+kubectl -n "$ns" delete modelcache "$cache_b" --wait=false >/dev/null
+
+step "a node without room for a new revision keeps its cache from Ready, and the cache says NoRoom until room returns"
+# The fourth e2e mark of decision 0005. A reserve of the whole disk leaves no node room for a revision it does not hold.
+read -r _ reserve < <(controller_arg disk-reserve-percent)
+reserve_changed=1
+set_controller_arg disk-reserve-percent 100
+kubectl -n "$ns" apply -f - <<YAML
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelCache
+metadata: {name: no-room}
+spec:
+  source: {huggingFace: {repo: $repo, revision: $commit_a, include: [config.json]}}
+  placement: {nodeSelector: {$selector_key: "true"}}
+YAML
+no_room() { # want: the cache no-room's noRoom, desired and Ready reason
+	[ "$(kubectl -n "$ns" get modelcache no-room -o jsonpath='{.status.nodes.noRoom} {.status.nodes.desired} {.status.conditions[?(@.type=="Ready")].reason}')" = "$1" ]
+}
+within 120 no_room "$nodes 0 NoRoom"
+kubectl -n "$ns" get modelcache no-room -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}{"\n"}'
+eventually metric modelwarm-controller "modelwarm_cache_nodes{cache=\"no-room\",namespace=\"$ns\",phase=\"NoRoom\"}" -eq $((nodes * replicas))
+set_controller_arg disk-reserve-percent "$reserve"
+reserve_changed=
+kubectl -n "$ns" wait modelcache/no-room --for=condition=Ready --timeout=120s
+no_room " $nodes Ready" || fail "no-room is Ready, but its status says $(kubectl -n "$ns" get modelcache no-room -o jsonpath='{.status.nodes}')"
+echo "no-room said NoRoom for $nodes of $nodes nodes, and is Ready with no noRoom once the reserve is back at $reserve%"
+kubectl -n "$ns" delete modelcache no-room --wait=false >/dev/null
 
 missing="docker.io/library/busybox@sha256:$(printf '%064d' 1)" # a digest no registry has
 image_warm=$(kubectl -n "$system" get deploy modelwarm-controller -o json | python3 -c '

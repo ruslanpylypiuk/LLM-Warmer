@@ -92,7 +92,7 @@ If you changed the agent's selector in step 2, select the same nodes here. The c
 kubectl -n team-a get modelcache qwen -w
 ```
 
-The columns are `REVISION`, the `ModelRevision` it resolved to, `DESIRED`, the nodes that should hold it, and `READY`, those that do. The cache is `Ready` when the two are equal and above 0. To wait for it:
+The columns are `REVISION`, the `ModelRevision` it resolved to, `DESIRED`, the nodes that should hold it, and `READY`, those that do. The cache is `Ready` when the two are equal and above 0, and no matching node lacks room for the model. To wait for it:
 
 ```bash
 kubectl -n team-a wait modelcache/qwen --for=condition=Ready --timeout=15m
@@ -102,7 +102,7 @@ kubectl get nodecache                       # one per node a model was placed on
 kubectl get nodes -l "rev.modelwarm.io/$rev=ready"
 ```
 
-If it does not get there, `kubectl -n team-a describe modelcache qwen` shows why. `Resolved` is `False` with `Unauthorized`, `NotFound`, `RateLimited` or `Error` when the source did not resolve. `Ready` is `False` with `Pending` until nodes can fetch the revision, `NoNodes` when no matching node can take the revision, and `Warming` while nodes fetch. A node's progress and errors are in its `NodeCache`:
+If it does not get there, `kubectl -n team-a describe modelcache qwen` shows why. `Resolved` is `False` with `Unauthorized`, `NotFound`, `RateLimited` or `Error` when the source did not resolve. `Ready` is `False` with `Pending` until nodes can fetch the revision, `NoNodes` when no matching node can take a revision, `NoRoom` when some matching node has no room for this one (`status.nodes.noRoom` counts them), and `Warming` while nodes fetch. A node's progress and errors are in its `NodeCache`:
 
 ```bash
 kubectl get nodecache <node> -o jsonpath='{range .status.revisions[*]}{.name} {.phase} {.bytes} {.message}{"\n"}{end}'
@@ -206,7 +206,144 @@ mwctl coldstart -n team-a "$pod"
 mwctl coldstart -n team-a -o json "$pod"
 ```
 
-## 8. Gated models
+## 8. Move to a new model version
+
+A `ModelCache` keeps the commit it resolved when it was created, and its source cannot change: the API server refuses the edit ([the message](api.md#changing-the-source)). A new version of a model is a second `ModelCache`, created beside the first. The workload moves to it with its own rolling update, the one a new image starts, and `kubectl rollout undo` moves it back. ModelWarm does not watch or change the workload.
+
+This works because a pod gets its revision once, when it is created, from the cache its annotation names. A Deployment keeps one ReplicaSet for each version of its pod template, so each ReplicaSet runs one revision, and a change of the annotation is a new version of the template.
+
+Three habits make this easy. Use them from the first cache on:
+
+- **A commit in `spec.source`, not a branch.** The cache keeps the commit only in its status. A cache that names `main` and loses its status, as after a restore from a backup, resolves `main` again and can land on a later commit.
+- **The commit in the cache's name**, such as `qwen-a8b602d`. The name says which version a pod runs, and the next version gets a name of its own.
+- **A fixed `modelwarm.io/mount-path`**, such as `/models/qwen`. The default path, `/models/<cache>`, changes with the cache's name, and so would every argument or setting that names the path. With a fixed path, a rollout changes one line of the template.
+
+The example moves the `vllm` Deployment of step 6 from commit `a8b602d` of the model to `7ae5576`. It starts from a cache made with the habits, and points the Deployment at it, which is itself a rollout:
+
+```bash
+kubectl apply -f - <<'EOF'
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelCache
+metadata: {name: qwen-a8b602d, namespace: team-a}
+spec:
+  source:
+    huggingFace:
+      repo: Qwen/Qwen2.5-0.5B-Instruct
+      revision: a8b602d9dafd3a75d382e62757d83d89fca3be54
+      include: ["*.json", "*.safetensors", "*.txt"]
+  placement:
+    nodeSelector: {nvidia.com/gpu.present: "true"}
+EOF
+kubectl -n team-a wait modelcache/qwen-a8b602d --for=condition=Ready --timeout=15m
+kubectl -n team-a patch deployment vllm --type=merge -p '{"spec":{"strategy":{"rollingUpdate":{"maxSurge":1,"maxUnavailable":0}},
+  "template":{"metadata":{"annotations":{"modelwarm.io/cache":"qwen-a8b602d","modelwarm.io/mount-path":"/models/qwen"}}}}}'
+kubectl -n team-a rollout status deployment/vllm --timeout=10m
+kubectl -n team-a delete modelcache qwen      # the cache of step 4, which no pod names now
+```
+
+`maxUnavailable: 0` makes the rolling update start a new pod before it stops an old one, so the Deployment never runs short. It needs room for one pod more than the replicas, a spare GPU for vLLM: without it, the new pod stays `Pending` and the rollout waits. Then:
+
+1. **Create the new cache beside the old one**, with the same selector:
+
+   ```bash
+   kubectl apply -f - <<'EOF'
+   apiVersion: modelwarm.io/v1alpha1
+   kind: ModelCache
+   metadata: {name: qwen-7ae5576, namespace: team-a}
+   spec:
+     source:
+       huggingFace:
+         repo: Qwen/Qwen2.5-0.5B-Instruct
+         revision: 7ae557604adf67be50417f59c2c2f167def9a775
+         include: ["*.json", "*.safetensors", "*.txt"]
+     placement:
+       nodeSelector: {nvidia.com/gpu.present: "true"}
+   EOF
+   ```
+
+2. **Wait for it to be Ready.** The nodes fetch the new revision beside the old one, at most `spec.rollout.maxConcurrentNodes` at a time, while the old pods keep serving.
+
+   ```bash
+   kubectl -n team-a wait modelcache/qwen-7ae5576 --for=condition=Ready --timeout=15m
+   kubectl -n team-a get modelcache
+   ```
+
+   If some nodes cannot hold both versions, the new cache does not get to `Ready`: it says `NoRoom`, and `status.nodes.noRoom` counts those nodes. See [a node that cannot hold both](#a-node-that-cannot-hold-both-versions).
+
+3. **Point the workload at the new cache.** In Git, this is the one line of the annotation.
+
+   ```bash
+   kubectl -n team-a patch deployment vllm --type=merge \
+     -p '{"spec":{"template":{"metadata":{"annotations":{"modelwarm.io/cache":"qwen-7ae5576"}}}}}'
+   kubectl -n team-a rollout status deployment/vllm --timeout=10m
+   kubectl -n team-a get pods -l app=vllm -L modelwarm.io/revision
+   ```
+
+   The new pods find the files on their nodes. The last command shows each pod's revision.
+
+4. **Roll back if needed**, with the workload's own undo. The old cache still places its revision on every node, so the old pods start without a fetch.
+
+   ```bash
+   kubectl -n team-a rollout undo deployment/vllm
+   kubectl -n team-a rollout status deployment/vllm --timeout=10m
+   ```
+
+   The workload runs the old revision again. Once the new version is fixed, point the workload at its cache with step 3 again. For a Deployment made with `kubectl apply`, kubectl warns that the undo does not update its `last-applied-configuration` annotation: put the cache the workload now runs in your manifest before its next apply.
+
+5. **Delete the old cache last**, once the workload runs on the new cache and you will not roll back, and only after checking that no pod uses the old revision:
+
+   ```bash
+   old=$(kubectl -n team-a get modelcache qwen-a8b602d -o jsonpath='{.status.resolvedRevision}')
+   kubectl -n team-a get pods -l "modelwarm.io/revision=$old"      # repeat until: No resources found
+   kubectl -n team-a delete modelcache qwen-a8b602d
+   kubectl get nodecache -o custom-columns='NODE:.metadata.name,REVISIONS:.status.revisions[*].name'
+   ```
+
+   Old pods that are still `Terminating` after the rollout count: they mount the files until they stop. Within seconds of the delete, the old revision leaves each node's `NodeCache` and its ready label, and each node deletes the files once no pod mounts them. A cache in another namespace that resolves to the same revision keeps them there. A pod that still mounts the files keeps reading them, but a new pod that names the deleted cache is refused, so an old pod that is deleted or evicted does not come back. That is the reason for the check. To go back after the delete, create the old cache again: its nodes fetch it again.
+
+The [kind e2e test](../hack/e2e/run.sh) runs these steps in CI, with a Deployment of 2 replicas: no replica stops serving during the rollout and the undo, each ReplicaSet's pods carry one revision, the undo fetches nothing, and the old revision leaves the nodes once its last pod is gone.
+
+### A node that cannot hold both versions
+
+During a rollout each node holds both revisions, and placement gives the new one only to a node with room for it beyond `placement.diskReservePercent` of its disk (20% by default). A node without that room is left out of the new cache's `desired` and counted in its `status.nodes.noRoom`, and the cache stays `Ready=False` with reason `NoRoom`, so the wait of step 2 does not end. A new pod that lands there waits in `ContainerCreating`, with a `FailedMount` event that says the namespace `may not mount revision`, until the node has room. Once the cache says `NoRoom`, the matching nodes whose `NodeCache` does not list the new revision are those without room:
+
+```bash
+kubectl get nodecache -o custom-columns='NODE:.metadata.name,FREE:.status.freeBytes,CAPACITY:.status.capacityBytes,REVISIONS:.spec.revisions[*].name'
+```
+
+Nothing is deleted to make room. A node that holds only one version at a time moves by node pool instead: give the new cache a selector for a new pool, such as a label that only the new nodes carry, and add nodes there. The webhook copies the cache's selector into each new pod, so the new pods run only on the new pool. Once the old pool runs no pod of the old revision, delete the old cache and then the old pool.
+
+### The cache and the workload in one apply
+
+If the new cache and the change of the annotation arrive together, as in one `kubectl apply -f` or one GitOps sync, the new pods do not wait for the cache to be Ready. Until the cache has resolved its commit, the webhook refuses them, and the ReplicaSet tries again. Then they start on nodes that are still fetching, and wait in `ContainerCreating` until the files are there. A pod on a node that the fetch has not reached yet shows `FailedMount` with `PermissionDenied ... may not mount revision` until it does. With `maxUnavailable: 0` the old pods keep serving and the rollout takes as long as the fetch. With the default, 25%, the workload also runs that many pods short for as long. Apply the cache first, wait for `Ready`, then change the annotation.
+
+### With a GitOps tool
+
+A tool such as Argo CD or Flux applies what is in Git, so the steps above become commits: add the new cache, change the annotation once it is Ready, and delete the old cache in a later commit. A rollback is a revert of the annotation's commit, since the tool syncs the template from Git.
+
+- **Do not force a change of the source.** Editing the source of the cache in Git fails to sync, because the API server refuses it. Forcing it deletes the cache and creates it again under the same name. Pods created before the new cache keep the old revision and pods created after it get the new one, in the same ReplicaSet, since the template did not change. On kind, a cache deleted and created again with another commit left one ReplicaSet with pods of both revisions after a scale-up. Argo CD forces with the sync options `Replace=true` and `Force=true`, and Flux with `spec.force: true` on the Kustomization or the annotation `kustomize.toolkit.fluxcd.io/force: enabled` on the object. This is from the tools' docs, not run here.
+- **Make the tool wait for the cache's health before the workload.** Argo CD applies one sync wave after the other, and waits for each wave's resources to be healthy. Put the caches in an earlier wave, with the annotation `argocd.argoproj.io/sync-wave: "-1"`. Argo CD has no health check for a `ModelCache`, so give it one in the `argocd-cm` ConfigMap:
+
+  ```yaml
+  data:
+    resource.customizations.health.modelwarm.io_ModelCache: |
+      hs = {status = "Progressing", message = "waiting for Ready"}
+      if obj.status ~= nil and obj.status.conditions ~= nil then
+        for i, condition in ipairs(obj.status.conditions) do
+          if condition.type == "Ready" and condition.status == "True" then
+            hs.status = "Healthy"
+            hs.message = condition.message
+          end
+        end
+      end
+      return hs
+  ```
+
+  With Flux, put the caches in a Kustomization of their own with `spec.wait: true`, and the workload in a second one with `spec.dependsOn` naming the first. Flux reads the health of a custom resource with the kstatus library, which takes a `ModelCache`'s `Ready` condition: in progress while it is `False`, current once it is `True`. kstatus also counts a cache with no status yet as current, so a check made in the instant after the create would pass. The controller wrote `Ready=False` within 0.1 s of the create on kind.
+
+  The waves, the health check's key, `wait` and `dependsOn` are from the tools' docs, and neither tool was run here. The Lua script was run with gopher-lua 1.1.2, the Lua library and version Argo CD pins, and kstatus as a library, whose `Ready` rule Flux's copy of it shares, both against `ModelCache`s on kind: the script gives `Progressing` until `Ready` is `True` and then `Healthy`.
+
+## 9. Gated models
 
 A gated repo, such as `meta-llama/Llama-3.1-8B-Instruct`, needs a Hugging Face token from an account that accepted the model's license, in a Secret in the cache's namespace. The `ModelCache` names the Secret and the key in it:
 
@@ -232,7 +369,7 @@ EOF
 - Without the mirror, the controller copies the token into the Secret `mw-cred-<revision>` in `modelwarm-system-node`, where the agents read it to download. With the mirror, the copy is in `modelwarm-system` for the mirror Job, and nodes never get the token.
 - To rotate the token, update the Secret, or point `tokenSecretRef` at another one.
 
-## 9. The S3 mirror (opt-in)
+## 10. The S3 mirror (opt-in)
 
 By default every node downloads each model from Hugging Face, and `spec.rollout.maxConcurrentNodes` bounds how many do so at once. With a mirror bucket, one Job per revision copies it from Hugging Face into S3, verifying every checksum, and the nodes read the bucket instead. Turn it on for many nodes, gated models, Hugging Face rate limits, or nodes far from the Hub ([decision 0002](decisions/0002-origin-direct-by-default.md)).
 
@@ -260,7 +397,7 @@ These values set the controller's `--mirror-bucket`, `--mirror-prefix`, `--mirro
 - A cache stays `Pending` until its revision is mirrored. `kubectl -n modelwarm-system get jobs` shows the copies, and the revision's `Mirrored` condition their result: `kubectl get modelrevision "$rev" -o jsonpath='{.status.conditions[?(@.type=="Mirrored")]}'`.
 - Turning the mirror on or off deletes nothing the nodes hold.
 
-## 10. The compile cache (opt-in)
+## 11. The compile cache (opt-in)
 
 vLLM compiles the model's graphs and kernels at every start, 22 s of a 104 s start in the [baseline](baseline.md), and keeping what it compiled took 15 s off a start there. With the compile cache, the first pod of a namespace on a node leaves what it compiled on that node, and later pods of the same image, arguments, service account and GPU start with it ([decision 0003](decisions/0003-compile-cache.md)). It comes after v0.1.0. The operator turns it on for the cluster, and each namespace opts in:
 
@@ -282,7 +419,7 @@ kubectl -n team-a get "$pod" -o jsonpath='{.status.conditions[?(@.type=="modelwa
 
 - **Opting out.** `compileCache: None` removes every tree of the namespace from every node. A pod admitted with the volume before then, and not yet started, fails its mount: delete it, and its controller creates one without the volume.
 
-## 11. Image warming (opt-in)
+## 12. Image warming (opt-in)
 
 A new node pulls the engine image only once it has the model, which took 251 s for vLLM on the playground after a 126 s fetch ([decision 0004](decisions/0004-image-warming.md)). With image warming, each node pulls the images its caches list while it fetches the model, and keeps the warming taint until the pull ends. It is built, off by default, and not measured on a GPU. It needs Kubernetes 1.35 or later, where `image` volumes are on by default, and containerd 2.1 or later on the nodes. The chart refuses to render it on an older cluster. The operator turns it on for the cluster, and each cache lists its pods' images, pinned by digest:
 
@@ -300,7 +437,7 @@ kubectl get nodecache -o custom-columns='NODE:.metadata.name,IMAGES:.status.imag
 - **Bounds.** A cache lists at most 2 images and a node at most 8, those of the earliest caches first. A cache whose images did not all fit has `Images=False` with reason `TooManyImages`.
 - **Turning it off.** `imageWarm.enabled=false` removes every node's image rows and pull readers, and each cache that lists images says `Images=False`, `Disabled`. Turn it off before you roll back to a release whose agent does not pull images, or the pull readers that ended stay in the node namespace. ModelWarm never deletes an image from a node: the kubelet's image garbage collection does.
 
-## 12. Upgrade
+## 13. Upgrade
 
 `helm upgrade` never updates a chart's CRDs: helm applies them only at install. Apply the new version's CRDs first, or the API server drops the fields the new controller and agent write and refuses the new fields of a `ModelCache`. They then log `the cluster's CRDs are older than the binary` at ERROR.
 
@@ -313,7 +450,7 @@ helm upgrade modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm 
 
 `--force-conflicts` takes the CRDs' fields over from helm, which created them. From a clone of the repository, apply `charts/modelwarm/crds/` instead.
 
-## 13. Uninstall
+## 14. Uninstall
 
 Remove the workloads that mount models, then the caches, so the agents delete the files from the nodes and the controller removes its node labels:
 

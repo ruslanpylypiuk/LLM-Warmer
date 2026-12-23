@@ -177,7 +177,7 @@ type ModelCacheStatus struct {
 	TotalBytes int64 `json:"totalBytes,omitempty"`
 	// +optional
 	Nodes NodeCounts `json:"nodes,omitempty"`
-	// ReadyAt is when every targeted node first held the model. It stays when the Ready condition later changes.
+	// ReadyAt is when the Ready condition first turned True. It stays when the condition later changes.
 	// +optional
 	ReadyAt *metav1.Time `json:"readyAt,omitempty"`
 	// +optional
@@ -191,6 +191,11 @@ type NodeCounts struct {
 	Ready    int32 `json:"ready"`
 	Fetching int32 `json:"fetching"`
 	Failed   int32 `json:"failed"`
+	// NoRoom is the nodes the cache would target that cannot take its revision: they match the selector, could take
+	// a revision, do not hold this one, and have no room for it above the disk reserve or already list 64 revisions.
+	// They are not in Desired.
+	// +optional
+	NoRoom int32 `json:"noRoom,omitempty"`
 }
 
 // +kubebuilder:object:root=true
