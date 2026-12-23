@@ -52,6 +52,9 @@ const (
 	ReasonReady   = "Ready"
 	ReasonWarming = "Warming"
 	ReasonNoNodes = "NoNodes"
+	// ReasonNoRoom says every counted node is Ready, or none is counted, while some node in status.nodes.noRoom
+	// cannot take the revision.
+	ReasonNoRoom  = "NoRoom"
 	ReasonPending = "Pending"
 	// ReasonEnabled says, on CompileCache, that the namespace is in the revision's compileNamespaces, and on Images,
 	// that every node the cache targets lists its images.
@@ -195,10 +198,13 @@ func (n *nodeState) progressing(rev string, proven bool, c *clock) bool {
 // their kubelet stops being Ready, they are cordoned, or their agent has not reported the revision within AgentTimeout.
 // A Failed node stops too once some node holds the revision Ready, so its failure is its own; before that it may be the
 // source's (a Hub rate limit, a bad token), and the wave keeps bounding the source's load. Only the targets that can
-// take the revision count in status.nodes: Ready, uncordoned nodes whose agent reports, Failed ones included. A node's
-// NodeCache lists every revision some cache placed there, and a revision leaves it once no cache does. The NodeCache
-// stays when its list empties, so the agent deletes the files. While a cache's ModelRevision is missing, as until the
-// resolver recreates it, the nodes that list the revision keep their entry for it as it is, and no other node gets it.
+// take the revision count in status.nodes: Ready, uncordoned nodes whose agent reports, Failed ones included. A
+// matching node that could take a revision, but does not hold this one and has no room for it or already lists
+// MaxRevisionsPerNode, counts in status.nodes.noRoom instead, and keeps the cache from Ready, since a pod of the cache
+// can still land there. A node's NodeCache lists every revision some cache placed there, and a revision leaves it once
+// no cache does. The NodeCache stays when its list empties, so the agent deletes the files. While a cache's
+// ModelRevision is missing, as until the resolver recreates it, the nodes that list the revision keep their entry for
+// it as it is, and no other node gets it.
 //
 // With imageWarm, each node also lists the images of the caches that target it, those whose revision it holds or gets:
 // the earliest cache first, each image once, up to v1alpha1.MaxNodeImages. Its agent pulls them, and the node keeps
@@ -365,6 +371,7 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, imageWarm bool, nodes []
 					continue
 				}
 				if len(n.want) >= MaxRevisionsPerNode || n.roomKnown && n.room < size[p.rev] {
+					counts.NoRoom++
 					continue
 				}
 				if inflight < limit {
@@ -400,9 +407,17 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, imageWarm bool, nodes []
 		st, reason, msg := metav1.ConditionFalse, ReasonWarming,
 			fmt.Sprintf("%d of %d nodes ready, %d fetching, %d failed", counts.Ready, counts.Desired, counts.Fetching, counts.Failed)
 		switch {
+		case counts.Ready == counts.Desired && counts.NoRoom > 0:
+			nodes := "node has"
+			if counts.NoRoom > 1 {
+				nodes = "nodes have"
+			}
+			reason = ReasonNoRoom
+			msg = fmt.Sprintf("%d of %d nodes ready, and %d matching %s no room for %d bytes above the disk reserve, or for a %dth revision",
+				counts.Ready, counts.Desired, counts.NoRoom, nodes, size[p.rev], MaxRevisionsPerNode+1)
 		case counts.Desired == 0:
 			reason = ReasonNoNodes
-			msg = fmt.Sprintf("no Ready, uncordoned node with a reporting agent matches placement.nodeSelector with room for %d bytes above its disk reserve", size[p.rev])
+			msg = "no Ready, uncordoned node with a reporting agent matches placement.nodeSelector"
 		case counts.Ready == counts.Desired:
 			st, reason = metav1.ConditionTrue, ReasonReady
 		}
