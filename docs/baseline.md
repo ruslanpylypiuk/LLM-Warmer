@@ -228,6 +228,35 @@ The ten checks of [0004](decisions/0004-image-warming.md#prs-in-landing-order), 
 - **Reading the weights first adds nothing here.** Arms m and m0 are equal. In arm m0 the engine read its first shard 47.4 to 47.9 s after the pod was created, and the weights reader finished at 47.0 to 47.8 s, so there is no margin left.
 - **A pull that follows the fetch can push the weights out of RAM.** In check 8 the pod reached Ready after 522 s. The weights reader had read all 15.24 GB, but when it was recorded as finished, during the 246 s pull, 0.42 GB was resident, and the weight load took 44.1 s. A pull that ends before the mount avoids this.
 
+## The image pull on a new node (arm p, 23 Dec)
+
+Arm p of [0004](decisions/0004-image-warming.md#measurement), run twice with `hack/baseline/twonode.sh p`, and its control `p0` once: the same node, model and image, with the image not listed on the cache. gpu2 is a g5.2xlarge without the model and without any image of the engine's repository. ModelWarm ran from `main` at `b1aac6b`, with image warming on. Raw output is in `results/twonode-p-*` and `results/twonode-p0-1`, and the report in `results/twonode-armp-report.txt`.
+
+Times are seconds after the start of the run, when gpu2 gets its label and its taint:
+
+| Event | p-1 | p-2 | control |
+|---|---|---|---|
+| The fetch ends | 133 | 134 | 133 |
+| The pull ends (the kubelet's `Pulled` Event) | 263 | 263 | 393, after the mount |
+| The taint goes | 318 | 318 | 133 |
+| The replica is Ready | **454** | **425** | **526** |
+
+| Mark | p-1 | p-2 | Result |
+|---|---|---|---|
+| The replica's `image-pull` phase is 0 s | 0 s | 0 s | met |
+| The taint goes within 5 s of the later of the fetch's end and the pull's end | 55.1 s | 54.9 s | **missed** |
+| The replica is Ready within 110 s of that | 191 s | 162 s | **missed** |
+
+A new node was Ready 72 and 101 s sooner than in the control, which is one run. Two of the three marks are missed, for two separate reasons.
+
+- **The taint waited for a container that had already ended.** The pull reader ran for 0.4 s and ended at 263 s. containerd then needed 51.9 s in p-1 and 52.4 s in p-2 to clean up the ended container: its calls to delete the task timed out and were retried. The kubelet reported the end only after that, and the agent and the controller acted on the report within 2 s. gpu2's containerd log and journal show this (`results/twonode-journal-gpu2/extract.txt`). They do not show what blocked the cleanup. There is no kernel, I/O or hung-task message in either gap. The write-back of the unpacked image to the root volume is a guess.
+- **The API knew earlier that the image was there.** The kubelet had reported the reader as running at 263 s, and a container starts only once its image volume is mounted. An agent that takes a started reader as the end of the pull would not wait for the cleanup.
+- **The weights were not in RAM when the pod mounted them.** 0.37 and 0.39 GB of 15.24 GB were resident at the mount. The pull is not the reason: in the control, which mounted 0.4 s after the fetch and before any pull, it was 0.42 GB. A fetch does not leave the weights in RAM, so the read at mount starts from the disk.
+- **The weights reader has no margin.** In p-1 the engine asked for its first shard 41 s after the pod was scheduled, about 8 s before the reader ended, and the weight load took 50.3 s. In p-2 it asked after 47 s, about 1 s after the reader ended, and the load took 15.4 s. With the weights in RAM it takes 1.7 s. When the reader ended, 12.2 and 13.9 GB were resident, not all 15.24 GB.
+- **A fresh pull leaves the image's files warm.** `runtime-import` took 9.9 s in both runs, against 25.4 s from a cold disk. IW0 expected this and had not timed it.
+
+Without the 52 s of cleanup, p-2 would have been Ready 107 s after the pull and p-1 136 s after it, so the last mark would still be met in one run of two (inferred).
+
 ## Why the local disk lost to S3
 
 - **The NVMe is slow on this instance.** A direct check with `dd` and the page cache dropped read the NVMe at **354 MB/s**. `fio` with direct I/O and a 32-deep queue confirms it as a device cap: 345 MB/s with 1 job, 328 MB/s with 4. Reading 4 files in parallel gave about the same (0.33 GB/s). Arms c and d hit exactly that limit: 15.2 GB / 45.3 s = 336 MB/s. The loader makes no difference, since arm d loads at the same speed as arm c.
@@ -258,6 +287,6 @@ Settled by arms f, g, and h in [decisions/0001](decisions/0001-warm-the-start-pa
 ## Not measured yet
 
 - **g6 / L4.** No capacity on the day.
-- **Larger models (30B+).** At larger sizes download time grows, while compile and init stay roughly fixed.
+- **Larger models (30B+).** At larger sizes download time grows, while compile and init stay roughly fixed. `hack/baseline/size-arms.sh` measures 7B and 32B on a g7e.4xlarge. It has not run: on 23 Dec AWS had no such instance free in us-east-1a or us-east-1c.
 - **Image pull.** The vLLM image (9.3 GiB) pulled from Docker Hub in **301 s** on a fresh node. That is more than any phase above. It happens once per node, but it matters for autoscaling.
 - **Hugging Face with a token.** All runs here were unauthenticated.
