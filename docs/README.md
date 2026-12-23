@@ -70,6 +70,7 @@ Then read [CONTRIBUTING.md](../CONTRIBUTING.md) for the workflow and the checks,
 | [Decision 0002](decisions/0002-origin-direct-by-default.md) | Why nodes fetch from Hugging Face by default, and when the mirror helps |
 | [Decision 0003](decisions/0003-compile-cache.md) | The compile cache: a private volume per pod, captured by the agent before the pod takes traffic |
 | [Decision 0004](decisions/0004-image-warming.md) | Image warming: an image is pulled when its cache is placed. The pull is built, off by default, and not measured on a GPU. The GPU probe dropped the second half, reading image files at mount |
+| [Decision 0005](decisions/0005-rollouts-and-disk-cleanup.md) | Rollouts and disk cleanup: a new revision is a new ModelCache, nothing is evicted, and a full node refuses the newcomer and says so. Proposed, not built |
 | [Plan](PLAN.md) | The phases and the order in which the parts were built |
 
 ## What is built
