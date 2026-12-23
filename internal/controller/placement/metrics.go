@@ -18,10 +18,10 @@ const scrapeTimeout = 5 * time.Second
 
 var (
 	nodesDesc = prometheus.NewDesc("modelwarm_cache_nodes",
-		"Nodes a ModelCache targets, by the phase of the model there. Pending includes nodes waiting for their wave.",
+		"Nodes a ModelCache targets, by the phase of the model there. Pending includes nodes waiting for their wave. NoRoom is the matching nodes with no room for the model, which it does not target.",
 		[]string{"namespace", "cache", "phase"}, nil)
 	timeToReadyDesc = prometheus.NewDesc("modelwarm_cache_time_to_ready_seconds",
-		"Time from the creation of a ModelCache until every node it targeted first held the model.",
+		"Time from the creation of a ModelCache until it was first Ready: every node it targeted held the model, and no matching node lacked room for it.",
 		[]string{"namespace", "cache"}, nil)
 )
 
@@ -50,13 +50,14 @@ func (c Collector) Collect(ch chan<- prometheus.Metric) {
 	}
 	for _, mc := range caches.Items {
 		n := mc.Status.Nodes
-		for phase, v := range map[v1alpha1.RevisionPhase]int32{
-			v1alpha1.PhasePending:  n.Desired - n.Ready - n.Fetching - n.Failed,
-			v1alpha1.PhaseFetching: n.Fetching,
-			v1alpha1.PhaseReady:    n.Ready,
-			v1alpha1.PhaseFailed:   n.Failed,
+		for phase, v := range map[string]int32{
+			string(v1alpha1.PhasePending):  n.Desired - n.Ready - n.Fetching - n.Failed,
+			string(v1alpha1.PhaseFetching): n.Fetching,
+			string(v1alpha1.PhaseReady):    n.Ready,
+			string(v1alpha1.PhaseFailed):   n.Failed,
+			ReasonNoRoom:                   n.NoRoom,
 		} {
-			ch <- prometheus.MustNewConstMetric(nodesDesc, prometheus.GaugeValue, float64(v), mc.Namespace, mc.Name, string(phase))
+			ch <- prometheus.MustNewConstMetric(nodesDesc, prometheus.GaugeValue, float64(v), mc.Namespace, mc.Name, phase)
 		}
 		if at := mc.Status.ReadyAt; at != nil {
 			ch <- prometheus.MustNewConstMetric(timeToReadyDesc, prometheus.GaugeValue,

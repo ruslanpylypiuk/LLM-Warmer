@@ -168,7 +168,7 @@ type summary struct {
 	Specs    map[string]string // node: its revisions, comma-separated
 	Labels   map[string]string // node: its ready-label revisions, comma-separated
 	Untaint  []string
-	Statuses map[string]string // ns/name: "desired/ready/fetching/failed Ready=<status>/<reason>"
+	Statuses map[string]string // ns/name: "desired/ready/fetching/failed[ noRoom=<n>] Ready=<status>/<reason>"
 }
 
 func summarize(ch Changes) summary {
@@ -189,7 +189,11 @@ func summarize(ch Changes) summary {
 	}
 	for _, st := range ch.Statuses {
 		n := st.Nodes
-		s.Statuses[st.Namespace+"/"+st.Name] = fmt.Sprintf("%d/%d/%d/%d Ready=%s/%s", n.Desired, n.Ready, n.Fetching, n.Failed, st.Ready.Status, st.Ready.Reason)
+		noRoom := ""
+		if n.NoRoom > 0 {
+			noRoom = fmt.Sprintf(" noRoom=%d", n.NoRoom)
+		}
+		s.Statuses[st.Namespace+"/"+st.Name] = fmt.Sprintf("%d/%d/%d/%d%s Ready=%s/%s", n.Desired, n.Ready, n.Fetching, n.Failed, noRoom, st.Ready.Status, st.Ready.Reason)
 	}
 	return s
 }
@@ -225,7 +229,7 @@ func TestPlan(t *testing.T) {
 			},
 		},
 		{
-			name: "with no disk reserve, a node without room is skipped, and unknown free space counts as room",
+			name: "with no disk reserve, a node without room is skipped and counted, and unknown free space counts as room",
 			w: world{
 				nodes:  []corev1.Node{node("full", gpu), node("roomy", gpu), node("unreported", gpu), node("new", gpu)},
 				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
@@ -234,7 +238,7 @@ func TestPlan(t *testing.T) {
 			},
 			want: summary{
 				Specs:    map[string]string{"new": "r1", "roomy": "r1", "unreported": "r1"},
-				Statuses: map[string]string{"team-a/qwen": "3/0/0/0 Ready=False/Warming"},
+				Statuses: map[string]string{"team-a/qwen": "3/0/0/0 noRoom=1 Ready=False/Warming"},
 			},
 		},
 		{
@@ -250,7 +254,7 @@ func TestPlan(t *testing.T) {
 				Specs: map[string]string{},
 				Statuses: map[string]string{
 					"team-a/big":  "1/0/1/0 Ready=False/Warming",
-					"team-a/next": "0/0/0/0 Ready=False/NoNodes",
+					"team-a/next": "0/0/0/0 noRoom=1 Ready=False/NoRoom",
 				},
 			},
 		},
@@ -297,7 +301,7 @@ func TestPlan(t *testing.T) {
 			},
 			want: summary{
 				Specs:    map[string]string{"enough": "r1"},
-				Statuses: map[string]string{"team-a/qwen": "1/0/0/0 Ready=False/Warming"},
+				Statuses: map[string]string{"team-a/qwen": "1/0/0/0 noRoom=2 Ready=False/Warming"},
 			},
 		},
 		{
@@ -313,7 +317,55 @@ func TestPlan(t *testing.T) {
 				Specs: map[string]string{},
 				Statuses: map[string]string{
 					"team-a/qwen": "1/1/0/0 Ready=True/Ready",
-					"team-a/next": "0/0/0/0 Ready=False/NoNodes",
+					"team-a/next": "0/0/0/0 noRoom=1 Ready=False/NoRoom",
+				},
+			},
+		},
+		{
+			name: "a node without room keeps a cache whose other nodes are all Ready from Ready",
+			w: world{
+				nodes:  []corev1.Node{node("a", labelled(gpu, "r1")), node("full", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", 10*gb)},
+				ncs:    []v1alpha1.NodeCache{nodeCache("a", 100*gb, ready("r1")), nodeCache("full", 9*gb)},
+			},
+			want: summary{
+				Specs:    map[string]string{},
+				Statuses: map[string]string{"team-a/qwen": "1/1/0/0 noRoom=1 Ready=False/NoRoom"},
+			},
+		},
+		{
+			name: "a node without room beside a failed one leaves the cache Warming, and only nodes that could take a revision count as without room",
+			w: world{
+				nodes: []corev1.Node{
+					node("a", labelled(gpu, "r1")), node("failed", gpu), node("full", gpu),
+					unready(node("full-unready", gpu), corev1.ConditionFalse), cordoned(node("full-cordoned", gpu)),
+				},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", 10*gb)},
+				ncs: []v1alpha1.NodeCache{
+					nodeCache("a", 100*gb, ready("r1")), nodeCache("failed", 100*gb, failed("r1")), nodeCache("full", 0),
+					nodeCache("full-unready", 0), nodeCache("full-cordoned", 0),
+				},
+			},
+			want: summary{
+				Specs:    map[string]string{},
+				Statuses: map[string]string{"team-a/qwen": "2/1/0/1 noRoom=1 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "two caches of one revision share its room, so the second does not count a node the first placed it on",
+			w: world{
+				nodes:  []corev1.Node{node("a", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu), cache("team-b", "qwen", "r1", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", 10*gb, "team-a", "team-b")},
+				ncs:    []v1alpha1.NodeCache{nodeCache("a", 10*gb)},
+			},
+			want: summary{
+				Specs: map[string]string{"a": "r1"},
+				Statuses: map[string]string{
+					"team-a/qwen": "1/0/0/0 Ready=False/Warming",
+					"team-b/qwen": "1/0/0/0 Ready=False/Warming",
 				},
 			},
 		},
@@ -1103,6 +1155,76 @@ func TestWarmPolicyReachesNodeCache(t *testing.T) {
 	w.caches[0].Spec.Warm = none
 	if got := warmOf(w.plan()); !maps.Equal(got, map[string]v1alpha1.WarmPolicy{"a/r1": none}) {
 		t.Errorf("after warm: None, warm = %v, want a/r1 None", got)
+	}
+}
+
+// A node without room keeps the cache from Ready, which says so and how many, and does not set readyAt. The cache
+// is Ready once room returns on every such node and they hold the revision. Plans over the same input write nothing.
+func TestANodeWithoutRoomHoldsReadyUntilRoomReturns(t *testing.T) {
+	w := world{
+		nodes:  []corev1.Node{node("a", gpu), node("b", gpu), node("c", gpu)},
+		caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+		revs:   []v1alpha1.ModelRevision{revision("r1", 10*gb)},
+		ncs:    []v1alpha1.NodeCache{nodeCache("b", 5*gb), nodeCache("c", 5*gb)},
+	}
+	now := t0
+	step := func(when, want, wantMsg string) {
+		t.Helper()
+		now = now.Add(time.Minute)
+		ch := w.reconcile(t, now)
+		if got := summarize(ch).Statuses["team-a/qwen"]; got != want {
+			t.Errorf("%s: status %q, want %q", when, got, want)
+		}
+		if wantMsg != "" && ch.Statuses[0].Ready.Message != wantMsg {
+			t.Errorf("%s: message %q, want %q", when, ch.Statuses[0].Ready.Message, wantMsg)
+		}
+	}
+
+	step("a placed, b and c full", "1/0/0/0 noRoom=2 Ready=False/Warming", "")
+	w.report("a", ready("r1"))
+	step("a ready", "1/1/0/0 noRoom=2 Ready=False/NoRoom",
+		"1 of 1 nodes ready, and 2 matching nodes have no room for 10737418240 bytes above the disk reserve, or for a 65th revision")
+	if ch := w.reconcile(t, now.Add(time.Minute)); len(ch.Statuses) != 0 || len(ch.NodeCaches) != 0 {
+		t.Errorf("the same input again got statuses %+v and NodeCaches %+v, want none", ch.Statuses, ch.NodeCaches)
+	}
+	if at := w.caches[0].Status.ReadyAt; at != nil {
+		t.Errorf("readyAt = %v while two nodes have no room, want none", at)
+	}
+
+	w.report("b")
+	step("room on b", "2/1/0/0 noRoom=1 Ready=False/Warming", "")
+	w.report("b", ready("r1"))
+	step("b ready", "2/2/0/0 noRoom=1 Ready=False/NoRoom",
+		"2 of 2 nodes ready, and 1 matching node has no room for 10737418240 bytes above the disk reserve, or for a 65th revision")
+
+	w.report("c")
+	step("room on c", "3/2/0/0 Ready=False/Warming", "")
+	w.report("c", ready("r1"))
+	step("c ready", "3/3/0/0 Ready=True/Ready", "")
+	if at := w.caches[0].Status.ReadyAt; at == nil || !at.Time.Equal(now) {
+		t.Errorf("readyAt = %v, want %v", at, now)
+	}
+}
+
+// A node that lists MaxRevisionsPerNode revisions has no room for one more, whatever its disk says.
+func TestANodeWithTheMostRevisionsHasNoRoom(t *testing.T) {
+	w := world{nodes: []corev1.Node{node("a", gpu)}}
+	var hs []held
+	for i := range MaxRevisionsPerNode {
+		r := fmt.Sprintf("r%02d", i)
+		w.caches = append(w.caches, cache("team-a", r, r, 1, gpu))
+		w.revs = append(w.revs, revision(r, gb))
+		hs = append(hs, ready(r))
+	}
+	w.ncs = []v1alpha1.NodeCache{nodeCache("a", 900*gb, hs...)}
+	w.caches = append(w.caches, cache("team-a", "next", "next", 1, gpu))
+	w.revs = append(w.revs, revision("next", gb))
+	s := summarize(w.plan())
+	if got := s.Statuses["team-a/next"]; got != "0/0/0/0 noRoom=1 Ready=False/NoRoom" {
+		t.Errorf("next = %q, want no room on a", got)
+	}
+	if got := s.Statuses["team-a/r00"]; got != "1/1/0/0 Ready=True/Ready" {
+		t.Errorf("r00 = %q, want Ready", got)
 	}
 }
 

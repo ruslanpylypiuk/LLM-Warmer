@@ -279,6 +279,13 @@ spec:
                   fetching:
                     format: int32
                     type: integer
+                  noRoom:
+                    description: |-
+                      NoRoom is the nodes the cache would target that cannot take its revision: they match the selector, could take
+                      a revision, do not hold this one, and have no room for it above the disk reserve or already list 64 revisions.
+                      They are not in Desired.
+                    format: int32
+                    type: integer
                   ready:
                     format: int32
                     type: integer
@@ -292,8 +299,8 @@ spec:
                 format: int64
                 type: integer
               readyAt:
-                description: ReadyAt is when every targeted node first held the model.
-                  It stays when the Ready condition later changes.
+                description: ReadyAt is when the Ready condition first turned True.
+                  It stays when the condition later changes.
                 format: date-time
                 type: string
               resolvedRevision:

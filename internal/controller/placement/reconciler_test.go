@@ -334,21 +334,52 @@ func TestReconcileWritesOriginAndCredentials(t *testing.T) {
 }
 
 // The reconciler leaves DiskReservePercent of each node's store free: 100 GB free of 1000 is inside a 20% reserve.
+// A node with no room above the reserve is counted in noRoom, and the field leaves the stored status once room returns.
 func TestReconcileLeavesTheDiskReserve(t *testing.T) {
 	n := node("g1", gpu)
 	c := cache("team-a", "qwen", "r1", 4, gpu)
 	rev := revision("r1", 10*gb, "team-a")
 	nc := nodeCache("g1", 100*gb)
 	e := newEnv(t, &n, &c, &rev, &nc)
+	applied := func() map[string]int64 {
+		t.Helper()
+		var body struct {
+			Status struct{ Nodes map[string]int64 } `json:"status"`
+		}
+		if len(e.statusApplies) != 1 {
+			t.Fatalf("%d status applies, want 1", len(e.statusApplies))
+		}
+		if err := json.Unmarshal(e.statusApplies[0], &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.Status.Nodes
+	}
+	reason := func() string {
+		return meta.FindStatusCondition(e.cache("team-a", "qwen").Status.Conditions, ConditionReady).Reason
+	}
+
 	e.r.DiskReservePercent = 20
 	e.reconcile()
 	if names := revisionNames(e.nodeCache("g1")); len(names) != 0 {
 		t.Fatalf("revisions %v inside the reserve, want none", names)
 	}
+	if got, want := applied(), map[string]int64{"desired": 0, "ready": 0, "fetching": 0, "failed": 0, "noRoom": 1}; !maps.Equal(got, want) {
+		t.Errorf("nodes applied = %v, want %v", got, want)
+	}
+	if st := e.cache("team-a", "qwen").Status.Nodes; st != (v1alpha1.NodeCounts{NoRoom: 1}) || reason() != ReasonNoRoom {
+		t.Errorf("nodes = %+v, Ready reason %s; want noRoom 1 and NoRoom", st, reason())
+	}
+
 	e.r.DiskReservePercent = 0
 	e.reconcile()
 	if names := revisionNames(e.nodeCache("g1")); !slices.Equal(names, []string{"r1"}) {
 		t.Errorf("revisions %v with no reserve, want r1", names)
+	}
+	if got, want := applied(), map[string]int64{"desired": 1, "ready": 0, "fetching": 0, "failed": 0}; !maps.Equal(got, want) {
+		t.Errorf("nodes applied = %v, want %v, with no noRoom", got, want)
+	}
+	if st := e.cache("team-a", "qwen").Status.Nodes; st != (v1alpha1.NodeCounts{Desired: 1}) || reason() != ReasonWarming {
+		t.Errorf("nodes = %+v, Ready reason %s; want desired 1, no noRoom, and Warming", st, reason())
 	}
 }
 

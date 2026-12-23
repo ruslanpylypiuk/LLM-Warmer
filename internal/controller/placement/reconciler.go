@@ -209,15 +209,17 @@ func statusApply(s CacheStatus) (runtime.ApplyConfiguration, error) {
 	u.SetKind("ModelCache")
 	u.SetNamespace(s.Namespace)
 	u.SetName(s.Name)
-	st := map[string]any{
-		"nodes": map[string]any{
-			"desired":  int64(s.Nodes.Desired),
-			"ready":    int64(s.Nodes.Ready),
-			"fetching": int64(s.Nodes.Fetching),
-			"failed":   int64(s.Nodes.Failed),
-		},
-		"conditions": conds,
+	nodes := map[string]any{
+		"desired":  int64(s.Nodes.Desired),
+		"ready":    int64(s.Nodes.Ready),
+		"fetching": int64(s.Nodes.Fetching),
+		"failed":   int64(s.Nodes.Failed),
 	}
+	// Left out at 0, so the apply removes it once room returns.
+	if s.Nodes.NoRoom > 0 {
+		nodes["noRoom"] = int64(s.Nodes.NoRoom)
+	}
+	st := map[string]any{"nodes": nodes, "conditions": conds}
 	if s.ReadyAt != nil {
 		st["readyAt"] = s.ReadyAt.ToUnstructured()
 	}

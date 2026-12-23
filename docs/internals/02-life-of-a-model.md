@@ -57,7 +57,7 @@ If the cache uses a token, this reconciler copies it into a Secret named `mw-cre
 Placement is one function, `Plan`, in [internal/controller/placement/plan.go](../../internal/controller/placement/plan.go). It takes every node, cache, revision and `NodeCache`, and returns the changes to make. For `qwen` it works as follows.
 
 1. It selects the nodes that match the cache's `nodeSelector`, whose kubelet is Ready, and that are not cordoned.
-2. It drops the nodes without room. Room is the free space the node will have once every revision already listed for it has finished fetching, minus a reserve of 20% of the disk. A node that has not reported its free space yet counts as having room. A node holds at most 64 revisions.
+2. It drops the nodes without room, and counts them in the cache's `status.nodes.noRoom`. Room is the free space the node will have once every revision already listed for it has finished fetching, minus a reserve of 20% of the disk. A node that has not reported its free space yet counts as having room. A node holds at most 64 revisions.
 3. It gives the revision to at most `rollout.maxConcurrentNodes` nodes at a time. The default is 4. The next nodes follow in name order as earlier ones become Ready. This is a placement wave.
 
 Placement writes its decision into each chosen node's `NodeCache`, as one entry in `spec.revisions`. The entry carries the revision name, the authorized namespaces, whether to warm on mount, the source, and the name of the token Secret if there is one. If the node has no `NodeCache` yet, placement creates it.
@@ -80,7 +80,7 @@ Placement sees the `Ready` phase in the node's status and does three things.
 
 - It labels the node `rev.modelwarm.io/hf-c30245698e321974=ready`. The webhook uses this label to steer pods to nodes that hold the model. A node carries at most 16 of these labels.
 - It removes the warming taint, if the node has it and every cache that targets the node is Ready there.
-- It writes the cache's status: the node counts `desired`, `ready`, `fetching` and `failed`, the condition `Ready`, and `readyAt`. While nodes fetch, the condition is `False` with the reason `Warming`.
+- It writes the cache's status: the node counts `desired`, `ready`, `fetching`, `failed` and, when above 0, `noRoom`, the condition `Ready`, and `readyAt`. While nodes fetch, the condition is `False` with the reason `Warming`. Once they are Ready, it stays `False` with `NoRoom` while some matching node has no room for the revision.
 
 The warming taint is `modelwarm.io/warming:NoSchedule`. The controller never adds it. Your node provisioner adds it when a node joins, for example through Karpenter's `startupTaints`. It keeps pods off the node until the models are there. In the two-node measurement, a new node kept the taint for the 140.9 s of its fetch. The second replica was scheduled one second after the taint was removed and was Ready 99 s later. In a run where the node lost the taint before the cache targeted it, the replica landed on the node while it was still fetching and took 548 s. [The baseline](../baseline.md#two-gpu-nodes-20-dec) has both timelines.
 
@@ -100,7 +100,8 @@ Turning the mirror on or off deletes nothing from the nodes.
 |---|---|
 | `Resolved` is `False` | The condition's reason and message on the `ModelCache` |
 | `Ready` is `False` with `Pending` | The `ModelRevision`: is the namespace authorized, is `origin` or `mirror` set |
-| `Ready` is `False` with `NoNodes` | Node labels against the selector, and `freeBytes` in each `NodeCache` |
+| `Ready` is `False` with `NoNodes` | Node labels against the selector, the nodes' kubelet and cordon, and whether their agent runs |
+| `Ready` is `False` with `NoRoom` | `freeBytes` and `capacityBytes` in the `NodeCache` of each matching node whose spec lacks the revision, against the disk reserve |
 | `Ready` is `False` with `Warming` for long | `status.revisions[].message` in the node's `NodeCache`, then the agent's log |
 
 [Architecture, section 6](../ARCHITECTURE.md#6-failure-modes) is the full failure table.
