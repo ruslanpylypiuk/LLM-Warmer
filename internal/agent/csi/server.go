@@ -118,6 +118,7 @@ type Server struct {
 
 	store   *store.Store
 	nodes   client.Reader
+	api     client.Reader
 	mounter Mounter
 	warmer  Warmer
 	// notify is called after every publish and unpublish, so the agent reports inUse and removes what was kept.
@@ -129,9 +130,11 @@ type Server struct {
 	targets sync.Mutex
 }
 
-// New returns a Server. nodes reads this node's NodeCache, whose spec says which namespaces may mount what.
-func New(st *store.Store, nodes client.Reader, m Mounter, w Warmer, notify func(), cfg Config, log logr.Logger) *Server {
-	return &Server{store: st, nodes: nodes, mounter: m, warmer: w, notify: notify, cfg: cfg, log: log}
+// New returns a Server. nodes reads this node's NodeCache, whose spec says which namespaces may mount what. api reads
+// from the API server, by name, the ModelRevision of a refused mount, which chooses only the refusal's message: a cache
+// would hold every ModelRevision in the cluster.
+func New(st *store.Store, nodes, api client.Reader, m Mounter, w Warmer, notify func(), cfg Config, log logr.Logger) *Server {
+	return &Server{store: st, nodes: nodes, api: api, mounter: m, warmer: w, notify: notify, cfg: cfg, log: log}
 }
 
 // Serve answers on a unix socket until ctx ends.
@@ -270,15 +273,35 @@ func (s *Server) mountLocked(ctx context.Context, rev manifest.RevisionName, ns,
 	}
 }
 
+// authorize lets ns mount rev only if this node's NodeCache spec lists ns for rev. A refused namespace that the
+// revision's ModelRevision lists is told that the revision is not placed here, when the spec does not name it. Any
+// other refused namespace gets one message whatever the revision's state, so it learns nothing about the revision.
 func (s *Server) authorize(ctx context.Context, rev manifest.RevisionName, ns string) error {
 	nc, err := s.nodeCache(ctx)
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(revisionOf(nc, rev).AuthorizedNamespaces, ns) {
-		return status.Errorf(codes.PermissionDenied, "namespace %s may not mount revision %s on node %s", ns, rev, s.cfg.NodeName)
+	r := revisionOf(nc, rev)
+	switch {
+	case slices.Contains(r.AuthorizedNamespaces, ns):
+		return nil
+	case r.Name == "" && s.revisionAuthorizes(ctx, rev, ns):
+		return status.Errorf(codes.FailedPrecondition, "revision %s is not placed on node %s: see the ModelCache's status", rev, s.cfg.NodeName)
 	}
-	return nil
+	return status.Errorf(codes.PermissionDenied, "namespace %s may not mount revision %s on node %s", ns, rev, s.cfg.NodeName)
+}
+
+// revisionAuthorizes reports whether the ModelRevision rev lists ns. A read that fails reads as no, since an error
+// would tell any namespace that rev is not in this node's spec.
+func (s *Server) revisionAuthorizes(ctx context.Context, rev manifest.RevisionName, ns string) bool {
+	var mr v1alpha1.ModelRevision
+	if err := s.api.Get(ctx, client.ObjectKey{Name: rev.String()}, &mr); err != nil {
+		if !apierrors.IsNotFound(err) {
+			s.log.Info("cannot read the ModelRevision of a refused mount", "revision", rev.String(), "err", err.Error())
+		}
+		return false
+	}
+	return slices.Contains(mr.Status.AuthorizedNamespaces, ns)
 }
 
 func (s *Server) nodeCache(ctx context.Context) (*v1alpha1.NodeCache, error) {

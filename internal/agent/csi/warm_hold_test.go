@@ -52,7 +52,7 @@ func TestRemoveRightAfterAPublishFindsTheWarmersHold(t *testing.T) {
 			return nil
 		})
 	}
-	e.srv = New(e.st, e.nodes, e.kernel, w, afterUnlock, Config{NodeName: node, StoreDir: e.root, KubeletDir: e.kubelet, Version: "test"}, logr.Discard())
+	e.srv = New(e.st, e.nodes, e.nodes, e.kernel, w, afterUnlock, Config{NodeName: node, StoreDir: e.root, KubeletDir: e.kubelet, Version: "test"}, logr.Discard())
 	if _, err := e.srv.NodePublishVolume(t.Context(), e.publishReq("hf-a", "team-a", "pod-1")); err != nil {
 		t.Fatal(err)
 	}

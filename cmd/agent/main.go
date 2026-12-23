@@ -203,7 +203,7 @@ func run(o options) error {
 		pulls = warm.NewPuller(mgr.GetClient(), mgr.GetAPIReader(), warmCfg, o.pullDeadline)
 	}
 	gpu := func() (*v1alpha1.NodeGPU, error) { return nvidia.Read(nvidia.Dir) }
-	plugin := csi.New(st, mgr.GetClient(), csi.Kernel{}, warmer, func() { r.Wake() },
+	plugin := csi.New(st, mgr.GetClient(), mgr.GetAPIReader(), csi.Kernel{}, warmer, func() { r.Wake() },
 		csi.Config{NodeName: o.nodeName, StoreDir: o.storeDir, KubeletDir: o.kubeletDir, CompileVolumeBytes: o.compileVolumeBytes,
 			Trees: trees, GPU: gpu, Version: version},
 		ctrl.Log.WithName("csi"))
