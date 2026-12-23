@@ -1,0 +1,460 @@
+2026-12-23T13:51:32.285907597Z (APIServer pid=1) INFO 12-23 13:51:32 [startup.py:38] 
+2026-12-23T13:51:32.285951498Z (APIServer pid=1) INFO 12-23 13:51:32 [startup.py:38]        █     █     █▄   ▄█
+2026-12-23T13:51:32.285955868Z (APIServer pid=1) INFO 12-23 13:51:32 [startup.py:38]  ▄▄ ▄█ █     █     █ ▀▄▀ █  version 0.35.0
+2026-12-23T13:51:32.285958138Z (APIServer pid=1) INFO 12-23 13:51:32 [startup.py:38]   █▄█▀ █     █     █     █  model   /models/qwen
+2026-12-23T13:51:32.285960218Z (APIServer pid=1) INFO 12-23 13:51:32 [startup.py:38]    ▀▀  ▀▀▀▀▀ ▀▀▀▀▀ ▀     ▀
+2026-12-23T13:51:32.285962068Z (APIServer pid=1) INFO 12-23 13:51:32 [startup.py:38] 
+2026-12-23T13:51:32.292468725Z (APIServer pid=1) INFO 12-23 13:51:32 [startup.py:96] non-default args: {'model_tag': '/models/qwen', 'model': '/models/qwen', 'max_model_len': 8192, 'served_model_name': ['qwen'], 'gpu_memory_utilization': 0.9}
+2026-12-23T13:51:44.394917870Z (APIServer pid=1) INFO 12-23 13:51:44 [model.py:788] Resolved architecture: Qwen2ForCausalLM
+2026-12-23T13:51:44.395363279Z (APIServer pid=1) INFO 12-23 13:51:44 [model.py:2434] Using max model len 8192
+2026-12-23T13:51:46.018937994Z (APIServer pid=1) INFO 12-23 13:51:46 [kernel.py:601] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'], gelu_and_mul_sparse=['triton', 'native'], rotary_embedding=['native'], rotary_embedding_query_only=['native'])
+2026-12-23T13:51:51.185675906Z (APIServer pid=1) INFO 12-23 13:51:51 [numa_utils.py:575] Automatic NUMA binding unavailable on this host; starting unbound. Enable debug logging for the skip reason.
+2026-12-23T13:51:58.380001256Z (EngineCore pid=109) INFO 12-23 13:51:58 [core.py:156] Initializing a V1 LLM engine (v0.35.0) with config: model='/models/qwen', speculative_config=None, tokenizer='/models/qwen', skip_tokenizer_init=False, tokenizer_mode=auto, revision=None, tokenizer_revision=None, trust_remote_code=False, dtype=torch.bfloat16, max_seq_len=8192, download_dir=None, load_format=auto, tensor_parallel_size=1, pipeline_parallel_size=1, data_parallel_size=1, decode_context_parallel_size=1, dcp_comm_backend=ag_rs, disable_custom_all_reduce=False, quantization=None, quantization_config=None, enforce_eager=False, aux_output_config=AuxOutputConfig(enable_return_routed_experts=False, max_bytes=None), kv_cache_dtype=auto, device_config=cuda, structured_outputs_config=StructuredOutputsConfig(backend='auto', disable_any_whitespace=False, disable_additional_properties=False, reasoning_parser='', reasoning_parser_plugin='', enable_in_reasoning=False), observability_config=ObservabilityConfig(show_hidden_metrics_for_version=None, otlp_traces_endpoint=None, collect_detailed_traces=None, per_request_spec_decode_metrics='none', kv_cache_metrics=False, kv_cache_metrics_sample=0.01, custom_histogram_buckets=None, cudagraph_metrics=False, enable_layerwise_nvtx_tracing=False, enable_mfu_metrics=False, enable_mm_processor_stats=False, enable_logging_iteration_details=False, jit_monitor_mode='warn', jit_monitor_verbose=False), seed=0, served_model_name=qwen, enable_prefix_caching=True, enable_chunked_prefill=True, pooler_config=None, compilation_config={'mode': <CompilationMode.VLLM_COMPILE: 3>, 'debug_dump_path': None, 'cache_dir': '', 'compile_cache_save_format': 'binary', 'backend': 'inductor', 'custom_ops': ['none'], 'ir_enable_torch_wrap': True, 'splitting_ops': ['vllm::unified_attention_with_output', 'vllm::unified_mla_attention_with_output', 'vllm::mamba_mixer2', 'vllm::short_conv', 'vllm::zaya_cca', 'vllm::qwen4_exp_ple_short_conv', 'vllm::qwen4_exp_qsa_with_output', 'vllm::qwen4_exp_qsa_prepare_with_output', 'vllm::linear_attention', 'vllm::qwen_gdn_attention_core', 'vllm::qwen_gdn_attention_core_fused_norm_packed', 'vllm::qwen_gdn_attention_core_fused_norm_rocm', 'vllm::gdn_attention_core_xpu', 'vllm::olmo_hybrid_gdn_full_forward', 'vllm::nemotron_shortcut_gdp', 'vllm::nemotron_shortcut_sdsa_indexer', 'vllm::sparse_attn_indexer', 'vllm::rocm_aiter_sparse_attn_indexer', 'vllm::deepseek_v4_attention', 'vllm::hpc_rope_norm_forward', 'vllm::step5_csa_attention', 'vllm::unified_kv_cache_update', 'vllm::unified_mla_kv_cache_update'], 'compile_mm_encoder': False, 'cudagraph_mm_encoder': False, 'encoder_cudagraph_token_budgets': [], 'encoder_cudagraph_max_token_budget': 5120, 'encoder_cudagraph_max_vision_items_per_batch': 0, 'encoder_cudagraph_max_frames_per_batch': None, 'cudagraph_decoder_replay': True, 'decoder_replay_cudagraph_capture_sizes': [], 'decoder_replay_trim_threshold': 768, 'compile_sizes': [], 'compile_ranges_endpoints': [2048], 'inductor_compile_config': {'enable_auto_functionalized_v2': False, 'combo_kernels': True, 'benchmark_combo_kernel': True}, 'inductor_passes': {}, 'cudagraph_mode': <CUDAGraphMode.FULL_AND_PIECEWISE: (2, 1)>, 'use_breakable_cudagraph': False, 'cudagraph_num_of_warmups': 1, 'cudagraph_capture_sizes': [1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 256, 272, 288, 304, 320, 336, 352, 368, 384, 400, 416, 432, 448, 464, 480, 496, 512], 'prefill_cudagraph_capture_token_sizes': [1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 256, 272, 288, 304, 320, 336, 352, 368, 384, 400, 416, 432, 448, 464, 480, 496, 512], 'max_prefill_cudagraph_capture_tokens': 512, 'decode_cudagraph_capture_request_sizes': [1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 256], 'max_decode_cudagraph_capture_requests': 256, 'max_decode_cudagraph_capture_tokens': None, 'cudagraph_copy_inputs': False, 'cudagraph_specialize_lora': True, 'use_inductor_graph_partition': False, 'pass_config': {'fuse_norm_quant': False, 'fuse_act_quant': False, 'fuse_attn_quant': False, 'fuse_allreduce_rms': False, 'enable_qk_norm_rope_fusion': False, 'fuse_rope_kvcache_cat_mla': False, 'fuse_act_padding': False, 'fuse_qk_norm_rope_kvcache': False}, 'max_cudagraph_capture_size': 512, 'dynamic_shapes_config': {'type': <DynamicShapesType.BACKED: 'backed'>, 'evaluate_guards': False, 'assume_32_bit_indexing': False}, 'local_cache_dir': None, 'fast_moe_cold_start': False, 'static_all_moe_layers': []}, kernel_config=KernelConfig(ir_op_priority=IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'], gelu_and_mul_sparse=['triton', 'native'], rotary_embedding=['native'], rotary_embedding_query_only=['native']), enable_flashinfer_autotune=True, enable_flashinfer_mm_encoder_autotune=False, enable_rocm_segmented_attn_autotune=False, enable_rocm_aiter_gemm_warmup=False, enable_cutedsl_warmup=True, enable_jit_warmup=True, monokernel=False, moe_backend='auto', step5_attention_backend='native', sparse_indexer_topk_backend='auto', flashinfer_sparse_mla_kernel='auto', linear_backend='auto', linear_backend_per_quant=None, rdna_hybrid_w4a16_prefill_dequant='disable', b12x_moe_uncompressed_scales=False)
+2026-12-23T13:52:00.249328503Z (EngineCore pid=109) INFO 12-23 13:52:00 [parallel_state.py:1981] world_size=1 rank=0 local_rank=0 distributed_init_method=file:///tmp/vllm_dist_7adf5f6f8ef548e49227c1f69e6f600e backend=nccl
+2026-12-23T13:52:00.339789954Z (EngineCore pid=109) INFO 12-23 13:52:00 [parallel_state.py:2461] rank 0 in world size 1 is assigned as DP rank 0, PP rank 0, PCP rank 0, TP rank 0, ETP rank 0, EP rank N/A, EPLB rank N/A
+2026-12-23T13:52:01.067971690Z (EngineCore pid=109) INFO 12-23 13:52:01 [cuda.py:240] NVIDIA Confidential Computing not detected via NVML
+2026-12-23T13:52:01.097649422Z (EngineCore pid=109) INFO 12-23 13:52:01 [model_runner.py:421] Loading model from scratch...
+2026-12-23T13:52:01.460544616Z (EngineCore pid=109) INFO 12-23 13:52:01 [base.py:189] Using Transformers modeling backend.
+2026-12-23T13:52:03.637159130Z (EngineCore pid=109) INFO 12-23 13:52:03 [base.py:789] Fused: q_proj + k_proj + v_proj (self_attn: Qwen2Attention) -> qkv_proj (QKVParallelLinear)
+2026-12-23T13:52:03.637197140Z (EngineCore pid=109) INFO 12-23 13:52:03 [base.py:789] Found: self_attn (Qwen2Attention) -> attention interface
+2026-12-23T13:52:03.639211020Z (EngineCore pid=109) INFO 12-23 13:52:03 [base.py:789] Fused: gate_proj + up_proj (mlp: Qwen2MLP) -> gate_up_proj (MergedColumnParallelLinear)
+2026-12-23T13:52:03.639521046Z (EngineCore pid=109) INFO 12-23 13:52:03 [base.py:789] Fused: input_layernorm (Qwen2RMSNorm) -> RMSNorm (CustomOp)
+2026-12-23T13:52:03.639731130Z (EngineCore pid=109) INFO 12-23 13:52:03 [base.py:789] Fused: post_attention_layernorm (Qwen2RMSNorm) -> RMSNorm (CustomOp)
+2026-12-23T13:52:03.685610798Z (EngineCore pid=109) INFO 12-23 13:52:03 [base.py:789] Fused: norm (Qwen2RMSNorm) -> RMSNorm (CustomOp)
+2026-12-23T13:52:03.756025477Z (EngineCore pid=109) INFO 12-23 13:52:03 [flash_attn.py:1201] Using FlashAttention version 2
+2026-12-23T13:52:03.858186497Z (EngineCore pid=109) INFO 12-23 13:52:03 [base_loader.py:149] Initializing model took 2.759727 seconds
+2026-12-23T13:52:03.861879319Z (EngineCore pid=109) INFO 12-23 13:52:03 [weight_utils.py:1090] Filesystem type for checkpoints: EXT4. Checkpoint size: 14.19 GiB. Available RAM: 27.01 GiB.
+2026-12-23T13:52:03.861904820Z (EngineCore pid=109) INFO 12-23 13:52:03 [weight_utils.py:1113] Auto-prefetch is disabled because the filesystem (EXT4) is not a recognized network FS (NFS/Lustre). If you want to force prefetching, start vLLM with --safetensors-load-strategy=prefetch.
+2026-12-23T13:52:03.862526902Z Loading safetensors checkpoint shards:   0% Completed | 0/4 [00:00<?, ?it/s]
+2026-12-23T13:52:04.201055429Z Loading safetensors checkpoint shards:  25% Completed | 1/4 [00:00<00:01,  2.96it/s]
+2026-12-23T13:52:04.549404859Z Loading safetensors checkpoint shards:  50% Completed | 2/4 [00:00<00:00,  2.91it/s]
+2026-12-23T13:52:04.933927988Z Loading safetensors checkpoint shards:  75% Completed | 3/4 [00:01<00:00,  2.76it/s]
+2026-12-23T13:52:05.247175370Z Loading safetensors checkpoint shards: 100% Completed | 4/4 [00:01<00:00,  2.91it/s]
+2026-12-23T13:52:05.247198141Z Loading safetensors checkpoint shards: 100% Completed | 4/4 [00:01<00:00,  2.89it/s]
+2026-12-23T13:52:05.247200081Z 
+2026-12-23T13:52:05.263040101Z (EngineCore pid=109) INFO 12-23 13:52:05 [default_loader.py:572] Loading weights took 1.40 seconds
+2026-12-23T13:52:05.424692036Z (EngineCore pid=109) INFO 12-23 13:52:05 [utils.py:415] Backends selected for TransformersForCausalLM (/models/qwen):
+2026-12-23T13:52:05.424711146Z (EngineCore pid=109) INFO 12-23 13:52:05 [utils.py:415]   layer     | count | backend                  | modules
+2026-12-23T13:52:05.424713576Z (EngineCore pid=109) INFO 12-23 13:52:05 [utils.py:415]   attention |    28 | FLASH_ATTN               | model.layers.[0-27].self_attn.attn
+2026-12-23T13:52:05.424715936Z (EngineCore pid=109) INFO 12-23 13:52:05 [utils.py:415]   linear    |   114 | unquantized [w=bfloat16] | model.embed_tokens, model.layers.[0-27].self_attn.{o_proj,qkv_proj}, model.layers.[0-27].mlp.{down_proj,gate_up_proj}, lm_head
+2026-12-23T13:52:05.563498843Z (EngineCore pid=109) INFO 12-23 13:52:05 [model_runner.py:461] Model loading took 14.28 GiB memory and 4.466069 seconds
+2026-12-23T13:52:05.590900790Z (EngineCore pid=109) INFO 12-23 13:52:05 [topk_topp_sampler.py:119] Using FlashInfer for top-p & top-k sampling.
+2026-12-23T13:52:05.591059873Z (EngineCore pid=109) INFO 12-23 13:52:05 [torch_utils.py:302] Reducing Torch threads from 4 to 1 for serving. Set OMP_NUM_THREADS in the external environment to override.
+2026-12-23T13:52:05.602570448Z (EngineCore pid=109) INFO 12-23 13:52:05 [utils.py:428] Using LBNHC KV cache layout.
+2026-12-23T13:52:05.718914136Z (EngineCore pid=109) INFO 12-23 13:52:05 [monitor.py:40] [backbone] Starting torch.compile
+2026-12-23T13:52:18.809226876Z (EngineCore pid=109) INFO 12-23 13:52:18 [backends.py:1065] [backbone] Using cache directory: /var/cache/cc0/vllm/torch_compile_cache/4b32bde3a8/rank_0_0/backbone for vLLM's torch.compile
+2026-12-23T13:52:18.813202404Z (EngineCore pid=109) INFO 12-23 13:52:18 [backends.py:1122] [backbone] Dynamo bytecode transform time: 13.09 s
+2026-12-23T13:52:26.798682326Z (EngineCore pid=109) INFO 12-23 13:52:26 [backends.py:378] [backbone] Compiling a graph for compile range (1, 2048) takes 7.89 s
+2026-12-23T13:52:27.683547489Z (EngineCore pid=109) INFO 12-23 13:52:27 [monitor.py:62] [backbone] torch.compile and initial profiling/warmup run together took 21.96 s in total
+2026-12-23T13:52:30.632440739Z (EngineCore pid=109) INFO 12-23 13:52:30 [gpu_worker.py:866] Available KV cache memory: 4.37 GiB
+2026-12-23T13:52:30.671783351Z (EngineCore pid=109) INFO 12-23 13:52:30 [kernel_warmup.py:298] JIT kernel warmup starting.
+2026-12-23T13:52:30.671809022Z (EngineCore pid=109) INFO 12-23 13:52:30 [kernel_warmup.py:308] JIT kernel warmup finished in 0.00s.
+2026-12-23T13:52:38.546091039Z Capturing CUDA graphs (PIECEWISE):   0%|          | 0/51 [00:00<?, ?it/s]Capturing CUDA graphs (PIECEWISE):   2%|▏         | 1/51 [00:00<00:10,  4.98it/s]Capturing CUDA graphs (PIECEWISE):   4%|▍         | 2/51 [00:00<00:09,  5.16it/s]Capturing CUDA graphs (PIECEWISE):   6%|▌         | 3/51 [00:00<00:09,  5.23it/s]Capturing CUDA graphs (PIECEWISE):   8%|▊         | 4/51 [00:00<00:08,  5.27it/s]Capturing CUDA graphs (PIECEWISE):  10%|▉         | 5/51 [00:00<00:08,  5.30it/s]Capturing CUDA graphs (PIECEWISE):  12%|█▏        | 6/51 [00:01<00:08,  5.31it/s]Capturing CUDA graphs (PIECEWISE):  14%|█▎        | 7/51 [00:01<00:08,  5.31it/s]Capturing CUDA graphs (PIECEWISE):  16%|█▌        | 8/51 [00:01<00:08,  5.31it/s]Capturing CUDA graphs (PIECEWISE):  18%|█▊        | 9/51 [00:01<00:07,  5.46it/s]Capturing CUDA graphs (PIECEWISE):  20%|█▉        | 10/51 [00:01<00:07,  5.57it/s]Capturing CUDA graphs (PIECEWISE):  22%|██▏       | 11/51 [00:02<00:07,  5.65it/s]Capturing CUDA graphs (PIECEWISE):  24%|██▎       | 12/51 [00:02<00:06,  5.71it/s]Capturing CUDA graphs (PIECEWISE):  25%|██▌       | 13/51 [00:02<00:06,  5.76it/s]Capturing CUDA graphs (PIECEWISE):  27%|██▋       | 14/51 [00:02<00:06,  5.78it/s]Capturing CUDA graphs (PIECEWISE):  29%|██▉       | 15/51 [00:02<00:06,  5.81it/s]Capturing CUDA graphs (PIECEWISE):  31%|███▏      | 16/51 [00:02<00:06,  5.83it/s]Capturing CUDA graphs (PIECEWISE):  33%|███▎      | 17/51 [00:02<00:05,  6.60it/s]Capturing CUDA graphs (PIECEWISE):  35%|███▌      | 18/51 [00:03<00:04,  7.28it/s]Capturing CUDA graphs (PIECEWISE):  37%|███▋      | 19/51 [00:03<00:04,  7.86it/s]Capturing CUDA graphs (PIECEWISE):  39%|███▉      | 20/51 [00:03<00:03,  8.31it/s]Capturing CUDA graphs (PIECEWISE):  41%|████      | 21/51 [00:03<00:03,  8.66it/s]Capturing CUDA graphs (PIECEWISE):  43%|████▎     | 22/51 [00:03<00:03,  8.93it/s]Capturing CUDA graphs (PIECEWISE):  45%|████▌     | 23/51 [00:03<00:03,  9.15it/s]Capturing CUDA graphs (PIECEWISE):  47%|████▋     | 24/51 [00:03<00:02,  9.30it/s]Capturing CUDA graphs (PIECEWISE):  51%|█████     | 26/51 [00:03<00:02, 10.07it/s]Capturing CUDA graphs (PIECEWISE):  55%|█████▍    | 28/51 [00:04<00:02, 10.78it/s]Capturing CUDA graphs (PIECEWISE):  59%|█████▉    | 30/51 [00:04<00:01, 11.24it/s]Capturing CUDA graphs (PIECEWISE):  63%|██████▎   | 32/51 [00:04<00:01, 11.44it/s]Capturing CUDA graphs (PIECEWISE):  67%|██████▋   | 34/51 [00:04<00:01, 12.27it/s]Capturing CUDA graphs (PIECEWISE):  71%|███████   | 36/51 [00:04<00:01, 12.91it/s]Capturing CUDA graphs (PIECEWISE):  75%|███████▍  | 38/51 [00:04<00:00, 13.47it/s]Capturing CUDA graphs (PIECEWISE):  78%|███████▊  | 40/51 [00:04<00:00, 13.74it/s]Capturing CUDA graphs (PIECEWISE):  82%|████████▏ | 42/51 [00:05<00:00, 14.27it/s]Capturing CUDA graphs (PIECEWISE):  86%|████████▋ | 44/51 [00:05<00:00, 14.83it/s]Capturing CUDA graphs (PIECEWISE):  90%|█████████ | 46/51 [00:05<00:00, 15.33it/s]Capturing CUDA graphs (PIECEWISE):  94%|█████████▍| 48/51 [00:05<00:00, 15.57it/s]Capturing CUDA graphs (PIECEWISE):  98%|█████████▊| 50/51 [00:05<00:00, 15.78it/s]Capturing CUDA graphs (PIECEWISE): 100%|██████████| 51/51 [00:05<00:00,  9.07it/s]
+2026-12-23T13:52:40.766734060Z Capturing CUDA graphs (FULL):   0%|          | 0/35 [00:00<?, ?it/s]Capturing CUDA graphs (FULL):   6%|▌         | 2/35 [00:00<00:02, 11.08it/s]Capturing CUDA graphs (FULL):  11%|█▏        | 4/35 [00:00<00:02, 11.11it/s]Capturing CUDA graphs (FULL):  17%|█▋        | 6/35 [00:00<00:02, 11.17it/s]Capturing CUDA graphs (FULL):  23%|██▎       | 8/35 [00:00<00:02, 11.16it/s]Capturing CUDA graphs (FULL):  29%|██▊       | 10/35 [00:00<00:02, 11.86it/s]Capturing CUDA graphs (FULL):  34%|███▍      | 12/35 [00:01<00:01, 12.72it/s]Capturing CUDA graphs (FULL):  40%|████      | 14/35 [00:01<00:01, 13.33it/s]Capturing CUDA graphs (FULL):  46%|████▌     | 16/35 [00:01<00:01, 13.73it/s]Capturing CUDA graphs (FULL):  51%|█████▏    | 18/35 [00:01<00:01, 14.97it/s]Capturing CUDA graphs (FULL):  57%|█████▋    | 20/35 [00:01<00:00, 16.00it/s]Capturing CUDA graphs (FULL):  63%|██████▎   | 22/35 [00:01<00:00, 16.93it/s]Capturing CUDA graphs (FULL):  69%|██████▊   | 24/35 [00:01<00:00, 17.37it/s]Capturing CUDA graphs (FULL):  77%|███████▋  | 27/35 [00:01<00:00, 18.55it/s]Capturing CUDA graphs (FULL):  86%|████████▌ | 30/35 [00:01<00:00, 19.27it/s]Capturing CUDA graphs (FULL):  94%|█████████▍| 33/35 [00:02<00:00, 19.93it/s]Capturing CUDA graphs (FULL): 100%|██████████| 35/35 [00:02<00:00, 15.76it/s]
+2026-12-23T13:52:41.191000580Z (EngineCore pid=109) INFO 12-23 13:52:41 [model_runner.py:1247] Graph capturing finished in 8 secs, took 0.46 GiB
+2026-12-23T13:52:41.191040381Z (EngineCore pid=109) INFO 12-23 13:52:41 [gpu_worker.py:1237] Free memory on device (21.75/22.08 GiB) on startup. Desired GPU memory utilization is (0.9, 19.87 GiB). Actual usage is 14.46 GiB for consumed memory (weights + non-torch), 1.04 GiB for peak activation, and 0.46 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=4042521293` (3.76 GiB) to fit into requested memory, or `--kv-cache-memory=6060748288` (5.64 GiB) to fully utilize gpu memory. Current kv cache memory in use is 4.37 GiB.
+2026-12-23T13:52:47.821719460Z (EngineCore pid=109) INFO 12-23 13:52:47 [jit_monitor.py:87] Kernel JIT monitor activated; monitored JIT compilations during inference will use mode=warn.
+2026-12-23T13:52:48.278066920Z (EngineCore pid=109) INFO 12-23 13:52:48 [extensible_kv_cache.py:710] Memory after warmup: 6.73 GiB free, 0.05 GiB committed to the KV cache, 1.04 GiB kept for transient activations (1.04 GiB allocated at peak, 0.57 GiB of torch reservation growth); 1120 KV cache blocks (3.83 GiB) fit within the requested 19.87 GiB. Torch may reserve up to 17.06 GiB.
+2026-12-23T13:52:48.279738113Z (EngineCore pid=109) INFO 12-23 13:52:48 [kv_cache_utils.py:1218] GPU KV cache size: 71,680 tokens, Maximum concurrency for 8,192 tokens per request: 8.75x
+2026-12-23T13:52:48.289410483Z (EngineCore pid=109) INFO 12-23 13:52:48 [extensible_kv_cache.py:546] Extended KV cache to 1120 blocks (3.83 GiB).
+2026-12-23T13:52:48.291361441Z (EngineCore pid=109) INFO 12-23 13:52:48 [core.py:445] init engine (profile, create kv cache, warmup model) took 42.70 s (compilation: 21.96 s)
+2026-12-23T13:52:48.700817421Z (EngineCore pid=109) INFO 12-23 13:52:48 [kernel.py:601] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'], gelu_and_mul_sparse=['triton', 'native'], rotary_embedding=['native'], rotary_embedding_query_only=['native'])
+2026-12-23T13:52:48.732990833Z (APIServer pid=1) INFO 12-23 13:52:48 [entry.py:135] Supported tasks: ['generate']
+2026-12-23T13:52:49.004596175Z (APIServer pid=1) INFO 12-23 13:52:49 [factories.py:109] Scale-out endpoints are disabled. Restart vllm serve with --enable-scale-out to enable them.
+2026-12-23T13:52:49.376171801Z (APIServer pid=1) INFO 12-23 13:52:49 [hf.py:762] Detected the chat template content format to be 'string'. You can set `--chat-template-content-format` to override this.
+2026-12-23T13:52:49.395723445Z (APIServer pid=1) WARNING 12-23 13:52:49 [model.py:2156] Default vLLM sampling parameters have been overridden by the model's `generation_config.json`: `{'repetition_penalty': 1.05, 'temperature': 0.7, 'top_k': 20, 'top_p': 0.8}`. If this is not intended, please relaunch vLLM instance with `--generation-config vllm`.
+2026-12-23T13:52:49.439812591Z (APIServer pid=1) INFO 12-23 13:52:49 [entry.py:139] Starting vLLM server on http://0.0.0.0:8000
+2026-12-23T13:52:49.439832991Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:189] Available routes are:
+2026-12-23T13:52:49.439854911Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /openapi.json, Methods: GET, HEAD
+2026-12-23T13:52:49.439926023Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /docs, Methods: GET, HEAD
+2026-12-23T13:52:49.439931033Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /docs/oauth2-redirect, Methods: GET, HEAD
+2026-12-23T13:52:49.439950463Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /redoc, Methods: GET, HEAD
+2026-12-23T13:52:49.439972804Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /load, Methods: GET
+2026-12-23T13:52:49.440048625Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /version, Methods: GET
+2026-12-23T13:52:49.440063315Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /kv_event_sources, Methods: GET
+2026-12-23T13:52:49.440117687Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /health, Methods: GET
+2026-12-23T13:52:49.440140107Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /health_generate, Methods: GET
+2026-12-23T13:52:49.440201518Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /metrics, Methods: GET
+2026-12-23T13:52:49.440217619Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /tokenize, Methods: POST
+2026-12-23T13:52:49.440311910Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /detokenize, Methods: POST
+2026-12-23T13:52:49.440345581Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /v1/models, Methods: GET
+2026-12-23T13:52:49.440405062Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /v1/systemone, Methods: POST
+2026-12-23T13:52:49.440408712Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /v1/decisions, Methods: POST
+2026-12-23T13:52:49.440465453Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /ping, Methods: GET
+2026-12-23T13:52:49.440503314Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /ping, Methods: POST
+2026-12-23T13:52:49.440536595Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /invocations, Methods: POST
+2026-12-23T13:52:49.440569985Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /v1/chat/completions, Methods: POST
+2026-12-23T13:52:49.440617416Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /v1/chat/completions/batch, Methods: POST
+2026-12-23T13:52:49.440645777Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /v1/responses, Methods: POST
+2026-12-23T13:52:49.440698198Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /v1/responses/{response_id}, Methods: GET
+2026-12-23T13:52:49.440701168Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /v1/responses/{response_id}/cancel, Methods: POST
+2026-12-23T13:52:49.440756469Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /v1/completions, Methods: POST
+2026-12-23T13:52:49.440794200Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /v1/messages, Methods: POST
+2026-12-23T13:52:49.440826131Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /v1/messages/count_tokens, Methods: POST
+2026-12-23T13:52:49.440860321Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /generative_scoring, Methods: POST
+2026-12-23T13:52:49.440908952Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /scale_elastic_ep, Methods: POST
+2026-12-23T13:52:49.440936193Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /is_scaling_elastic_ep, Methods: POST
+2026-12-23T13:52:49.440971333Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /v1/chat/completions/render, Methods: POST (disabled)
+2026-12-23T13:52:49.441020214Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /v1/messages/render, Methods: POST (disabled)
+2026-12-23T13:52:49.441050985Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /v1/completions/render, Methods: POST (disabled)
+2026-12-23T13:52:49.441085276Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /v1/responses/render, Methods: POST (disabled)
+2026-12-23T13:52:49.441131247Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /v1/chat/completions/derender, Methods: POST (disabled)
+2026-12-23T13:52:49.441163307Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /v1/completions/derender, Methods: POST (disabled)
+2026-12-23T13:52:49.441204958Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /inference/v1/generate, Methods: POST (disabled)
+2026-12-23T13:52:49.441253009Z (APIServer pid=1) INFO 12-23 13:52:49 [launcher.py:199] Route: /inference/v1/abort_requests, Methods: POST (disabled)
+2026-12-23T13:52:49.494209549Z INFO:     Started server process [1]
+2026-12-23T13:52:49.494226159Z INFO:     Waiting for application startup.
+2026-12-23T13:52:49.860159624Z INFO:     Application startup complete.
+2026-12-23T13:52:50.306768683Z INFO:     10.42.1.1:57558 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:52:51.304374500Z INFO:     10.42.1.1:57566 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:52:52.304122929Z INFO:     10.42.1.1:57576 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:52:53.304570963Z INFO:     10.42.1.1:57590 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:52:54.305211890Z INFO:     10.42.1.1:57600 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:52:55.304421704Z INFO:     10.42.1.1:57602 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:52:56.304166185Z INFO:     10.42.1.1:57608 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:52:57.304896145Z INFO:     10.42.1.1:57618 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:52:58.304582095Z INFO:     10.42.1.1:57622 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:52:59.304169712Z INFO:     10.42.1.1:57624 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:00.304164558Z INFO:     10.42.1.1:52100 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:01.304685124Z INFO:     10.42.1.1:52112 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:02.304615799Z INFO:     10.42.1.1:52124 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:03.304507812Z INFO:     10.42.1.1:52130 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:04.304508098Z INFO:     10.42.1.1:52136 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:05.304319710Z INFO:     10.42.1.1:52138 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:06.304201373Z INFO:     10.42.1.1:52154 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:07.305115797Z INFO:     10.42.1.1:52170 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:08.304835058Z INFO:     10.42.1.1:52176 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:09.304976356Z INFO:     10.42.1.1:52192 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:10.304784298Z INFO:     10.42.1.1:60118 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:11.305074958Z INFO:     10.42.1.1:60134 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:12.304634192Z INFO:     10.42.1.1:60140 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:13.304893530Z INFO:     10.42.1.1:60146 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:14.305195218Z INFO:     10.42.1.1:60152 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:15.304200061Z INFO:     10.42.1.1:60166 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:16.305003809Z INFO:     10.42.1.1:60178 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:17.304816218Z INFO:     10.42.1.1:60180 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:18.304125817Z INFO:     10.42.1.1:60196 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:19.304882434Z INFO:     10.42.1.1:60204 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:20.305057480Z INFO:     10.42.1.1:45018 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:21.304102484Z INFO:     10.42.1.1:45024 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:22.304551505Z INFO:     10.42.1.1:45032 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:23.304917665Z INFO:     10.42.1.1:45034 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:24.304121241Z INFO:     10.42.1.1:45038 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:25.304681615Z INFO:     10.42.1.1:45048 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:26.305110736Z INFO:     10.42.1.1:45062 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:27.304120636Z INFO:     10.42.1.1:45068 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:28.305078576Z INFO:     10.42.1.1:45070 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:29.304860973Z INFO:     10.42.1.1:45072 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:30.304411486Z INFO:     10.42.1.1:58906 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:31.304135612Z INFO:     10.42.1.1:58918 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:32.303999250Z INFO:     10.42.1.1:58924 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:33.304946851Z INFO:     10.42.1.1:58928 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:34.304865071Z INFO:     10.42.1.1:58934 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:35.304421053Z INFO:     10.42.1.1:58938 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:36.305002816Z INFO:     10.42.1.1:58952 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:37.304918016Z INFO:     10.42.1.1:58966 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:38.305121941Z INFO:     10.42.1.1:58968 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:39.304618463Z INFO:     10.42.1.1:58984 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:40.304111714Z INFO:     10.42.1.1:38796 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:41.304301009Z INFO:     10.42.1.1:38804 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:42.304460254Z INFO:     10.42.1.1:38814 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:43.304125722Z INFO:     10.42.1.1:38820 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:44.304740458Z INFO:     10.42.1.1:38836 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:45.304310034Z INFO:     10.42.1.1:38848 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:46.304996591Z INFO:     10.42.1.1:38862 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:47.304757170Z INFO:     10.42.1.1:38870 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:48.304083761Z INFO:     10.42.1.1:38886 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:49.304240199Z INFO:     10.42.1.1:38900 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:50.304113470Z INFO:     10.42.1.1:48564 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:51.304705156Z INFO:     10.42.1.1:48566 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:52.304380924Z INFO:     10.42.1.1:48568 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:53.304034821Z INFO:     10.42.1.1:48572 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:54.304655157Z INFO:     10.42.1.1:48586 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:55.304297884Z INFO:     10.42.1.1:48598 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:56.304654375Z INFO:     10.42.1.1:48608 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:57.304722021Z INFO:     10.42.1.1:48616 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:58.304672824Z INFO:     10.42.1.1:48622 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:53:59.304060376Z INFO:     10.42.1.1:48630 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:00.304735846Z INFO:     10.42.1.1:37848 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:01.304472058Z INFO:     10.42.1.1:37850 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:02.304389314Z INFO:     10.42.1.1:37862 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:03.304115415Z INFO:     10.42.1.1:37874 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:04.305255645Z INFO:     10.42.1.1:37886 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:05.304070808Z INFO:     10.42.1.1:37896 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:06.304800470Z INFO:     10.42.1.1:37906 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:07.304820127Z INFO:     10.42.1.1:37914 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:08.304218892Z INFO:     10.42.1.1:37922 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:09.304460104Z INFO:     10.42.1.1:37928 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:10.304660705Z INFO:     10.42.1.1:47558 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:11.304097581Z INFO:     10.42.1.1:47570 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:12.304695339Z INFO:     10.42.1.1:47582 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:13.304513713Z INFO:     10.42.1.1:47588 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:14.304178753Z INFO:     10.42.1.1:47600 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:15.304743001Z INFO:     10.42.1.1:47604 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:16.304651094Z INFO:     10.42.1.1:47606 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:17.304200969Z INFO:     10.42.1.1:47612 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:18.304138233Z INFO:     10.42.1.1:47626 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:19.305047165Z INFO:     10.42.1.1:47634 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:20.304805225Z INFO:     10.42.1.1:58714 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:21.305145476Z INFO:     10.42.1.1:58726 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:22.305085929Z INFO:     10.42.1.1:58738 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:23.304902630Z INFO:     10.42.1.1:58754 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:24.304685271Z INFO:     10.42.1.1:58762 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:25.307051572Z INFO:     10.42.1.1:58766 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:26.304162280Z INFO:     10.42.1.1:58768 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:27.305187474Z INFO:     10.42.1.1:58776 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:28.304664488Z INFO:     10.42.1.1:58792 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:29.304859767Z INFO:     10.42.1.1:58804 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:30.304769240Z INFO:     10.42.1.1:58808 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:31.304874446Z INFO:     10.42.1.1:58812 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:32.304696697Z INFO:     10.42.1.1:58824 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:33.305018848Z INFO:     10.42.1.1:58834 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:34.304772998Z INFO:     10.42.1.1:58846 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:35.304575919Z INFO:     10.42.1.1:58856 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:36.304168405Z INFO:     10.42.1.1:58872 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:37.305004136Z INFO:     10.42.1.1:58884 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:38.305077572Z INFO:     10.42.1.1:58892 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:39.304828752Z INFO:     10.42.1.1:58900 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:40.304664843Z INFO:     10.42.1.1:56678 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:41.304748179Z INFO:     10.42.1.1:56694 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:42.305065360Z INFO:     10.42.1.1:56702 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:43.304750548Z INFO:     10.42.1.1:56710 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:44.304690832Z INFO:     10.42.1.1:56720 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:45.304728397Z INFO:     10.42.1.1:56726 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:46.304356644Z INFO:     10.42.1.1:56740 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:47.304719196Z INFO:     10.42.1.1:56744 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:48.304127090Z INFO:     10.42.1.1:56756 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:49.304817903Z INFO:     10.42.1.1:56768 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:50.304664320Z INFO:     10.42.1.1:50722 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:51.304614789Z INFO:     10.42.1.1:50728 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:52.304012447Z INFO:     10.42.1.1:50736 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:53.304570308Z INFO:     10.42.1.1:50752 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:54.304982776Z INFO:     10.42.1.1:50758 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:55.304924514Z INFO:     10.42.1.1:50772 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:56.305051567Z INFO:     10.42.1.1:50776 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:57.304129388Z INFO:     10.42.1.1:50784 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:58.304683089Z INFO:     10.42.1.1:50786 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:54:59.304869622Z INFO:     10.42.1.1:50788 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:00.305026975Z INFO:     10.42.1.1:49932 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:01.305010175Z INFO:     10.42.1.1:49938 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:02.304088567Z INFO:     10.42.1.1:49950 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:03.304607406Z INFO:     10.42.1.1:49952 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:04.304748926Z INFO:     10.42.1.1:49958 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:05.304052190Z INFO:     10.42.1.1:49960 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:06.304813574Z INFO:     10.42.1.1:49962 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:07.304928674Z INFO:     10.42.1.1:49966 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:08.304124887Z INFO:     10.42.1.1:49974 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:09.304076404Z INFO:     10.42.1.1:49978 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:10.304426899Z INFO:     10.42.1.1:57872 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:11.304927337Z INFO:     10.42.1.1:57888 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:12.304773393Z INFO:     10.42.1.1:57896 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:13.305053127Z INFO:     10.42.1.1:57908 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:14.304511104Z INFO:     10.42.1.1:57922 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:15.304873790Z INFO:     10.42.1.1:57930 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:16.305001041Z INFO:     10.42.1.1:57938 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:17.305035990Z INFO:     10.42.1.1:57952 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:18.304556139Z INFO:     10.42.1.1:57954 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:19.304964895Z INFO:     10.42.1.1:57968 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:20.304836781Z INFO:     10.42.1.1:51814 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:21.304809688Z INFO:     10.42.1.1:51820 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:22.304606863Z INFO:     10.42.1.1:51834 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:23.304764474Z INFO:     10.42.1.1:51842 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:24.304531818Z INFO:     10.42.1.1:51854 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:25.304179380Z INFO:     10.42.1.1:51868 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:26.304371152Z INFO:     10.42.1.1:51872 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:27.305023623Z INFO:     10.42.1.1:51882 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:28.304093003Z INFO:     10.42.1.1:51886 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:29.304279155Z INFO:     10.42.1.1:51902 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:30.304188281Z INFO:     10.42.1.1:46106 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:31.305007926Z INFO:     10.42.1.1:46108 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:32.304041075Z INFO:     10.42.1.1:46112 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:33.304963652Z INFO:     10.42.1.1:46120 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:34.304154738Z INFO:     10.42.1.1:46134 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:35.304334138Z INFO:     10.42.1.1:46148 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:36.304402740Z INFO:     10.42.1.1:46154 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:37.304247699Z INFO:     10.42.1.1:46162 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:38.304737810Z INFO:     10.42.1.1:46166 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:39.304531148Z INFO:     10.42.1.1:46180 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:40.305007100Z INFO:     10.42.1.1:45780 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:41.304745667Z INFO:     10.42.1.1:45792 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:42.304410022Z INFO:     10.42.1.1:45802 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:43.304490616Z INFO:     10.42.1.1:45812 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:44.304791944Z INFO:     10.42.1.1:45814 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:45.304723344Z INFO:     10.42.1.1:45826 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:46.305115594Z INFO:     10.42.1.1:45832 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:47.306129526Z INFO:     10.42.1.1:45838 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:48.304725771Z INFO:     10.42.1.1:45854 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:49.304086470Z INFO:     10.42.1.1:45860 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:50.304550391Z INFO:     10.42.1.1:44908 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:51.304670026Z INFO:     10.42.1.1:44916 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:52.304755228Z INFO:     10.42.1.1:44932 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:53.304577756Z INFO:     10.42.1.1:44948 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:54.304682398Z INFO:     10.42.1.1:44956 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:55.304238540Z INFO:     10.42.1.1:44962 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:56.304737570Z INFO:     10.42.1.1:44978 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:57.305095208Z INFO:     10.42.1.1:44982 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:58.304955576Z INFO:     10.42.1.1:44998 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:55:59.303982888Z INFO:     10.42.1.1:45014 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:00.304926216Z INFO:     10.42.1.1:53286 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:01.304963678Z INFO:     10.42.1.1:53298 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:02.304586031Z INFO:     10.42.1.1:53314 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:03.304503400Z INFO:     10.42.1.1:53324 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:04.304622063Z INFO:     10.42.1.1:53326 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:05.304766946Z INFO:     10.42.1.1:53334 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:06.304137005Z INFO:     10.42.1.1:53342 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:07.304961271Z INFO:     10.42.1.1:53352 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:08.304252028Z INFO:     10.42.1.1:53356 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:09.304417113Z INFO:     10.42.1.1:53368 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:10.304771765Z INFO:     10.42.1.1:33354 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:11.304090786Z INFO:     10.42.1.1:33362 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:12.304368426Z INFO:     10.42.1.1:33370 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:13.305042704Z INFO:     10.42.1.1:33382 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:14.304119310Z INFO:     10.42.1.1:33396 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:15.305798577Z INFO:     10.42.1.1:33412 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:16.305052237Z INFO:     10.42.1.1:33416 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:17.304130794Z INFO:     10.42.1.1:33432 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:18.304458055Z INFO:     10.42.1.1:33448 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:19.304553871Z INFO:     10.42.1.1:33458 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:20.304218369Z INFO:     10.42.1.1:45236 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:21.304334406Z INFO:     10.42.1.1:45250 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:22.304885331Z INFO:     10.42.1.1:45258 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:23.305111440Z INFO:     10.42.1.1:45274 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:24.304899991Z INFO:     10.42.1.1:45278 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:25.304310657Z INFO:     10.42.1.1:45282 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:26.304191397Z INFO:     10.42.1.1:45290 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:27.304871912Z INFO:     10.42.1.1:45292 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:28.304179550Z INFO:     10.42.1.1:45308 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:29.304500289Z INFO:     10.42.1.1:45320 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:30.304554882Z INFO:     10.42.1.1:36784 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:31.304492522Z INFO:     10.42.1.1:36794 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:32.304730479Z INFO:     10.42.1.1:36798 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:33.304688000Z INFO:     10.42.1.1:36804 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:34.304816844Z INFO:     10.42.1.1:36808 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:35.307303585Z INFO:     10.42.1.1:36820 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:36.304194506Z INFO:     10.42.1.1:36830 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:37.304748229Z INFO:     10.42.1.1:36846 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:38.305114078Z INFO:     10.42.1.1:36854 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:39.304944866Z INFO:     10.42.1.1:36862 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:40.304193543Z INFO:     10.42.1.1:37106 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:41.304591180Z INFO:     10.42.1.1:37112 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:42.304142050Z INFO:     10.42.1.1:37114 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:43.304624648Z INFO:     10.42.1.1:37126 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:44.304639507Z INFO:     10.42.1.1:37134 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:45.304902911Z INFO:     10.42.1.1:37140 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:46.304307528Z INFO:     10.42.1.1:37144 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:47.304846397Z INFO:     10.42.1.1:37146 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:48.304564000Z INFO:     10.42.1.1:37150 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:49.304925325Z INFO:     10.42.1.1:37166 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:50.304479385Z INFO:     10.42.1.1:53118 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:51.304830900Z INFO:     10.42.1.1:53128 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:52.304461852Z INFO:     10.42.1.1:53134 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:53.304900079Z INFO:     10.42.1.1:53144 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:54.304856037Z INFO:     10.42.1.1:53150 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:55.304873526Z INFO:     10.42.1.1:53158 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:56.304999927Z INFO:     10.42.1.1:53168 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:57.305052999Z INFO:     10.42.1.1:53182 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:58.304282713Z INFO:     10.42.1.1:53198 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:56:59.303981706Z INFO:     10.42.1.1:53202 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:00.304721061Z INFO:     10.42.1.1:41712 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:01.304125438Z INFO:     10.42.1.1:41724 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:02.304321231Z INFO:     10.42.1.1:41728 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:03.304090206Z INFO:     10.42.1.1:41734 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:04.304406831Z INFO:     10.42.1.1:41744 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:05.304919511Z INFO:     10.42.1.1:41746 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:06.304511032Z INFO:     10.42.1.1:41752 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:07.304132124Z INFO:     10.42.1.1:41768 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:08.305065962Z INFO:     10.42.1.1:41782 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:09.304741325Z INFO:     10.42.1.1:41796 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:10.304680753Z INFO:     10.42.1.1:33466 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:11.305007929Z INFO:     10.42.1.1:33472 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:12.304142181Z INFO:     10.42.1.1:33476 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:13.304974488Z INFO:     10.42.1.1:33480 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:14.304984318Z INFO:     10.42.1.1:33490 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:15.304589670Z INFO:     10.42.1.1:33496 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:16.304231022Z INFO:     10.42.1.1:33510 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:17.304535978Z INFO:     10.42.1.1:33512 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:18.304607299Z INFO:     10.42.1.1:33514 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:19.304205591Z INFO:     10.42.1.1:33524 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:20.304823302Z INFO:     10.42.1.1:33452 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:21.304129938Z INFO:     10.42.1.1:33460 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:22.304055847Z INFO:     10.42.1.1:33478 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:23.304480085Z INFO:     10.42.1.1:33486 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:24.304090057Z INFO:     10.42.1.1:33500 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:25.304644197Z INFO:     10.42.1.1:33516 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:26.304408472Z INFO:     10.42.1.1:33522 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:27.304854961Z INFO:     10.42.1.1:33530 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:28.304948702Z INFO:     10.42.1.1:33538 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:29.304130077Z INFO:     10.42.1.1:33542 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:30.304843147Z INFO:     10.42.1.1:49710 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:31.305107759Z INFO:     10.42.1.1:49712 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:32.305077545Z INFO:     10.42.1.1:49720 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:33.304815086Z INFO:     10.42.1.1:49736 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:34.304897664Z INFO:     10.42.1.1:49740 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:35.304528393Z INFO:     10.42.1.1:49752 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:36.304973798Z INFO:     10.42.1.1:49754 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:37.304671558Z INFO:     10.42.1.1:49756 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:38.304129654Z INFO:     10.42.1.1:49758 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:39.304960776Z INFO:     10.42.1.1:49768 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:40.304690137Z INFO:     10.42.1.1:56140 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:41.305157163Z INFO:     10.42.1.1:56142 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:42.304999896Z INFO:     10.42.1.1:56146 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:43.304396231Z INFO:     10.42.1.1:56152 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:44.304564360Z INFO:     10.42.1.1:56162 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:45.304078304Z INFO:     10.42.1.1:56166 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:46.305032173Z INFO:     10.42.1.1:56176 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:47.304716038Z INFO:     10.42.1.1:56186 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:48.304988586Z INFO:     10.42.1.1:56202 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:49.304168242Z INFO:     10.42.1.1:56208 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:50.304741565Z INFO:     10.42.1.1:54634 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:51.304307219Z INFO:     10.42.1.1:54644 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:52.304864912Z INFO:     10.42.1.1:54648 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:53.304638619Z INFO:     10.42.1.1:54652 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:54.304756514Z INFO:     10.42.1.1:54656 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:55.306628443Z INFO:     10.42.1.1:54668 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:56.305181536Z INFO:     10.42.1.1:54678 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:57.304360902Z INFO:     10.42.1.1:54680 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:58.305055438Z INFO:     10.42.1.1:54686 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:57:59.304069691Z INFO:     10.42.1.1:54702 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:00.305087843Z INFO:     10.42.1.1:37628 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:01.304310500Z INFO:     10.42.1.1:37644 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:02.305064317Z INFO:     10.42.1.1:37648 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:03.304988357Z INFO:     10.42.1.1:37662 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:04.305186733Z INFO:     10.42.1.1:37664 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:05.304257537Z INFO:     10.42.1.1:37672 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:06.304942133Z INFO:     10.42.1.1:37680 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:07.304655159Z INFO:     10.42.1.1:37692 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:08.304828805Z INFO:     10.42.1.1:37694 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:09.304422849Z INFO:     10.42.1.1:37704 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:10.304924250Z INFO:     10.42.1.1:40204 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:11.304891712Z INFO:     10.42.1.1:40210 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:12.304480256Z INFO:     10.42.1.1:40226 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:13.304848325Z INFO:     10.42.1.1:40242 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:14.305038421Z INFO:     10.42.1.1:40256 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:15.304644266Z INFO:     10.42.1.1:40264 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:16.305150848Z INFO:     10.42.1.1:40274 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:17.305115339Z INFO:     10.42.1.1:40286 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:18.304688373Z INFO:     10.42.1.1:40292 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:19.304251091Z INFO:     10.42.1.1:40308 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:20.304529303Z INFO:     10.42.1.1:47310 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:21.304832215Z INFO:     10.42.1.1:47326 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:22.304562197Z INFO:     10.42.1.1:47336 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:23.305001042Z INFO:     10.42.1.1:47348 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:24.304706863Z INFO:     10.42.1.1:47354 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:25.304810762Z INFO:     10.42.1.1:47364 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:26.304543763Z INFO:     10.42.1.1:47368 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:27.304903947Z INFO:     10.42.1.1:47374 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:28.304957615Z INFO:     10.42.1.1:47390 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:29.304825899Z INFO:     10.42.1.1:47396 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:30.304712943Z INFO:     10.42.1.1:48536 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:31.304357273Z INFO:     10.42.1.1:48552 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:32.304835499Z INFO:     10.42.1.1:48560 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:33.303959189Z INFO:     10.42.1.1:48574 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:34.304682170Z INFO:     10.42.1.1:48590 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:35.304848343Z INFO:     10.42.1.1:48602 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:36.304815301Z INFO:     10.42.1.1:48608 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:37.304122797Z INFO:     10.42.1.1:48616 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:38.304170477Z INFO:     10.42.1.1:48620 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:39.304806888Z INFO:     10.42.1.1:48624 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:40.304929430Z INFO:     10.42.1.1:34268 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:41.304898738Z INFO:     10.42.1.1:34280 - "GET /health HTTP/1.1" 200 OK
+2026-12-23T13:58:42.304145693Z INFO:     10.42.1.1:34296 - "GET /health HTTP/1.1" 200 OK

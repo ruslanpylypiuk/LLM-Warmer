@@ -1,0 +1,1750 @@
+{
+    "apiVersion": "v1",
+    "items": [
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:36:26Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "52652",
+                "uid": "ab436681-cc4a-4ec4-a504-980dc8f6119e"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:36:26Z",
+            "message": "Container image \"docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:36:26Z",
+                "name": "mw-image-33f9253ad618-bed9cbcf.18f3e5798a4ca2c0",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "52655",
+                "uid": "2b87e30c-d371-43f9-a243-39df35ed06a5"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:36:26Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "52652",
+                "uid": "ab436681-cc4a-4ec4-a504-980dc8f6119e"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:36:26Z",
+            "message": "Container image \"ECR-REDACTED/modelwarm/agent:main-b1aac6b\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:36:26Z",
+                "name": "mw-image-33f9253ad618-bed9cbcf.18f3e5798a530a3c",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "52656",
+                "uid": "f0b1bbce-5d85-41bd-9229-f0d99567feca"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:36:26Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "52652",
+                "uid": "ab436681-cc4a-4ec4-a504-980dc8f6119e"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:36:26Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:36:26Z",
+                "name": "mw-image-33f9253ad618-bed9cbcf.18f3e5798e415075",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "52658",
+                "uid": "f1d9d5c8-e6b9-412f-8242-41ddf30ef9ed"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:36:26Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "52652",
+                "uid": "ab436681-cc4a-4ec4-a504-980dc8f6119e"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:36:26Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:36:26Z",
+                "name": "mw-image-33f9253ad618-bed9cbcf.18f3e57994818afd",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "52659",
+                "uid": "4f6c3ec6-888d-473a-b15e-0d0e17bce51e"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:50:59Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53729",
+                "uid": "4ff876d2-259b-4121-9731-394bbcd3b023"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:50:59Z",
+            "message": "Container image \"docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:50:59Z",
+                "name": "mw-image-33f9253ad618-bed9cbcf.18f3e644d2a9b140",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53734",
+                "uid": "bbd8e35d-a6cd-4227-8bc3-38bb762eaa17"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:50:59Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53729",
+                "uid": "4ff876d2-259b-4121-9731-394bbcd3b023"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:50:59Z",
+            "message": "Container image \"ECR-REDACTED/modelwarm/agent:main-b1aac6b\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:50:59Z",
+                "name": "mw-image-33f9253ad618-bed9cbcf.18f3e644d2afae18",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53735",
+                "uid": "e3027704-dd04-4f6d-ab83-2733e3ba2eaa"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:50:59Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53729",
+                "uid": "4ff876d2-259b-4121-9731-394bbcd3b023"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:50:59Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:50:59Z",
+                "name": "mw-image-33f9253ad618-bed9cbcf.18f3e644d6ffdb1b",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53737",
+                "uid": "1396c4d7-58e3-4d24-96ff-a311eab8cc1d"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:50:59Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53729",
+                "uid": "4ff876d2-259b-4121-9731-394bbcd3b023"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:50:59Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:50:59Z",
+                "name": "mw-image-33f9253ad618-bed9cbcf.18f3e644dd890aa5",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53738",
+                "uid": "aa4e5c8a-1774-438b-a0f3-4914b86a19a6"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:36:32Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "52678",
+                "uid": "52bccbe7-b3e4-45dc-a805-5ac7dca7664f"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:36:32Z",
+            "message": "Pulling image \"docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff\"",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:36:32Z",
+                "name": "mw-image-33f9253ad618-ef63d03f.18f3e57afa93394a",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "52682",
+                "uid": "a3399872-0fbc-441f-8dc8-b741d18d64fd"
+            },
+            "reason": "Pulling",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:40:54Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "52678",
+                "uid": "52bccbe7-b3e4-45dc-a805-5ac7dca7664f"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:40:54Z",
+            "message": "Successfully pulled image \"docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff\" in 4m21.975s (4m21.975s including waiting). Image size: 9998304875 bytes.",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:40:54Z",
+                "name": "mw-image-33f9253ad618-ef63d03f.18f3e5b7f98111b2",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53021",
+                "uid": "ad50523e-d6e0-4672-bd2e-b985787fe968"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:40:54Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "52678",
+                "uid": "52bccbe7-b3e4-45dc-a805-5ac7dca7664f"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:40:54Z",
+            "message": "Container image \"ECR-REDACTED/modelwarm/agent:main-b1aac6b\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:40:54Z",
+                "name": "mw-image-33f9253ad618-ef63d03f.18f3e5b7fa006649",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53022",
+                "uid": "044f2420-cd15-4a86-aff8-d735c33a172f"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:40:55Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "52678",
+                "uid": "52bccbe7-b3e4-45dc-a805-5ac7dca7664f"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:40:55Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:40:55Z",
+                "name": "mw-image-33f9253ad618-ef63d03f.18f3e5b816094b7f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53023",
+                "uid": "2537112d-8c94-40ff-9527-5ded80348121"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:40:55Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "52678",
+                "uid": "52bccbe7-b3e4-45dc-a805-5ac7dca7664f"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:40:55Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:40:55Z",
+                "name": "mw-image-33f9253ad618-ef63d03f.18f3e5b82264bc6b",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53024",
+                "uid": "680e5ba6-fe3a-43ee-9aad-795537abc955"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:51:05Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53753",
+                "uid": "407d4dac-950f-4605-b16a-dd6a44de93f3"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:51:05Z",
+            "message": "Pulling image \"docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff\"",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:51:05Z",
+                "name": "mw-image-33f9253ad618-ef63d03f.18f3e6463a30bf29",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53759",
+                "uid": "360ae40d-b4c0-449c-b1a9-7c22644b68c8"
+            },
+            "reason": "Pulling",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:55:26Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53753",
+                "uid": "407d4dac-950f-4605-b16a-dd6a44de93f3"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:55:26Z",
+            "message": "Successfully pulled image \"docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff\" in 4m20.795s (4m20.795s including waiting). Image size: 9998304875 bytes.",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:55:26Z",
+                "name": "mw-image-33f9253ad618-ef63d03f.18f3e682f2cf3384",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54147",
+                "uid": "b7fd3646-a3dd-4a96-a864-741e647c39bb"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:55:26Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53753",
+                "uid": "407d4dac-950f-4605-b16a-dd6a44de93f3"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:55:26Z",
+            "message": "Container image \"ECR-REDACTED/modelwarm/agent:main-b1aac6b\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:55:26Z",
+                "name": "mw-image-33f9253ad618-ef63d03f.18f3e682f2d8537e",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54148",
+                "uid": "dd769d1a-dd5e-42e3-a4fd-877b43db1608"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:55:26Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53753",
+                "uid": "407d4dac-950f-4605-b16a-dd6a44de93f3"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:55:26Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:55:27Z",
+                "name": "mw-image-33f9253ad618-ef63d03f.18f3e68319a00a1c",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54149",
+                "uid": "cf11d2df-76e6-4083-ab32-80583caa2474"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:55:27Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53753",
+                "uid": "407d4dac-950f-4605-b16a-dd6a44de93f3"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:55:27Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:55:27Z",
+                "name": "mw-image-33f9253ad618-ef63d03f.18f3e6832127fd88",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54150",
+                "uid": "35a48ee2-c2fd-4292-bbe4-2dd00c65cd2d"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:59:13Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54492",
+                "uid": "b7eab0d1-fbde-42bb-9e65-69281c60ef4e"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:59:13Z",
+            "message": "Pulling image \"docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff\"",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:59:13Z",
+                "name": "mw-image-33f9253ad618-ef63d03f.18f3e6b7bd33a755",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54498",
+                "uid": "55f01d88-caad-437f-9f5f-7f143e53c4aa"
+            },
+            "reason": "Pulling",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T14:03:34Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54492",
+                "uid": "b7eab0d1-fbde-42bb-9e65-69281c60ef4e"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T14:03:34Z",
+            "message": "Successfully pulled image \"docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff\" in 4m21.383s (4m21.383s including waiting). Image size: 9998304875 bytes.",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T14:03:34Z",
+                "name": "mw-image-33f9253ad618-ef63d03f.18f3e6f498dd9dbe",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54883",
+                "uid": "9bd7bdaa-d03f-40fe-b385-ac7fd4ee3d53"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T14:03:34Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54492",
+                "uid": "b7eab0d1-fbde-42bb-9e65-69281c60ef4e"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T14:03:34Z",
+            "message": "Container image \"ECR-REDACTED/modelwarm/agent:main-b1aac6b\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T14:03:34Z",
+                "name": "mw-image-33f9253ad618-ef63d03f.18f3e6f498e5895a",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54884",
+                "uid": "e3ad98d4-d0b8-4c69-ab36-8affdb92b49f"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T14:03:34Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54492",
+                "uid": "b7eab0d1-fbde-42bb-9e65-69281c60ef4e"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T14:03:34Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T14:03:34Z",
+                "name": "mw-image-33f9253ad618-ef63d03f.18f3e6f4ad822050",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54885",
+                "uid": "747e0a9a-1dd8-4655-b832-7bd9aba63897"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T14:03:34Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-image-33f9253ad618-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54492",
+                "uid": "b7eab0d1-fbde-42bb-9e65-69281c60ef4e"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T14:03:34Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T14:03:34Z",
+                "name": "mw-image-33f9253ad618-ef63d03f.18f3e6f4b483f4dd",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54886",
+                "uid": "f58bb7c1-e95b-4b69-81cd-68ed119fb4a0"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-22T02:40:57Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "46641",
+                "uid": "fe012331-bcde-483c-ae78-d53b54c20e92"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-22T02:40:57Z",
+            "message": "Container image \"ECR-REDACTED/modelwarm/agent:main-a17457d\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-22T02:40:57Z",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf.18f373200058339d",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "46651",
+                "uid": "1ae6df0f-3030-4cc9-b82d-1150f53c1e18"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-22T02:40:57Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "46641",
+                "uid": "fe012331-bcde-483c-ae78-d53b54c20e92"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-22T02:40:57Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-22T02:40:57Z",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf.18f3732001d3c268",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "46653",
+                "uid": "16cef617-b1a0-41eb-8e94-a64359a22136"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-22T02:40:57Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "46641",
+                "uid": "fe012331-bcde-483c-ae78-d53b54c20e92"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-22T02:40:57Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-22T02:40:57Z",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf.18f3732008966b85",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "46654",
+                "uid": "819f38b2-9aec-4aa0-96c0-9612ca1bf5a4"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-22T02:42:35Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "46817",
+                "uid": "e060c3b5-b86c-49b6-8ebb-5f3a1c3fa2cc"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-22T02:42:35Z",
+            "message": "Container image \"ECR-REDACTED/modelwarm/agent:main-a17457d\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-22T02:42:35Z",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf.18f37336d61c7d7e",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "46827",
+                "uid": "2fd48387-b069-42a3-9f40-66490d12559d"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-22T02:42:35Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "46817",
+                "uid": "e060c3b5-b86c-49b6-8ebb-5f3a1c3fa2cc"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-22T02:42:35Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-22T02:42:35Z",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf.18f37336d78c8ec2",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "46829",
+                "uid": "3761ecc8-712c-4a6a-ad6f-18a0573d682c"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-22T02:42:35Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "46817",
+                "uid": "e060c3b5-b86c-49b6-8ebb-5f3a1c3fa2cc"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-22T02:42:35Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-22T02:42:35Z",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf.18f37336de2d125b",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "46830",
+                "uid": "15a93663-9d80-4de2-82f2-e2c553086d8b"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-22T02:44:14Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "47027",
+                "uid": "fa07f884-30d7-4485-aaed-f82bbb1870ec"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-22T02:44:14Z",
+            "message": "Container image \"ECR-REDACTED/modelwarm/agent:main-a17457d\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-22T02:44:14Z",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf.18f3734dcd09a35f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "47037",
+                "uid": "f5fea4b2-d578-42e6-8a44-0a3076817839"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-22T02:44:14Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "47027",
+                "uid": "fa07f884-30d7-4485-aaed-f82bbb1870ec"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-22T02:44:14Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-22T02:44:14Z",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf.18f3734dcec8f803",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "47039",
+                "uid": "c05eb762-166e-4898-9757-f03113a21adc"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-22T02:44:14Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "47027",
+                "uid": "fa07f884-30d7-4485-aaed-f82bbb1870ec"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-22T02:44:14Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-22T02:44:14Z",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf.18f3734dd54fce45",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "47040",
+                "uid": "13a71747-68bb-4094-9a76-b0a0f06afcfe"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:51:06Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53778",
+                "uid": "2385d197-8ce8-4913-adcc-9849c757afc4"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:51:06Z",
+            "message": "Container image \"ECR-REDACTED/modelwarm/agent:main-b1aac6b\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:51:06Z",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf.18f3e6468391f145",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53784",
+                "uid": "e0acb467-2235-4c16-b127-fdf2d01005c9"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:51:06Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53778",
+                "uid": "2385d197-8ce8-4913-adcc-9849c757afc4"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:51:06Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:51:06Z",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf.18f3e646852a071e",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53786",
+                "uid": "94126de2-344e-40ec-80b1-0083ccf42e13"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:51:06Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53778",
+                "uid": "2385d197-8ce8-4913-adcc-9849c757afc4"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:51:06Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:51:06Z",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf.18f3e6468c0cbcf1",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "53787",
+                "uid": "6746f6b0-3e1e-4536-b5f7-b69ee330ce66"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:59:14Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54517",
+                "uid": "cc632dbd-76ff-4ccc-b775-724c2464c304"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:59:14Z",
+            "message": "Container image \"ECR-REDACTED/modelwarm/agent:main-b1aac6b\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:59:14Z",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf.18f3e6b7facc2ac1",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54523",
+                "uid": "d1b8b77c-1ed0-4b19-baef-12f7466a2ecd"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:59:14Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54517",
+                "uid": "cc632dbd-76ff-4ccc-b775-724c2464c304"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:59:14Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:59:14Z",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf.18f3e6b7fc5a9470",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54525",
+                "uid": "5069c0b7-e1d7-405f-98c0-d66e03d85fa8"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:59:14Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54517",
+                "uid": "cc632dbd-76ff-4ccc-b775-724c2464c304"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:59:14Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:59:14Z",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf.18f3e6b802d65cf5",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54526",
+                "uid": "d9973a10-71e0-4064-bbeb-8745a2176ca2"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T14:06:55Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "55224",
+                "uid": "f994496e-7fdf-40d3-a58a-7442f7ed3d34"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T14:06:55Z",
+            "message": "Container image \"ECR-REDACTED/modelwarm/agent:main-b1aac6b\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T14:06:55Z",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf.18f3e72361ff9f1e",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "55230",
+                "uid": "18ff2315-4b0a-4267-800b-6a61e80411d3"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T14:06:55Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "55224",
+                "uid": "f994496e-7fdf-40d3-a58a-7442f7ed3d34"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T14:06:55Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T14:06:55Z",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf.18f3e72363993acd",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "55232",
+                "uid": "24257c0b-fbd8-4c10-9214-a092996ba565"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T14:06:55Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "55224",
+                "uid": "f994496e-7fdf-40d3-a58a-7442f7ed3d34"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T14:06:55Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T14:06:55Z",
+                "name": "mw-warm-hf-c30245698e321974-bed9cbcf.18f3e7236a083805",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "55233",
+                "uid": "3f4b9366-e9da-4a1d-b80b-279e67f393d9"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-179",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-179"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-22T03:14:12Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "49463",
+                "uid": "2fe8cb95-149c-4f1a-b1cd-a4d994e228af"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-22T03:14:12Z",
+            "message": "Container image \"ECR-REDACTED/modelwarm/agent:main-a17457d\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-22T03:14:12Z",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f.18f374f07959739b",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "49469",
+                "uid": "4e508410-ddc4-4a86-ad45-351f589d6a37"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-22T03:14:12Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "49463",
+                "uid": "2fe8cb95-149c-4f1a-b1cd-a4d994e228af"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-22T03:14:12Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-22T03:14:12Z",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f.18f374f07bf902bf",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "49471",
+                "uid": "3f4073f6-7cca-489a-a96c-bbba74c1a00e"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-22T03:14:12Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "49463",
+                "uid": "2fe8cb95-149c-4f1a-b1cd-a4d994e228af"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-22T03:14:12Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-22T03:14:12Z",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f.18f374f0826f442b",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "49472",
+                "uid": "96d77672-8609-4360-8f04-60588b157560"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:56:22Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54228",
+                "uid": "d44eb913-625c-47e7-81e0-76f691bed55f"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:56:22Z",
+            "message": "Container image \"ECR-REDACTED/modelwarm/agent:main-b1aac6b\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:56:22Z",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f.18f3e68ff07d6f01",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54231",
+                "uid": "259cb5d4-6916-4d3e-8746-c247e6d80604"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:56:22Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54228",
+                "uid": "d44eb913-625c-47e7-81e0-76f691bed55f"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:56:22Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:56:22Z",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f.18f3e68ff15ccde8",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54233",
+                "uid": "74bca7f9-8b35-4045-a4e9-be7cc7def71f"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T13:56:22Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54228",
+                "uid": "d44eb913-625c-47e7-81e0-76f691bed55f"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T13:56:22Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T13:56:22Z",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f.18f3e68ff746ec0f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54234",
+                "uid": "1397fbfc-6c19-44ce-b968-b42c60a6ef51"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T14:04:29Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54969",
+                "uid": "47e19458-e2b5-48d5-bc7f-2bd5e7cb73e6"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T14:04:29Z",
+            "message": "Container image \"ECR-REDACTED/modelwarm/agent:main-b1aac6b\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T14:04:29Z",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f.18f3e701813a3b34",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54972",
+                "uid": "94ed08dc-6a8d-432f-8918-80d05b279667"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T14:04:29Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54969",
+                "uid": "47e19458-e2b5-48d5-bc7f-2bd5e7cb73e6"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T14:04:29Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T14:04:29Z",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f.18f3e7018220a929",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54974",
+                "uid": "418b5990-a39b-47b6-8a43-adb17a4e5411"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T14:04:30Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54969",
+                "uid": "47e19458-e2b5-48d5-bc7f-2bd5e7cb73e6"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T14:04:30Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T14:04:30Z",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f.18f3e701883608fc",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "54975",
+                "uid": "356421c9-1f9e-462b-b102-326b71e76d58"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T14:09:06Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "55452",
+                "uid": "31499b2f-cb13-4731-b1dd-01211dcc6161"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T14:09:06Z",
+            "message": "Container image \"ECR-REDACTED/modelwarm/agent:main-b1aac6b\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T14:09:06Z",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f.18f3e741f1102c6a",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "55457",
+                "uid": "c159251d-7753-4a78-82a3-3d18c70ea260"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T14:09:06Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "55452",
+                "uid": "31499b2f-cb13-4731-b1dd-01211dcc6161"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T14:09:06Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T14:09:06Z",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f.18f3e741f215ba1b",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "55459",
+                "uid": "376f3865-415f-416e-9d4c-81d03d24bc62"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-23T14:09:06Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "55452",
+                "uid": "31499b2f-cb13-4731-b1dd-01211dcc6161"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-23T14:09:06Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-23T14:09:06Z",
+                "name": "mw-warm-hf-c30245698e321974-ef63d03f.18f3e741f8f5b281",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "55460",
+                "uid": "aed64d6d-cbbb-481d-8ceb-2d6529fa28fc"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "ip-10-92-1-222",
+            "source": {
+                "component": "kubelet",
+                "host": "ip-10-92-1-222"
+            },
+            "type": "Normal"
+        }
+    ],
+    "kind": "List",
+    "metadata": {
+        "resourceVersion": ""
+    }
+}

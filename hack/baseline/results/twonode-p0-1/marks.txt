@@ -1,0 +1,3 @@
+after the start (2026-12-23T14:06:52), in seconds: fetch end 133.226 s (agent log), pull end none (agent log, image pulled), kubelet Pulled none (1 s), taint removed 133.482 s (controller log), replica created 2.000 s, scheduled 133.000 s, Ready 526.000 s (1 s)
+the gpu2 replica: total 524 s, image-pull 259.1 s (event Pulled: 4m19.074s), node gpu2
+the control: the taint went 0.3 s after the fetch's end, the replica was Ready 393 s after it

@@ -1,0 +1,8 @@
+LAST                   REASON             MESSAGE
+<nil>                  FailedScheduling   0/3 nodes are available: 1 Insufficient cpu, 1 Insufficient memory, 1 Insufficient nvidia.com/gpu, 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint(s). preemption: 0/3 nodes are available: 1 No preemption victims found for incoming pod, 2 Preemption is not helpful for scheduling.
+<nil>                  FailedScheduling   0/3 nodes are available: 1 Insufficient cpu, 1 Insufficient memory, 1 Insufficient nvidia.com/gpu, 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint(s). preemption: 0/3 nodes are available: 1 No preemption victims found for incoming pod, 2 Preemption is not helpful for scheduling.
+<nil>                  Scheduled          Successfully assigned mw-bench/twonode-b57fc8699-jc7jj to ip-10-92-1-222
+2026-12-23T14:04:29Z   Pulled             Container image "docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff" already present on machine and can be accessed by the pod
+2026-12-23T14:04:29Z   Created            Container created
+2026-12-23T14:04:30Z   Started            Container started
+2026-12-23T14:04:52Z   Unhealthy          Readiness probe failed: Get "http://10.42.2.99:8000/health": dial tcp 10.42.2.99:8000: connect: connection refused

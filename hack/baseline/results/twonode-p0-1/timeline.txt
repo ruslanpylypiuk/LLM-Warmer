@@ -1,0 +1,17 @@
+removed 1 image(s) of docker.io/vllm/vllm-openai; the other 6 image(s) remain
+14:06:52 start: gpu2 revisions [], the cache's images , engine image docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff
+14:06:53 gpu2 labelled modelwarm-test/twonode=true and tainted modelwarm.io/warming:NoSchedule in one patch
+14:06:54 deployment twonode created, 2 replicas
+14:06:55 gpu2 Fetching, images , taint NoSchedule, ready label on [gpu1], pods twonode-7dd595c977-gzjkk@gpu1:Pending/False twonode-7dd595c977-lsbfv@:Pending/ 
+14:06:59 gpu2 Fetching, images , taint NoSchedule, ready label on [gpu1], pods twonode-7dd595c977-gzjkk@gpu1:Running/False twonode-7dd595c977-lsbfv@:Pending/ 
+14:08:41 gpu2 Fetching, images , taint NoSchedule, ready label on [gpu1], pods twonode-7dd595c977-gzjkk@gpu1:Running/True twonode-7dd595c977-lsbfv@:Pending/ 
+14:09:08 gpu2 Ready, images , taint none, ready label on [gpu1 gpu2], pods twonode-7dd595c977-gzjkk@gpu1:Running/True twonode-7dd595c977-lsbfv@gpu2:Pending/False 
+14:13:29 gpu2 Ready, images , taint none, ready label on [gpu1 gpu2], pods twonode-7dd595c977-gzjkk@gpu1:Running/True twonode-7dd595c977-lsbfv@gpu2:Running/False 
+twonode-5f66fc579-h7gf8: 0/3 nodes are available: 1 Insufficient cpu, 1 Insufficient memory, 1 Insufficient nvidia.com/gpu, 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint(s). preemption: 0/3 nodes are available: 1 No preemption victims found for incoming pod, 2 Preemption is not helpful for scheduling.
+twonode-7dd595c977-lsbfv: 0/3 nodes are available: 1 Insufficient cpu, 1 Insufficient memory, 1 Insufficient nvidia.com/gpu, 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint(s). preemption: 0/3 nodes are available: 1 No preemption victims found for incoming pod, 2 Preemption is not helpful for scheduling.
+twonode-b57fc8699-jc7jj: 0/3 nodes are available: 1 Insufficient cpu, 1 Insufficient memory, 1 Insufficient nvidia.com/gpu, 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint(s). preemption: 0/3 nodes are available: 1 No preemption victims found for incoming pod, 2 Preemption is not helpful for scheduling.
+2026-12-23T14:09:05.476676879Z 2026/12/23 14:09:05 INFO set ready labels controller=placement namespace="" name=placement reconcileID=517f3711-fe31-496c-b765-96879961bee8 node=gpu2 labels=[rev.modelwarm.io/hf-c30245698e321974]
+2026-12-23T14:09:05.481721675Z 2026/12/23 14:09:05 INFO removed warming taint controller=placement namespace="" name=placement reconcileID=517f3711-fe31-496c-b765-96879961bee8 node=gpu2
+gpu1: torch_compile_cache/4b32bde3a8 
+gpu2: torch_compile_cache/4b32bde3a8 
+cache_key_factors.json: 2006 leaves, 0 differ between the replicas on gpu1 and gpu2

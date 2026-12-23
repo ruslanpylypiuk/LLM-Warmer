@@ -1,0 +1,20 @@
+{
+ "revisions": [
+  {
+   "bytes": 15242788168,
+   "fetchSeconds": 131,
+   "inUse": 1,
+   "name": "hf-c30245698e321974",
+   "phase": "Ready",
+   "residentBytes": 15079680936,
+   "verifiedAt": "2026-12-23T13:53:16Z"
+  }
+ ],
+ "images": [
+  {
+   "phase": "Present",
+   "pullSeconds": 263,
+   "ref": "docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff"
+  }
+ ]
+}

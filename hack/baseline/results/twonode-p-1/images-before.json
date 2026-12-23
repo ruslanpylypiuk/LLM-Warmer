@@ -1,0 +1,101 @@
+{
+  "images": [
+    {
+      "id": "sha256:5311aaa640f44a86f6ab6ac5152032be1a8d72e30bb69255ce48ad1dda96b39a",
+      "repoTags": [
+        "ECR-REDACTED/modelwarm/agent:main-a17457d"
+      ],
+      "repoDigests": [
+        "ECR-REDACTED/modelwarm/agent@sha256:26e96c6fbe5f736c2f27e888834fcb3022656864db45fad25d5bb21976fe1a78"
+      ],
+      "size": "45469077",
+      "uid": {
+        "value": "65532"
+      },
+      "username": "",
+      "pinned": false
+    },
+    {
+      "id": "sha256:a87dcc2269afafa2ed3377e0e6dbd70ed5f76441cbf555b852165b5571b7d125",
+      "repoTags": [
+        "ECR-REDACTED/modelwarm/agent:main-b1aac6b"
+      ],
+      "repoDigests": [
+        "ECR-REDACTED/modelwarm/agent@sha256:0f8984d3b59dc46db0a0830d2b28cc736eb7b5c454d7447e2f1227826186e5d9"
+      ],
+      "size": "45487933",
+      "uid": {
+        "value": "65532"
+      },
+      "username": "",
+      "pinned": false
+    },
+    {
+      "id": "sha256:723f5e668f1236dad0dddf33cafd94cf6761ae91d42885cc04213133fb41d6d9",
+      "repoTags": [
+        "docker.io/library/python:3.12-slim"
+      ],
+      "repoDigests": [
+        "docker.io/library/python@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14"
+      ],
+      "size": "43323465",
+      "username": "",
+      "pinned": false
+    },
+    {
+      "id": "sha256:4a83b15d3ecfe0d916b2d0a7991bc2854a629b8097017c2ee1ff65b30ae4c07c",
+      "repoTags": [
+        "docker.io/rancher/mirrored-pause:3.10.2"
+      ],
+      "repoDigests": [
+        "docker.io/rancher/mirrored-pause@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4"
+      ],
+      "size": "320805",
+      "uid": {
+        "value": "65535"
+      },
+      "username": "",
+      "pinned": true
+    },
+    {
+      "id": "sha256:0096fc94b83c5ebd83f41dfd64b2a15760996a07b5bea8a40bcb0f279bca5bbf",
+      "repoTags": [],
+      "repoDigests": [
+        "docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff"
+      ],
+      "size": "9998304875",
+      "username": "",
+      "pinned": false
+    },
+    {
+      "id": "sha256:9e9a486aedcfb3a119194a38b3c9bf7075fd82ce7415b806dff9639f8fe64135",
+      "repoTags": [
+        "nvcr.io/nvidia/k8s-device-plugin:v0.20.2"
+      ],
+      "repoDigests": [
+        "nvcr.io/nvidia/k8s-device-plugin@sha256:7673383d44a84bece724d9ca8feeadf4eee69cd46475fdff614cbbca6732d463"
+      ],
+      "size": "55618833",
+      "uid": {
+        "value": "0"
+      },
+      "username": "",
+      "pinned": false
+    },
+    {
+      "id": "sha256:26f10a32ca51c959e91fc8b38debc635fdf96fb4ad714d30f03babba579d856a",
+      "repoTags": [
+        "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.1"
+      ],
+      "repoDigests": [
+        "registry.k8s.io/sig-storage/csi-node-driver-registrar@sha256:f847fb218cdf1d0f0fa79772ca6f46e11d25635eb49c06efb5dccd00b5245ef5"
+      ],
+      "size": "14850047",
+      "uid": {
+        "value": "0"
+      },
+      "username": "",
+      "pinned": false
+    }
+  ]
+}

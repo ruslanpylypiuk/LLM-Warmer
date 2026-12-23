@@ -1,0 +1,5 @@
+after the start (2026-12-23T13:59:11), in seconds: fetch end 133.758 s (agent log), pull end 317.854 s (agent log, image pulled), kubelet Pulled 263.000 s (1 s) '7d9ff" in 4m21.383s (4m21.383s including waiting). Image size: 9998304875 bytes.', taint removed 317.872 s (controller log), replica created 2.000 s, scheduled 317.000 s, Ready 425.000 s (1 s)
+the gpu2 replica: total 423 s, image-pull 0.0 s (event Pulled: image already present), node gpu2
+PASS  the replica's image-pull phase is 0 s: 0.0 s, event Pulled: image already present
+FAIL  gpu2 lost the taint 54.872 s after the later of the fetch's end and the pull's end (the pull's end, by the kubelet's Pulled Event), 0 to 5 s
+FAIL  the replica was Ready 162 s after it, 110 s or less (Ready to the second)
