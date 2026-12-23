@@ -1,6 +1,6 @@
 # 0005: A new revision is a new ModelCache, and a full node refuses the newcomer and says so
 
-Status: accepted, 23 Dec 2026, with all eight recommendations in [Decisions for the owner](#decisions-for-the-owner). LC1 is built: the rollout is in the [quickstart](../quickstart.md#8-move-to-a-new-model-version), and the kind e2e checks the first three marks of the [test plan](#test-plan-with-pass-marks). LC2 to LC4 are not built. It covers the first half of the roadmap item "Lifecycle and distribution": rollouts and disk cleanup. It replaces the Phase 2 outline in [PLAN.md](../PLAN.md#rollouts-and-disk-cleanup-phase-2-first-half).
+Status: accepted, 23 Dec 2026, with all eight recommendations in [Decisions for the owner](#decisions-for-the-owner). LC1 is built: the rollout is in the [quickstart](../quickstart.md#8-move-to-a-new-model-version), and the kind e2e checks the first three marks of the [test plan](#test-plan-with-pass-marks). LC2 is built: `status.nodes.noRoom`, the reason `NoRoom` and the metric phase, with the kind e2e checking the fourth mark. LC3 and LC4 are not built. It covers the first half of the roadmap item "Lifecycle and distribution": rollouts and disk cleanup. It replaces the Phase 2 outline in [PLAN.md](../PLAN.md#rollouts-and-disk-cleanup-phase-2-first-half).
 
 Every claim carries one of three labels. **Measured** means run on 22 Dec 2026 on a 4-core VM, in a unit test or on a three-node kind cluster, one run each, no GPU. **Read** means read in code at commit `0bd3bac`, with file and line. **Inferred** means neither.
 
@@ -202,7 +202,7 @@ metadata:
 | PR | What | Verify | Operator review |
 |---|---|---|---|
 | LC1, built | Docs and one e2e step: the rollout in the quickstart, api.md says a source change is refused, the PLAN outline is rewritten, a GitOps note. No product code. | The first three e2e marks | no |
-| LC2 | `status.nodes.noRoom`, reason `NoRoom`, the metric phase. Reports only, places nothing differently. | Unit cases, the kind `NoRoom` check, size test | no |
+| LC2, built | `status.nodes.noRoom`, reason `NoRoom`, the metric phase. Reports only, places nothing differently. | Unit cases, the kind `NoRoom` check, size test | no |
 | LC3 | The un-place rule | Unit cases, benchmark, a kind run with a new node | **yes**: it changes what placement writes |
 | LC4 | The mount error | CSI unit | **yes**: it changes what an agent tells a pod |
 

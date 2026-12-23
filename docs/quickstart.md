@@ -92,7 +92,7 @@ If you changed the agent's selector in step 2, select the same nodes here. The c
 kubectl -n team-a get modelcache qwen -w
 ```
 
-The columns are `REVISION`, the `ModelRevision` it resolved to, `DESIRED`, the nodes that should hold it, and `READY`, those that do. The cache is `Ready` when the two are equal and above 0. To wait for it:
+The columns are `REVISION`, the `ModelRevision` it resolved to, `DESIRED`, the nodes that should hold it, and `READY`, those that do. The cache is `Ready` when the two are equal and above 0, and no matching node lacks room for the model. To wait for it:
 
 ```bash
 kubectl -n team-a wait modelcache/qwen --for=condition=Ready --timeout=15m
@@ -102,7 +102,7 @@ kubectl get nodecache                       # one per node a model was placed on
 kubectl get nodes -l "rev.modelwarm.io/$rev=ready"
 ```
 
-If it does not get there, `kubectl -n team-a describe modelcache qwen` shows why. `Resolved` is `False` with `Unauthorized`, `NotFound`, `RateLimited` or `Error` when the source did not resolve. `Ready` is `False` with `Pending` until nodes can fetch the revision, `NoNodes` when no matching node can take the revision, and `Warming` while nodes fetch. A node's progress and errors are in its `NodeCache`:
+If it does not get there, `kubectl -n team-a describe modelcache qwen` shows why. `Resolved` is `False` with `Unauthorized`, `NotFound`, `RateLimited` or `Error` when the source did not resolve. `Ready` is `False` with `Pending` until nodes can fetch the revision, `NoNodes` when no matching node can take a revision, `NoRoom` when some matching node has no room for this one (`status.nodes.noRoom` counts them), and `Warming` while nodes fetch. A node's progress and errors are in its `NodeCache`:
 
 ```bash
 kubectl get nodecache <node> -o jsonpath='{range .status.revisions[*]}{.name} {.phase} {.bytes} {.message}{"\n"}{end}'
@@ -268,7 +268,7 @@ kubectl -n team-a delete modelcache qwen      # the cache of step 4, which no po
    kubectl -n team-a get modelcache
    ```
 
-   Both caches should show the same `DESIRED`. The new cache counts only the nodes with room for its revision, so a lower number means some nodes cannot hold both versions. See [a node that cannot hold both](#a-node-that-cannot-hold-both-versions).
+   If some nodes cannot hold both versions, the new cache does not get to `Ready`: it says `NoRoom`, and `status.nodes.noRoom` counts those nodes. See [a node that cannot hold both](#a-node-that-cannot-hold-both-versions).
 
 3. **Point the workload at the new cache.** In Git, this is the one line of the annotation.
 
@@ -305,7 +305,11 @@ The [kind e2e test](../hack/e2e/run.sh) runs these steps in CI, with a Deploymen
 
 ### A node that cannot hold both versions
 
-During a rollout each node holds both revisions, and placement gives the new one only to a node with room for it beyond `placement.diskReservePercent` of its disk (20% by default). A node without that room is left out of the new cache's counts, and nothing tells you so: the new cache can be `Ready` while that node lacks the files. A new pod that lands there waits in `ContainerCreating`, with a `FailedMount` event that says the namespace `may not mount revision`, until the node has room. The `DESIRED` check of step 2 shows such nodes.
+During a rollout each node holds both revisions, and placement gives the new one only to a node with room for it beyond `placement.diskReservePercent` of its disk (20% by default). A node without that room is left out of the new cache's `desired` and counted in its `status.nodes.noRoom`, and the cache stays `Ready=False` with reason `NoRoom`, so the wait of step 2 does not end. A new pod that lands there waits in `ContainerCreating`, with a `FailedMount` event that says the namespace `may not mount revision`, until the node has room. Once the cache says `NoRoom`, the matching nodes whose `NodeCache` does not list the new revision are those without room:
+
+```bash
+kubectl get nodecache -o custom-columns='NODE:.metadata.name,FREE:.status.freeBytes,CAPACITY:.status.capacityBytes,REVISIONS:.spec.revisions[*].name'
+```
 
 Nothing is deleted to make room. A node that holds only one version at a time moves by node pool instead: give the new cache a selector for a new pool, such as a label that only the new nodes carry, and add nodes there. The webhook copies the cache's selector into each new pod, so the new pods run only on the new pool. Once the old pool runs no pod of the old revision, delete the old cache and then the old pool.
 
