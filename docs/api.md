@@ -15,7 +15,7 @@ Namespaced. A tenant's request to keep one model warm on a set of nodes. The use
 | `source.huggingFace.revision` | string, immutable | `main` | A branch, tag, or commit. |
 | `source.huggingFace.include` | []string, at most 64, immutable | all files | Glob patterns of repo paths to fetch. A pattern may not contain a line break. |
 | `source.huggingFace.tokenSecretRef` | `{name, key}` | | A Secret in the same namespace that holds a Hugging Face token. It may change, to rotate the token. The controller resolves with it, and copies it for the mirror Job or, without the mirror, for the nodes (see [`status.origin`](#status-1)). |
-| `revisionPolicy` | `Pin` | `Pin` | `Pin` resolves the revision to a commit once and keeps it. The API server rejects a change to `repo`, `revision` or `include` on a live cache, since the pinned commit belongs to them. Create a new cache instead. |
+| `revisionPolicy` | `Pin` | `Pin` | `Pin` resolves the revision to a commit once and keeps it. The API server rejects a change to `repo`, `revision` or `include` on a live cache, since the pinned commit belongs to them ([Changing the source](#changing-the-source)). |
 | `placement.nodeSelector` | map, required | | Node labels that pick the nodes to hold the model. An empty map picks every node. A node without room for the revision is skipped (see [Placement](#placement)). |
 | `strategy` | `Prefetch` | `Prefetch` | Files are fetched before any pod asks for them. |
 | `rollout.maxConcurrentNodes` | int32, at least 1 | 4 | How many of the cache's nodes may be making progress on its revision at once. The next nodes, in name order, are added as earlier ones stop: see [Waves](#placement) for when a node holds its slot. Without the mirror, each of these nodes downloads from Hugging Face, so this is also what keeps the cache under the Hub's rate limits. |
@@ -23,6 +23,16 @@ Namespaced. A tenant's request to keep one model warm on a set of nodes. The use
 | `warm` | `None` or `OnMount` | `OnMount` | `OnMount` reads the files into node RAM when a pod mounts the model (see [Warm-on-mount](#warm-on-mount)). `None` leaves them on disk only. Caches that share a revision on a node share its RAM, so the node warms it if any of them asks. |
 | `compileCache` | `None` or `Capture` | `None` | `Capture` opts the namespace in to the [compile cache](#compile-cache) for the cache's revision. The namespace stays in while any of its caches of the revision says `Capture`. Once none does, its trees of that revision leave every node. At most 8 namespaces keep compile caches of one revision, the bound of `NodeCache.spec.revisions[].compileNamespaces`. Past 8, the namespaces nodes already list keep their places. The rest follow by the creation of their oldest such cache, then by name. A cache that is left out gets `CompileCache=False`, and its pods get no compile cache volume. |
 | `images` | set of at most 2 image references | | The container images of the cache's pods, which each node that holds the model pulls while it fetches the model, so that a new node has them before a pod needs them. Only while the operator has [image warming](#image-warming) on. Each must be pinned by digest: a name, an optional `:tag`, then `@sha256:` and 64 lowercase hex digits, at most 255 characters in all. For example `docker.io/vllm/vllm-openai@sha256:<64 hex>`, `vllm/vllm-openai:v0.11.0@sha256:<64 hex>`, or `registry.example.com:5000/ml/vllm-openai@sha256:<64 hex>`. It may change, to follow the workload's image. |
+
+### Changing the source
+
+`repo`, `revision` and `include` cannot change once the cache exists. A patch of the revision is refused with:
+
+```
+The ModelCache "qwen-a8b602d" is invalid: spec.source.huggingFace.revision: Invalid value: "7ae557604adf67be50417f59c2c2f167def9a775": revision is immutable
+```
+
+A change of `repo` ends in `repo is immutable`. A change of `include`, as adding or removing it, gets `spec.source.huggingFace: Invalid value: include is immutable`. A new version of a model is a new cache, and the workload moves to it with its own rolling update: [Move to a new model version](quickstart.md#8-move-to-a-new-model-version). Do not delete a cache and create it again under the same name with another source, as a GitOps tool does when told to force a change: pods of one ReplicaSet then mix two revisions.
 
 ### status
 
@@ -252,7 +262,7 @@ The pod is refused, with the reason in the event of its ReplicaSet or Job, when:
 - it has a `modelwarm.io` volume whose `revision` attribute is not a valid revision name, or one without `readOnly: true` whose `compileKey` attribute is missing or not `sha256:<64 lowercase hex>`, or two without `readOnly: true`, counting the one the webhook adds. The agent would refuse to mount them, and the pod would wait in `ContainerCreating` for good;
 - no controller replica answers. Pods that use no model never reach the webhook.
 
-Changing the source of a `ModelCache` that pods use is not supported yet: pods of one Deployment would mix revisions, and one created just before the change may never start. Create a new cache and point the Deployment at it.
+The source of a `ModelCache` cannot change, so a new version of a model is a new cache, and pointing the annotation at it rolls the workload: [Move to a new model version](quickstart.md#8-move-to-a-new-model-version).
 
 ### How long a pod took to start
 

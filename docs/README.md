@@ -11,7 +11,7 @@ The docs come in two kinds. The **internals guide** explains how ModelWarm works
 You write a `ModelCache` and a pod. You want the pod to start fast.
 
 1. [The project README](../README.md) says what ModelWarm does and what was measured.
-2. [Quickstart, steps 4 to 7](quickstart.md#4-cache-a-model) cache a model, give a pod the model, and read the cold-start report. [Step 8](quickstart.md#8-gated-models) covers gated models.
+2. [Quickstart, steps 4 to 7](quickstart.md#4-cache-a-model) cache a model, give a pod the model, and read the cold-start report. [Step 8](quickstart.md#8-move-to-a-new-model-version) moves a workload to a new version of the model, and [step 9](quickstart.md#9-gated-models) covers gated models.
 3. [Concepts](internals/01-concepts.md) explains where the time of a start goes and which part ModelWarm removes.
 4. [Life of a pod](internals/03-life-of-a-pod.md) explains what the annotation does to your pod and why a pod can be refused.
 5. [API reference, using a model in a pod](api.md#using-a-model-in-a-pod) lists every change and refusal.
@@ -20,7 +20,7 @@ You write a `ModelCache` and a pod. You want the pod to start fast.
 
 You install the chart, choose the nodes, and get called when a cache does not become Ready.
 
-1. [Quickstart, steps 1 to 3](quickstart.md#1-prerequisites) cover the prerequisites, the node choice and the install. The later steps cover [the mirror](quickstart.md#9-the-s3-mirror-opt-in), [the compile cache](quickstart.md#10-the-compile-cache-opt-in), [image warming](quickstart.md#11-image-warming-opt-in), [upgrade](quickstart.md#12-upgrade) and [uninstall](quickstart.md#13-uninstall).
+1. [Quickstart, steps 1 to 3](quickstart.md#1-prerequisites) cover the prerequisites, the node choice and the install. The later steps cover [the mirror](quickstart.md#10-the-s3-mirror-opt-in), [the compile cache](quickstart.md#11-the-compile-cache-opt-in), [image warming](quickstart.md#12-image-warming-opt-in), [upgrade](quickstart.md#13-upgrade) and [uninstall](quickstart.md#14-uninstall).
 2. [Concepts](internals/01-concepts.md) and [Life of a model](internals/02-life-of-a-model.md) explain what happens after `kubectl apply` and where to look when it stalls.
 3. [The node store](internals/04-node-store.md) explains the disk layout, crash recovery, and the two disk limits.
 4. [Architecture](ARCHITECTURE.md) has the [failure modes](ARCHITECTURE.md#6-failure-modes), the [metrics](ARCHITECTURE.md#7-observability) and the [security model](ARCHITECTURE.md#8-security).
@@ -57,7 +57,7 @@ Then read [CONTRIBUTING.md](../CONTRIBUTING.md) for the workflow and the checks,
 
 | Document | What is in it |
 |---|---|
-| [Quickstart](quickstart.md) | From install to a pod that mounts a warm model, gated models, the mirror, the compile cache, upgrade, uninstall |
+| [Quickstart](quickstart.md) | From install to a pod that mounts a warm model, a move to a new model version, gated models, the mirror, the compile cache, upgrade, uninstall |
 | [API reference](api.md) | Every field of the three custom resources, the pod annotations, placement, labels and the taint |
 | [Architecture](ARCHITECTURE.md) | Components, state and owners, key flows, failure modes, observability, security |
 | [Baseline](baseline.md) | The cold-start measurements and how to rerun them |
@@ -70,9 +70,9 @@ Then read [CONTRIBUTING.md](../CONTRIBUTING.md) for the workflow and the checks,
 | [Decision 0002](decisions/0002-origin-direct-by-default.md) | Why nodes fetch from Hugging Face by default, and when the mirror helps |
 | [Decision 0003](decisions/0003-compile-cache.md) | The compile cache: a private volume per pod, captured by the agent before the pod takes traffic |
 | [Decision 0004](decisions/0004-image-warming.md) | Image warming: an image is pulled when its cache is placed. The pull is built, off by default, and not measured on a GPU. The GPU probe dropped the second half, reading image files at mount |
-| [Decision 0005](decisions/0005-rollouts-and-disk-cleanup.md) | Rollouts and disk cleanup: a new revision is a new ModelCache, nothing is evicted, and a full node refuses the newcomer and says so. Proposed, not built |
+| [Decision 0005](decisions/0005-rollouts-and-disk-cleanup.md) | Rollouts and disk cleanup: a new revision is a new ModelCache, nothing is evicted, and a full node refuses the newcomer and says so. Accepted. The rollout is documented and tested on kind. The full-node report is not built |
 | [Plan](PLAN.md) | The phases and the order in which the parts were built |
 
 ## What is built
 
-The weight path is built and measured: prefetch, verification, the read-only mount, warming on mount, and the cold-start report. The compile cache is built and opt-in. Its measurement on a GPU is still open. Image warming is built and off by default: a node pulls the images its caches list while it fetches the model. It is checked on kind and not measured on a GPU.
+The weight path is built and measured: prefetch, verification, the read-only mount, warming on mount, and the cold-start report. The compile cache is built and opt-in. Its measurement on a GPU is still open. Image warming is built and off by default: a node pulls the images its caches list while it fetches the model. It is checked on kind and not measured on a GPU. A move to a new model version, a second cache and the workload's own rolling update, is documented and checked on kind. A node without room for a new revision is still left out without a word: the report of [decision 0005](decisions/0005-rollouts-and-disk-cleanup.md) is not built.
