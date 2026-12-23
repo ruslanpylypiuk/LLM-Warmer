@@ -98,7 +98,7 @@ func parseFlags(fs *flag.FlagSet, args []string, getenv func(string) string) (op
 	fs.StringVar(&o.storeHostDir, "store-host-dir", "", "--store-dir as a path on the node, which reader pods mount; required with --warm-image")
 	fs.Int64Var(&o.compileVolumeBytes, "compile-volume-bytes", 0, "size of each pod's compile cache volume, a cap the kernel enforces; 0 refuses every compile cache volume")
 	fs.IntVar(&o.diskFloorPercent, "disk-floor-percent", store.DefaultFloorPercent, "share of the store's filesystem, 0 to 100, that the agent keeps free: it starts no fetch that would take the free space below it. Keep it below the controller's --disk-reserve-percent, or 0, which lets fetches take every free byte")
-	fs.DurationVar(&o.pullDeadline, "image-pull-deadline", 15*time.Minute, "how long a pull reader may run before its image is Failed and pulled again after a backoff")
+	fs.DurationVar(&o.pullDeadline, "image-pull-deadline", 15*time.Minute, "how long a pull reader may wait for its container to start before its image is Failed and pulled again after a backoff")
 	fs.StringVar(&o.namespace, "namespace", "", "namespace that holds the reader pods and the credentials Secrets its NodeCache names. The agent may create pods there, so it must not be the controller's")
 	err := fs.Parse(args)
 	return o, err

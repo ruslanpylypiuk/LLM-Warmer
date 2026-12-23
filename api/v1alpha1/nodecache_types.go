@@ -260,7 +260,7 @@ type NodeImageStatus struct {
 	Ref ImageRef `json:"ref"`
 	// +required
 	Phase ImagePhase `json:"phase"`
-	// PullSeconds is how long the pull took, from the agent creating the reader until it ended.
+	// PullSeconds is how long the pull took, from the agent creating the reader until its container started.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	PullSeconds int32 `json:"pullSeconds,omitempty"`
@@ -269,9 +269,10 @@ type NodeImageStatus struct {
 	Message string `json:"message,omitempty"`
 }
 
-// ImagePhase is where the pull of an image stands. Pulling: the agent created the reader, and it has not ended.
-// Present: the reader ended well, so the kubelet had pulled the image. Failed: the reader failed, or had not ended
-// within the pull deadline, and the agent retries after a backoff.
+// ImagePhase is where the pull of an image stands. Pulling: the agent created the reader, and its container has not
+// started. Present: the reader's container started, which the kubelet does only once it has pulled the image. Failed:
+// the reader ended before its container started, or its container had not started within the pull deadline, and the
+// agent retries after a backoff.
 // +kubebuilder:validation:Enum=Pulling;Present;Failed
 type ImagePhase string
 

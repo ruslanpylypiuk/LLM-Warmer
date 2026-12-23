@@ -61,7 +61,8 @@ type Config struct {
 	Capture func(v1alpha1.NodeCapture, compilekey.NodeClass) v1alpha1.NodeCaptureStatus
 	// Pulls pulls the spec's images. Nil fails every image.
 	Pulls Pulls
-	// PullDeadline is how long a pull reader may run before its image is Failed and pulled again after a backoff.
+	// PullDeadline is how long a pull reader may wait for its container to start before its image is Failed and
+	// pulled again after a backoff.
 	PullDeadline time.Duration
 	// Events records the end of each pull on the NodeCache. Nil records none.
 	Events events.EventRecorder
@@ -101,7 +102,7 @@ type Reconciler struct {
 }
 
 // writtenImages are the images of a status write, and the NodeCache it went to. The cache may not show the write yet
-// at the next pass: the delete of a finished pull reader, which follows the write, wakes that pass.
+// at the next pass: the delete of a pull reader, which follows the write, wakes that pass.
 type writtenImages struct {
 	uid    types.UID
 	images []v1alpha1.NodeImageStatus
