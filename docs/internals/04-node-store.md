@@ -43,7 +43,7 @@ flowchart TD
 
 **Preallocation.** Before the first byte arrives, the store reserves the file's full size on disk with `fallocate`. A fetch therefore cannot run out of space halfway through a file. The store checks the disk floor at this moment.
 
-**Ranged writes.** The store splits a file into chunks of 64 MiB. For each chunk it asks the source for that byte range and writes the bytes at their offset in the data file. Several chunks are in flight at once. The agent has 8 read slots by default, shared by every revision the node is fetching, so more revisions do not mean more load on the source.
+**Ranged writes.** The store splits a file into chunks of 64 MiB. For each chunk it asks the source for that byte range and writes the bytes at their offset in the data file. The Hugging Face source asks `/resolve/` once per file and reads the other chunks from the signed address that the Hub redirects to. Several chunks are in flight at once. The agent has 8 read slots by default, shared by every revision the node is fetching, so more revisions do not mean more load on the source.
 
 **Chunk markers.** When a chunk's bytes are written, the store calls `fsync` on the data file and then creates an empty file named `<index>.done`. A marker may exist only when the bytes under it are durable. After a crash, a marker over zeros would be a silent hole in a model file.
 
