@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
@@ -75,7 +76,7 @@ func (c *Client) Resolve(ctx context.Context, repo, revision string, include []s
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", manifest.Manifest{}, statusError(resp, "resolve "+what)
+		return "", manifest.Manifest{}, c.statusError(resp, "resolve "+what)
 	}
 	var info revisionInfo
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
@@ -159,41 +160,133 @@ func gated(raw json.RawMessage) bool {
 	return s != "" && s != "false" && s != "null"
 }
 
-// Source serves the files of one commit of repo.
+// Source serves the files of one commit of repo, with the token c has now.
 func (c *Client) Source(repo, commit string) source.Source {
-	return revisionSource{c: c, repo: repo, commit: commit}
+	return &revisionSource{c: *c, repo: repo, commit: commit, addrs: map[string]*address{}}
 }
 
+// maxAddresses bounds the addresses one source keeps. Past it they are all dropped, and each file still being read
+// asks /resolve/ once more.
+const maxAddresses = 256
+
+// revisionSource asks /resolve/ once per file, and reads the file's other ranges from where that answer came from:
+// the signed CDN address the Hub redirects to, until the CDN refuses it. An address is a bearer credential. It stays
+// in memory, in a source of one token, repo and commit, and no error names it.
 type revisionSource struct {
-	c            *Client
+	c            Client
 	repo, commit string
+
+	mu    sync.Mutex
+	addrs map[string]*address // by file path
 }
 
-func (s revisionSource) Open(ctx context.Context, f manifest.File, off, length int64) (io.ReadCloser, error) {
+// address is one /resolve/ answer, shared by the readers of a file. Its fields are set before done is closed.
+type address struct {
+	done chan struct{}
+	// url is where the answer's bytes came from: the end of its redirects, or the /resolve/ URL itself when the origin
+	// answered with the bytes.
+	url string
+	err error
+	// abandoned says the request ended with its reader's context, so the other readers must ask again.
+	abandoned bool
+}
+
+func (s *revisionSource) Open(ctx context.Context, f manifest.File, off, length int64) (io.ReadCloser, error) {
 	if length == 0 {
 		return io.NopCloser(strings.NewReader("")), nil
 	}
 	what := fmt.Sprintf("%s/%s [%d, +%d)", s.repo, f.Path, off, length)
-	resp, err := s.c.do(ctx, http.MethodGet, s.c.fileURL(s.repo, s.commit, f.Path), http.Header{
+	resolve := s.c.fileURL(s.repo, s.commit, f.Path)
+	for retried := false; ; retried = true {
+		a, lead, err := s.address(ctx, f.Path)
+		if err != nil {
+			return nil, err
+		}
+		if lead {
+			r, at, err := s.c.get(ctx, resolve, off, length, what)
+			s.settle(f.Path, a, at, err, err != nil && ctx.Err() != nil)
+			return r, err
+		}
+		r, _, err := s.c.get(ctx, a.url, off, length, what)
+		// The CDN refuses an expired address. The next reader asks /resolve/ for a new one, and this chunk is tried
+		// once more.
+		if errors.Is(err, source.ErrUnauthorized) && a.url != resolve && !retried {
+			s.forget(f.Path, a)
+			continue
+		}
+		return r, err
+	}
+}
+
+// address returns the file's /resolve/ answer, once a request in flight for it has ended. With lead set there is
+// none: the caller makes the request and settles a.
+func (s *revisionSource) address(ctx context.Context, p string) (*address, bool, error) {
+	for {
+		s.mu.Lock()
+		a, ok := s.addrs[p]
+		if !ok {
+			if len(s.addrs) >= maxAddresses {
+				clear(s.addrs)
+			}
+			a = &address{done: make(chan struct{})}
+			s.addrs[p] = a
+		}
+		s.mu.Unlock()
+		if !ok {
+			return a, true, nil
+		}
+		select {
+		case <-a.done:
+		case <-ctx.Done():
+			return nil, false, context.Cause(ctx)
+		}
+		if !a.abandoned {
+			return a, false, a.err
+		}
+	}
+}
+
+// settle records the lead reader's answer and wakes the readers waiting for it. A failed answer is forgotten, so the
+// next reader asks again.
+func (s *revisionSource) settle(p string, a *address, at string, err error, abandoned bool) {
+	a.url, a.err, a.abandoned = at, err, abandoned
+	if err != nil {
+		s.forget(p, a)
+	}
+	close(a.done)
+}
+
+// forget drops a, unless another answer has taken its place.
+func (s *revisionSource) forget(p string, a *address) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.addrs[p] == a {
+		delete(s.addrs, p)
+	}
+}
+
+// get reads [off, off+length) at u, and returns where the bytes came from after any redirects.
+func (c *Client) get(ctx context.Context, u string, off, length int64, what string) (io.ReadCloser, string, error) {
+	resp, err := c.do(ctx, http.MethodGet, u, http.Header{
 		"Range": {fmt.Sprintf("bytes=%d-%d", off, off+length-1)},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("hf: get %s: %w", what, err)
+		return nil, "", fmt.Errorf("hf: get %s: %w", what, err)
 	}
 	switch {
 	case resp.StatusCode == http.StatusPartialContent && strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", off)):
 	case resp.StatusCode == http.StatusOK && off == 0:
 	case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent:
 		resp.Body.Close()
-		return nil, fmt.Errorf("hf: get %s: server did not honor the range (status %d, Content-Range %q)", what, resp.StatusCode, resp.Header.Get("Content-Range"))
+		return nil, "", fmt.Errorf("hf: get %s: server did not honor the range (status %d, Content-Range %q)", what, resp.StatusCode, resp.Header.Get("Content-Range"))
 	default:
 		defer resp.Body.Close()
-		return nil, statusError(resp, "get "+what)
+		return nil, "", c.statusError(resp, "get "+what)
 	}
 	return struct {
 		io.Reader
 		io.Closer
-	}{io.LimitReader(resp.Body, length), resp.Body}, nil
+	}{io.LimitReader(resp.Body, length), resp.Body}, resp.Request.URL.String(), nil
 }
 
 func (c *Client) baseURL() string {
@@ -201,6 +294,12 @@ func (c *Client) baseURL() string {
 		return strings.TrimSuffix(c.BaseURL, "/")
 	}
 	return DefaultBaseURL
+}
+
+// isOrigin says whether u is on the endpoint's host and scheme.
+func (c *Client) isOrigin(u *url.URL) bool {
+	b, err := url.Parse(c.baseURL())
+	return err == nil && strings.EqualFold(u.Host, b.Host) && u.Scheme == b.Scheme
 }
 
 func (c *Client) fileURL(repo, commit, p string) string {
@@ -211,12 +310,12 @@ func (c *Client) fileURL(repo, commit, p string) string {
 	return c.baseURL() + "/" + repo + "/resolve/" + commit + "/" + strings.Join(parts, "/")
 }
 
-// do sends one request. Redirects are followed, and the token is sent only to the host the request was made to:
-// Hugging Face redirects file reads to signed CDN URLs, which need none.
+// do sends one request, with the token only if it goes to the endpoint's host and scheme. Redirects are followed, and
+// the token is dropped on one to any other: Hugging Face redirects file reads to signed CDN addresses, which need none.
 func (c *Client) do(ctx context.Context, method, u string, h http.Header) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, u, nil)
 	if err != nil {
-		return nil, err
+		return nil, redact(err)
 	}
 	for k, v := range h {
 		req.Header[k] = v
@@ -226,11 +325,31 @@ func (c *Client) do(ctx context.Context, method, u string, h http.Header) (*http
 	if hc == nil {
 		hc = http.DefaultClient
 	}
-	if c.Token != "" {
+	if c.Token != "" && c.isOrigin(req.URL) {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 		hc = tokenToOriginOnly(hc)
 	}
-	return hc.Do(req)
+	resp, err := hc.Do(req)
+	return resp, redact(err)
+}
+
+// redact cuts the URL in an error of the HTTP client down to its scheme and host. The client names the URL it failed
+// at, which after a redirect is a signed address that works for anyone who reads it.
+func redact(err error) error {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	u, perr := url.Parse(ue.URL)
+	ue.URL = ""
+	if perr == nil {
+		ue.URL = u.Scheme + "://" + u.Host
+	}
+	// Go quotes a Location header it cannot parse.
+	if strings.HasPrefix(ue.Err.Error(), "failed to parse Location header") {
+		ue.Err = errors.New("failed to parse Location header")
+	}
+	return err
 }
 
 // tokenToOriginOnly returns a copy of hc that drops Authorization from a redirect to any host or scheme but the
@@ -254,11 +373,16 @@ func tokenToOriginOnly(hc *http.Client) *http.Client {
 	return &c
 }
 
-func statusError(resp *http.Response, what string) error {
-	msg := resp.Header.Get("X-Error-Message")
-	if msg == "" {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		msg = strings.TrimSpace(string(b))
+// statusError describes an answer that is not the bytes. It quotes the origin's own message only: another host is the
+// CDN behind a redirect, and its error page may repeat the signed address it was given.
+func (c *Client) statusError(resp *http.Response, what string) error {
+	msg := http.StatusText(resp.StatusCode) + ", from " + resp.Request.URL.Host
+	if c.isOrigin(resp.Request.URL) {
+		msg = resp.Header.Get("X-Error-Message")
+		if msg == "" {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			msg = strings.TrimSpace(string(b))
+		}
 	}
 	err := fmt.Errorf("hf: %s: HTTP %d: %s", what, resp.StatusCode, msg)
 	switch code := resp.StatusCode; {
