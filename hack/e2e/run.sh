@@ -928,6 +928,109 @@ YAML
 	eventually images_condition_is " "
 fi
 
+step "a new node given two revisions before its agent reports keeps the first by name that fits, and loses its warming taint once that one is Ready"
+# The un-place rule of decision 0005. The GPU node plays a new one: its agent is stopped and its NodeCache made again,
+# so placement does not know its disk. This test then writes the agent's reports, on a disk that holds one of the two
+# revisions above the controller's reserve. It comes after the image steps, since it replaces the agent pod whose
+# token they use.
+report_as_agent() { # free bytes, then revision=phase for each revision not Ready: writes the GPU node's status, on a
+	# disk of $disk bytes, with every other revision in its spec Ready
+	local status
+	status=$(python3 -c '
+import json, sys
+from datetime import datetime, timezone
+nc, revs = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+size = {r["metadata"]["name"]: sum(f["size"] for f in r["spec"]["files"]) for r in revs["items"]}
+phases = dict(a.split("=") for a in sys.argv[5:])
+now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+rows = []
+for r in nc["spec"].get("revisions", []):
+    row = {"name": r["name"], "phase": phases.get(r["name"], "Ready")}
+    if row["phase"] == "Ready":
+        row.update(bytes=size[r["name"]], verifiedAt=now)
+    rows.append(row)
+print(json.dumps({"status": {"capacityBytes": int(sys.argv[3]), "freeBytes": int(sys.argv[4]), "revisions": rows}}))' \
+		"$(kubectl get nodecache "$gpu" -o json)" "$(kubectl get modelrevision -o json)" "$disk" "$@") &&
+		kubectl patch nodecache "$gpu" --subresource=status --type=merge -p "$status" >/dev/null
+}
+spec_of_gpu() { kubectl get nodecache "$gpu" -o jsonpath='{.spec.revisions[*].name}'; }
+in_spec() { [[ " $(spec_of_gpu) " == *" $1 "* ]]; } # revision
+both_placed() { in_spec "$rev_x" && in_spec "$rev_y"; }
+only_first() { in_spec "$first" && ! in_spec "$second"; }
+counts_of() { # cache: its desired and noRoom, and its Ready reason
+	kubectl -n "$ns" get modelcache "$1" -o jsonpath='{.status.nodes.desired} {.status.nodes.noRoom} {.status.conditions[?(@.type=="Ready")].reason}'
+}
+counts_are() { [ "$(counts_of "$1")" = "$2" ]; } # cache, want
+old=$agent_pod
+agent_stopped=1
+kubectl -n "$system" patch ds modelwarm-agent -p '{"spec":{"template":{"spec":{"nodeSelector":{"mw-e2e-stopped":"true"}}}}}' >/dev/null
+kubectl -n "$system" wait pod "$old" --for=delete --timeout=90s
+uid=$(kubectl get nodecache "$gpu" -o jsonpath='{.metadata.uid}')
+kubectl delete nodecache "$gpu" >/dev/null
+remade() { local u; u=$(kubectl get nodecache "$gpu" -o jsonpath='{.metadata.uid}') && [ -n "$u" ] && [ "$u" != "$uid" ]; }
+eventually remade
+# Placement takes the taint off a node nothing holds; this one holds the caches that wait for its agent.
+kubectl taint node "$gpu" modelwarm.io/warming=:NoSchedule >/dev/null
+tainted=1
+for c in "$commit_a" "$commit_b"; do
+	kubectl -n "$ns" apply -f - >/dev/null <<YAML
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelCache
+metadata: {name: new-node-${c:0:7}}
+spec:
+  source: {huggingFace: {repo: $repo, revision: $c, include: [config.json]}}
+  placement: {nodeSelector: {$selector_key: "true"}}
+YAML
+done
+resolved() { [ -n "$(kubectl -n "$ns" get modelcache "$1" -o jsonpath='{.status.resolvedRevision}')" ]; }
+within 60 resolved "new-node-${commit_a:0:7}"
+within 60 resolved "new-node-${commit_b:0:7}"
+rev_x=$(kubectl -n "$ns" get modelcache "new-node-${commit_a:0:7}" -o jsonpath='{.status.resolvedRevision}')
+rev_y=$(kubectl -n "$ns" get modelcache "new-node-${commit_b:0:7}" -o jsonpath='{.status.resolvedRevision}')
+mapfile -t by_name < <(printf '%s\n' "$rev_x" "$rev_y" | LC_ALL=C sort)
+first=${by_name[0]}
+second=${by_name[1]}
+cache_of() { [ "$1" = "$rev_x" ] && echo "new-node-${commit_a:0:7}" || echo "new-node-${commit_b:0:7}"; } # revision
+eventually both_placed
+echo "with its disk unknown, $gpu was given $(spec_of_gpu)"
+read -r _ reserve < <(controller_arg disk-reserve-percent)
+size_of() { kubectl get modelrevision "$1" -o jsonpath='{range .spec.files[*]}{.size}{"\n"}{end}' | awk '{n += $1} END {print n}'; }
+disk=$((100 << 30))
+above=$((disk * reserve / 100))
+# The first report, while the disk probe holds back every fetch: room for both revisions but one byte.
+report_as_agent $((above + $(size_of "$first") + $(size_of "$second") - 1)) "$first=Pending" "$second=Pending"
+eventually only_first
+eventually counts_are "$(cache_of "$second")" "0 1 NoRoom"
+eventually counts_are "$(cache_of "$first")" "1  Warming"
+tainted_now || fail "placement removed the warming taint of $gpu while $first was not Ready"
+placed_second() {
+	kubectl get nodecache "$gpu" -o json |
+		python3 -c 'import json, sys; sys.exit(("placed.modelwarm.io/" + sys.argv[1]) not in json.load(sys.stdin)["metadata"].get("annotations", {}))' "$second"
+}
+if placed_second; then fail "$gpu keeps the placement time of $second"; fi
+echo "$gpu kept $first and let $second go: $(kubectl -n "$ns" get modelcache "$(cache_of "$second")" -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}')"
+gen=$(kubectl get nodecache "$gpu" -o jsonpath='{.metadata.generation}')
+sleep 10
+[ "$(kubectl get nodecache "$gpu" -o jsonpath='{.metadata.generation}')" = "$gen" ] || fail "placement wrote the spec of $gpu again: $(spec_of_gpu)"
+# The agent fetched the first: its bytes leave the free space, which still has no room for the second.
+report_as_agent $((above + $(size_of "$second") - 1))
+eventually untainted_now
+tainted=
+kubectl -n "$ns" wait "modelcache/$(cache_of "$first")" --for=condition=Ready --timeout=30s >/dev/null
+counts_are "$(cache_of "$second")" "0 1 NoRoom" || fail "$(cache_of "$second") says $(counts_of "$(cache_of "$second")"), want no room on $gpu"
+echo "$gpu lost its warming taint with $first Ready, and still has no room for $second"
+# The agent's own report has room for the second, which placement gives the node again.
+start_agent
+back() {
+	agent_pod=$(kubectl -n "$system" get pod -l app.kubernetes.io/name=modelwarm-agent --field-selector "spec.nodeName=$gpu" -o jsonpath='{.items[0].metadata.name}')
+	[ -n "$agent_pod" ] && [ "$agent_pod" != "$old" ]
+}
+within 90 back
+kubectl -n "$system" wait pod "$agent_pod" --for=condition=Ready --timeout=120s >/dev/null
+kubectl -n "$ns" wait "modelcache/new-node-${commit_a:0:7}" "modelcache/new-node-${commit_b:0:7}" modelcache/tiny --for=condition=Ready --timeout=120s
+echo "with its agent back, $gpu holds $(spec_of_gpu)"
+kubectl -n "$ns" delete modelcache "new-node-${commit_a:0:7}" "new-node-${commit_b:0:7}" --wait=false >/dev/null
+
 cap=$(kubectl -n "$system" get ds modelwarm-agent -o json | python3 -c '
 import json, sys
 args = json.load(sys.stdin)["spec"]["template"]["spec"]["containers"][0]["args"]

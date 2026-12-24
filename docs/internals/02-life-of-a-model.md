@@ -57,7 +57,7 @@ If the cache uses a token, this reconciler copies it into a Secret named `mw-cre
 Placement is one function, `Plan`, in [internal/controller/placement/plan.go](../../internal/controller/placement/plan.go). It takes every node, cache, revision and `NodeCache`, and returns the changes to make. For `qwen` it works as follows.
 
 1. It selects the nodes that match the cache's `nodeSelector`, whose kubelet is Ready, and that are not cordoned.
-2. It drops the nodes without room, and counts them in the cache's `status.nodes.noRoom`. Room is the free space the node will have once every revision already listed for it has finished fetching, minus a reserve of 20% of the disk. A node that has not reported its free space yet counts as having room. A node holds at most 64 revisions.
+2. It drops the nodes without room, and counts them in the cache's `status.nodes.noRoom`. Room is the free space the node will have once every revision already listed for it has finished fetching, minus a reserve of 20% of the disk. A node that has not reported its free space yet counts as having room. Once it reports, a revision it was given but has not started leaves it again if it does not fit, the first by name kept. A node holds at most 64 revisions.
 3. It gives the revision to at most `rollout.maxConcurrentNodes` nodes at a time. The default is 4. The next nodes follow in name order as earlier ones become Ready. This is a placement wave.
 
 Placement writes its decision into each chosen node's `NodeCache`, as one entry in `spec.revisions`. The entry carries the revision name, the authorized namespaces, whether to warm on mount, the source, and the name of the token Secret if there is one. If the node has no `NodeCache` yet, placement creates it.
