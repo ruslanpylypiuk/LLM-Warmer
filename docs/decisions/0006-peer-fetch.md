@@ -1,6 +1,6 @@
 # 0006: Peer-to-peer fetch is not built now, and a fleet is filled by a wider wave
 
-Status: proposed, 24 Dec 2026. It covers the last part of the roadmap item "Lifecycle and distribution". It answers the question that [0005](0005-rollouts-and-disk-cleanup.md#left-for-the-second-half) left open, whether the opt-in mirror already covers what peers were for. If accepted, it replaces the first and last points of the Phase 3 outline in [PLAN.md](../PLAN.md#later-phases-outline-planned-in-detail-when-phase-1-lands).
+Status: accepted, 24 Dec 2026, with all five recommendations in [Decisions for the owner](#decisions-for-the-owner). DS1 is built: the quickstart says [how many nodes should fetch at once](../quickstart.md#how-many-nodes-fetch-at-once). It covers the last part of the roadmap item "Lifecycle and distribution". It answers the question that [0005](0005-rollouts-and-disk-cleanup.md#left-for-the-second-half) left open, whether the opt-in mirror already covers what peers were for. It replaces the first and last points of the Phase 3 outline in [PLAN.md](../PLAN.md#later-phases-outline-planned-in-detail-when-phase-1-lands).
 
 Every claim carries one of three labels. **Measured** means run on 24 Dec 2026 on a 4-core VM. The runs went against the public Hub with headers and single bytes only, over loopback, or on a two-node kind cluster (Kubernetes v1.35.0). No GPU and no cloud were used. Numbers measured earlier on a GPU instance are quoted from [baseline.md](../baseline.md) and [PLAN.md](../PLAN.md) and say so. **Read** means read in code at commit `5ba7506`, with file and line, or on a public page, with its link. **Inferred** means neither. Every fleet time and every dollar figure is inferred. They come from a model whose inputs are listed.
 
@@ -367,7 +367,7 @@ Only real hardware can show:
 
 | PR | What | Verify | Operator review |
 |---|---|---|---|
-| DS1 | Docs only. The tables above in the quickstart's mirror section and in api.md at `rollout.maxConcurrentNodes`. PLAN.md Phase 3 rewritten to match this record | `make check` | no |
+| DS1, built | Docs only. Shorter forms of the tables above in the quickstart's mirror section, and a link to them in api.md at `rollout.maxConcurrentNodes`. PLAN.md Phase 3 rewritten to match this record | `make check` | no |
 | DS2 | `internal/source/hf` remembers the signed address per file, and reads `RateLimit` on a 429 | The DS2 marks | **yes**: it changes how every node talks to the Hub |
 | DS3, waits for a user | Chart values for an S3 endpoint and for credentials from a Secret | A kind run against a local S3-compatible server | **yes**: a new credential path |
 | DS4, waits for a user | Parallel ranged reads in the mirror Job | The Job's rate on a GPU node, against 42 MB/s | no |
