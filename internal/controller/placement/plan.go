@@ -36,8 +36,8 @@ const (
 	MaxRevisionsPerNode = 64
 	// AgentTimeout is how long a node's agent may take to report a revision or an image placement added to its
 	// NodeCache, and to report anything at all once that NodeCache exists. Past it the node is taken to have no
-	// working agent: it keeps what it holds, but holds no slot in a wave and does not count in status.nodes, and an
-	// image it has not reported no longer keeps its warming taint.
+	// working agent: it keeps what it holds, but holds no slot in a wave and counts in status.nodes.silent rather than
+	// the other counts, and an image it has not reported no longer keeps its warming taint.
 	AgentTimeout = 5 * time.Minute
 
 	ConditionReady = "Ready"
@@ -226,13 +226,15 @@ func (n *nodeState) progressing(rev string, proven bool, c *clock) bool {
 // their kubelet stops being Ready, they are cordoned, or their agent has not reported the revision within AgentTimeout.
 // A Failed node stops too once some node holds the revision Ready, so its failure is its own; before that it may be the
 // source's (a Hub rate limit, a bad token), and the wave keeps bounding the source's load. Only the targets that can
-// take the revision count in status.nodes: Ready, uncordoned nodes whose agent reports, Failed ones included. A
-// matching node that could take a revision, but does not hold this one and has no room for it or already lists
-// MaxRevisionsPerNode, counts in status.nodes.noRoom instead, and keeps the cache from Ready, since a pod of the cache
-// can still land there. A node's NodeCache lists every revision some cache placed there, and a revision leaves it once
-// no cache does. The NodeCache stays when its list empties, so the agent deletes the files. While a cache's
-// ModelRevision is missing, as until the resolver recreates it, the nodes that list the revision keep their entry for
-// it as it is, and no other node gets it.
+// take the revision count in status.nodes: Ready, uncordoned nodes whose agent reports, Failed ones included. A Ready,
+// uncordoned matching node left out only because its agent has not reported counts in status.nodes.silent, which the
+// Ready condition's message names. It does not keep the cache from Ready, so one dead agent cannot hold a cache back
+// for good, but it keeps its warming taint. A matching node that could take a revision, but does not hold this one and
+// has no room for it or already lists MaxRevisionsPerNode, counts in status.nodes.noRoom instead, and keeps the cache
+// from Ready, since a pod of the cache can still land there. A node's NodeCache lists every revision some cache placed
+// there, and a revision leaves it once no cache does. The NodeCache stays when its list empties, so the agent deletes
+// the files. While a cache's ModelRevision is missing, as until the resolver recreates it, the nodes that list the
+// revision keep their entry for it as it is, and no other node gets it.
 //
 // With imageWarm, each node also lists the images of the caches that target it, those whose revision it holds or gets:
 // the earliest cache first, each image once, up to v1alpha1.MaxNodeImages. Its agent pulls them, and the node keeps
@@ -377,6 +379,9 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, imageWarm bool, nodes []
 					n.warm[p.rev] = true
 				}
 				if !n.counts(p.rev, &clk) {
+					if n.up {
+						counts.Silent++
+					}
 					continue
 				}
 				counts.Desired++
@@ -403,7 +408,11 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, imageWarm bool, nodes []
 		for _, n := range p.matches {
 			if !n.want[p.rev] {
 				if !n.placeable(&clk) {
-					// It may get the revision once its kubelet is Ready again: until then it keeps its warming taint.
+					// It may get the revision once its kubelet is Ready again, or its agent reports: until then it keeps
+					// its warming taint.
+					if n.up {
+						counts.Silent++
+					}
 					n.cold = true
 					continue
 				}
@@ -422,6 +431,10 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, imageWarm bool, nodes []
 				n.warm[p.rev] = true
 			}
 			if n.want[p.rev] && !n.counts(p.rev, &clk) {
+				// A node that is up counts unless its agent has not reported, which leaves the revision with no phase.
+				if n.up {
+					counts.Silent++
+				}
 				if n.phase(p.rev) != v1alpha1.PhaseReady {
 					n.cold = true
 				}
@@ -473,7 +486,14 @@ func Plan(src v1alpha1.FetchSource, reservePercent int, imageWarm bool, nodes []
 		listImages(order, targets, now)
 	}
 	for _, r := range results {
-		if s, changed := status(r.cache, r.counts, r.st, r.reason, r.msg, r.compile, imagesCondition(r.cache, imageWarm, targets[r.cache]), now); changed {
+		msg := r.msg
+		switch s := r.counts.Silent; {
+		case s == 1:
+			msg += fmt.Sprintf("; 1 matching node is not counted, as its agent has not reported within %s", AgentTimeout)
+		case s > 1:
+			msg += fmt.Sprintf("; %d matching nodes are not counted, as their agents have not reported within %s", s, AgentTimeout)
+		}
+		if s, changed := status(r.cache, r.counts, r.st, r.reason, msg, r.compile, imagesCondition(r.cache, imageWarm, targets[r.cache]), now); changed {
 			ch.Statuses = append(ch.Statuses, s)
 		}
 	}

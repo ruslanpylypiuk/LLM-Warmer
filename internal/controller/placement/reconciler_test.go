@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -380,6 +381,63 @@ func TestReconcileLeavesTheDiskReserve(t *testing.T) {
 	}
 	if st := e.cache("team-a", "qwen").Status.Nodes; st != (v1alpha1.NodeCounts{Desired: 1}) || reason() != ReasonWarming {
 		t.Errorf("nodes = %+v, Ready reason %s; want desired 1, no noRoom, and Warming", st, reason())
+	}
+}
+
+// The reconciler asks to run again when a node's time to report ends, and then counts the node in silent with no
+// other event. A second run writes nothing, and the field leaves the stored status once the agent reports.
+func TestReconcileReportsASilentNode(t *testing.T) {
+	g1, g2 := node("g1", labelled(gpu, "r1")), node("g2", gpu)
+	c := cache("team-a", "qwen", "r1", 4, gpu)
+	rev := revision("r1", gb, "team-a")
+	nc1, nc2 := nodeCache("g1", 100*gb, ready("r1")), written(nodeCache("g2", 100*gb, held{name: "r1"}), t0.Add(-time.Minute))
+	e := newEnv(t, &g1, &g2, &c, &rev, &nc1, &nc2)
+	now := t0
+	e.r.Now = func() time.Time { return now }
+	applied := func() map[string]int64 {
+		t.Helper()
+		var body struct {
+			Status struct{ Nodes map[string]int64 } `json:"status"`
+		}
+		if len(e.statusApplies) != 1 {
+			t.Fatalf("%d status applies, want 1", len(e.statusApplies))
+		}
+		if err := json.Unmarshal(e.statusApplies[0], &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.Status.Nodes
+	}
+
+	res, err := e.r.Reconcile(e.ctx, everything)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := AgentTimeout - time.Minute; res.RequeueAfter != want {
+		t.Fatalf("RequeueAfter = %v, want %v, when g2's time to report ends", res.RequeueAfter, want)
+	}
+
+	now = now.Add(res.RequeueAfter)
+	e.reconcile()
+	if got, want := applied(), map[string]int64{"desired": 1, "ready": 1, "fetching": 0, "failed": 0, "silent": 1}; !maps.Equal(got, want) {
+		t.Errorf("nodes applied = %v, want %v", got, want)
+	}
+	st := e.cache("team-a", "qwen").Status
+	ready := meta.FindStatusCondition(st.Conditions, ConditionReady)
+	if st.Nodes != (v1alpha1.NodeCounts{Desired: 1, Ready: 1, Silent: 1}) || ready.Status != metav1.ConditionTrue || !strings.HasSuffix(ready.Message, oneSilent) {
+		t.Errorf("nodes %+v, Ready %s %q; want silent 1, and True with a message that names it", st.Nodes, ready.Status, ready.Message)
+	}
+	e.reconcile()
+	if len(e.writes) != 0 {
+		t.Errorf("the same cluster again got writes %v", e.writes)
+	}
+
+	e.agentReports("g2", v1alpha1.PhaseFetching, "r1")
+	e.reconcile()
+	if got, want := applied(), map[string]int64{"desired": 2, "ready": 1, "fetching": 1, "failed": 0}; !maps.Equal(got, want) {
+		t.Errorf("nodes applied = %v, want %v, with no silent", got, want)
+	}
+	if st := e.cache("team-a", "qwen").Status.Nodes; st != (v1alpha1.NodeCounts{Desired: 2, Ready: 1, Fetching: 1}) {
+		t.Errorf("nodes = %+v once g2 reports, want desired 2 and no silent", st)
 	}
 }
 
