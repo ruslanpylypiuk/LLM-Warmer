@@ -757,3 +757,29 @@ func TestErrorsNeverNameASignedAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestA429WaitsForTheQuotaWindow(t *testing.T) {
+	f := file(t, "w.bin", []byte("w"))
+	for _, tc := range []struct {
+		headers map[string]string
+		want    time.Duration
+	}{
+		{map[string]string{"RateLimit": `"resolvers";r=0;t=42`}, 42 * time.Second},
+		{map[string]string{"Retry-After": "7"}, 7 * time.Second},
+		{map[string]string{"Retry-After": "7", "RateLimit": `"resolvers";r=0;t=42`}, 42 * time.Second},
+		{nil, 0},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			for k, v := range tc.headers {
+				w.Header().Set(k, v)
+			}
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+		}))
+		_, err := (&Client{HTTP: srv.Client(), BaseURL: srv.URL}).Source("org/files", qwenCommit).Open(t.Context(), f, 0, 1)
+		srv.Close()
+		var retry *source.RetryableError
+		if !errors.As(err, &retry) || retry.After != tc.want {
+			t.Errorf("429 with %v: err = %v, want RetryableError after %v", tc.headers, err, tc.want)
+		}
+	}
+}

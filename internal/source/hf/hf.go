@@ -390,7 +390,10 @@ func (c *Client) statusError(resp *http.Response, what string) error {
 		return fmt.Errorf("%w: %w", source.ErrUnauthorized, err)
 	case code == http.StatusNotFound:
 		return fmt.Errorf("%w: %w", source.ErrNotFound, err)
-	case code == http.StatusTooManyRequests || code >= 500:
+	case code == http.StatusTooManyRequests:
+		after := max(retryAfter(resp.Header.Get("Retry-After")), rateLimitReset(resp.Header.Get("RateLimit")))
+		return &source.RetryableError{Err: err, After: after}
+	case code >= 500:
 		return &source.RetryableError{Err: err, After: retryAfter(resp.Header.Get("Retry-After"))}
 	}
 	return err
@@ -404,4 +407,19 @@ func retryAfter(v string) time.Duration {
 		return max(time.Until(t), 0)
 	}
 	return 0
+}
+
+// rateLimitReset reads how long the quota window has to run from a RateLimit header, in the form of the IETF draft the
+// Hub follows: `"resolvers";r=0;t=120` has 0 requests left for 120 seconds. Of several limits it takes the longest.
+func rateLimitReset(v string) time.Duration {
+	var d time.Duration
+	for limit := range strings.SplitSeq(v, ",") {
+		for param := range strings.SplitSeq(limit, ";") {
+			t, ok := strings.CutPrefix(strings.TrimSpace(param), "t=")
+			if secs, err := strconv.Atoi(t); ok && err == nil && secs > 0 {
+				d = max(d, time.Duration(secs)*time.Second)
+			}
+		}
+	}
+	return d
 }
