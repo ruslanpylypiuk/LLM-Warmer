@@ -766,7 +766,7 @@ echo "$rev_a left $gpu $(($(date +%s) - start)) s after held was deleted"
 kubectl -n "$ns" delete deploy server --wait=false >/dev/null
 kubectl -n "$ns" delete modelcache "$cache_b" --wait=false >/dev/null
 
-step "a node without room for a new revision keeps its cache from Ready, and the cache says NoRoom until room returns"
+step "a node without room for a new revision keeps its cache from Ready, the cache says NoRoom until room returns, and a pod there is told its revision is not placed"
 # The fourth e2e mark of decision 0005. A reserve of the whole disk leaves no node room for a revision it does not hold.
 read -r _ reserve < <(controller_arg disk-reserve-percent)
 reserve_changed=1
@@ -785,6 +785,16 @@ no_room() { # want: the cache no-room's noRoom, desired and Ready reason
 within 120 no_room "$nodes 0 NoRoom"
 kubectl -n "$ns" get modelcache no-room -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}{"\n"}'
 eventually metric modelwarm-controller "modelwarm_cache_nodes{cache=\"no-room\",namespace=\"$ns\",phase=\"NoRoom\"}" -eq $((nodes * replicas))
+# A pod of the cache lands on a node that has no room for its revision, and is told so.
+pod no-room-pod "annotations: {modelwarm.io/cache: no-room}" 'terminationGracePeriodSeconds: 1' | kubectl -n "$ns" apply -f - >/dev/null
+for _ in $(seq 60); do
+	refused=$(kubectl -n "$ns" get events --field-selector "reason=FailedMount,involvedObject.name=no-room-pod" -o jsonpath='{.items[*].message}')
+	[[ $refused == *"is not placed on node"* ]] && break
+	sleep 1
+done
+[[ $refused == *"is not placed on node"* ]] || fail "no-room-pod was not told that its revision is not placed: $refused"
+echo "refused: ${refused##*desc = }"
+kubectl -n "$ns" delete pod no-room-pod >/dev/null
 set_controller_arg disk-reserve-percent "$reserve"
 reserve_changed=
 kubectl -n "$ns" wait modelcache/no-room --for=condition=Ready --timeout=120s

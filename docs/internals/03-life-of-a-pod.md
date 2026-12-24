@@ -87,7 +87,7 @@ If the pod still lands on a node that is fetching the revision, the mount in the
 
 The kubelet on the chosen node sees the CSI volume and calls `NodePublishVolume` on the agent, over a Unix socket on the node. The request carries the pod's namespace, name and UID, because the driver is registered with `podInfoOnMount: true`. The handler is in [internal/agent/csi/server.go](../../internal/agent/csi/server.go). It does the following.
 
-1. **Authorize.** The agent reads its own `NodeCache` and looks up the revision's entry. The pod's namespace must be in the entry's `authorizedNamespaces`. If not, the call fails with `PermissionDenied`. This check comes before the agent looks at the disk, so a namespace learns nothing about revisions it may not use.
+1. **Authorize.** The agent reads its own `NodeCache` and looks up the revision's entry. The pod's namespace must be in the entry's `authorizedNamespaces`. If not, the call fails. When the spec has no entry for the revision and the revision's `ModelRevision` authorizes the namespace, it fails with `FailedPrecondition`, `revision <rev> is not placed on node <node>`, so the pod's events point to the cache's status. Otherwise it fails with `PermissionDenied` and the same message whatever the revision's state. This check comes before the agent looks at the disk, so a namespace learns nothing about revisions it may not use.
 2. **Lock.** The agent takes the revision's lock in the store. A running fetch holds the same lock, so a pod that arrives during a fetch waits here. If the kubelet's deadline passes first, the call fails with `DeadlineExceeded` and the kubelet calls again.
 3. **Authorize again.** Access can be removed while the pod waits.
 4. **Find the files.** The store returns the revision's directory only if its completion marker is present. If not, the call fails with `FailedPrecondition` and the kubelet calls again later.
@@ -95,7 +95,7 @@ The kubelet on the chosen node sees the CSI volume and calls `NodePublishVolume`
 
 The call can be repeated safely. The agent checks the node's mount table first and returns success if the target already holds the right mount.
 
-Two components check authorization, and they read different objects. The webhook reads the `ModelRevision` at creation and gives a readable message. The agent reads its `NodeCache` at mount time, after any wait. The controller copies the authorized namespaces from the first object to the second.
+Two components check authorization, and they read different objects. The webhook reads the `ModelRevision` at creation and gives a readable message. The agent reads its `NodeCache` at mount time, after any wait. The controller copies the authorized namespaces from the first object to the second. The agent reads the `ModelRevision` too, but only to choose the message of a refusal.
 
 The agent also counts which pods use a revision. It reads the node's mount table for this, so the count survives an agent restart. The agent does not delete a revision that a pod still mounts, even if placement removed it from the `NodeCache`.
 

@@ -305,7 +305,7 @@ The [kind e2e test](../hack/e2e/run.sh) runs these steps in CI, with a Deploymen
 
 ### A node that cannot hold both versions
 
-During a rollout each node holds both revisions, and placement gives the new one only to a node with room for it beyond `placement.diskReservePercent` of its disk (20% by default). A node without that room is left out of the new cache's `desired` and counted in its `status.nodes.noRoom`, and the cache stays `Ready=False` with reason `NoRoom`, so the wait of step 2 does not end. A new pod that lands there waits in `ContainerCreating`, with a `FailedMount` event that says the namespace `may not mount revision`, until the node has room. Once the cache says `NoRoom`, the matching nodes whose `NodeCache` does not list the new revision are those without room:
+During a rollout each node holds both revisions, and placement gives the new one only to a node with room for it beyond `placement.diskReservePercent` of its disk (20% by default). A node without that room is left out of the new cache's `desired` and counted in its `status.nodes.noRoom`, and the cache stays `Ready=False` with reason `NoRoom`, so the wait of step 2 does not end. A new pod that lands there waits in `ContainerCreating`, with a `FailedMount` event that says the revision `is not placed on node` and points to the cache's status, until the node has room. Once the cache says `NoRoom`, the matching nodes whose `NodeCache` does not list the new revision are those without room:
 
 ```bash
 kubectl get nodecache -o custom-columns='NODE:.metadata.name,FREE:.status.freeBytes,CAPACITY:.status.capacityBytes,REVISIONS:.spec.revisions[*].name'
@@ -315,7 +315,7 @@ Nothing is deleted to make room. A node that holds only one version at a time mo
 
 ### The cache and the workload in one apply
 
-If the new cache and the change of the annotation arrive together, as in one `kubectl apply -f` or one GitOps sync, the new pods do not wait for the cache to be Ready. Until the cache has resolved its commit, the webhook refuses them, and the ReplicaSet tries again. Then they start on nodes that are still fetching, and wait in `ContainerCreating` until the files are there. A pod on a node that the fetch has not reached yet shows `FailedMount` with `PermissionDenied ... may not mount revision` until it does. With `maxUnavailable: 0` the old pods keep serving and the rollout takes as long as the fetch. With the default, 25%, the workload also runs that many pods short for as long. Apply the cache first, wait for `Ready`, then change the annotation.
+If the new cache and the change of the annotation arrive together, as in one `kubectl apply -f` or one GitOps sync, the new pods do not wait for the cache to be Ready. Until the cache has resolved its commit, the webhook refuses them, and the ReplicaSet tries again. Then they start on nodes that are still fetching, and wait in `ContainerCreating` until the files are there. A pod on a node that the fetch has not reached yet shows `FailedMount` with `revision ... is not placed on node ...` until it does. With `maxUnavailable: 0` the old pods keep serving and the rollout takes as long as the fetch. With the default, 25%, the workload also runs that many pods short for as long. Apply the cache first, wait for `Ready`, then change the annotation.
 
 ### With a GitOps tool
 

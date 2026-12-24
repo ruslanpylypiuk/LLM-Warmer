@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/agent/compile"
@@ -160,7 +161,8 @@ type env struct {
 const volumeBytes = 64 << 20
 
 // newEnv has a store holding the complete revision "hf-a" and the incomplete "hf-b", both in the NodeCache spec with
-// team-a authorized. team-a opted in to the compile cache of hf-a, and team-c may use hf-a and did not opt in.
+// team-a authorized. team-a opted in to the compile cache of hf-a, and team-c may use hf-a and did not opt in. The
+// ModelRevisions authorize the same namespaces, and hf-c, which is not placed on the node, team-a.
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	root := t.TempDir()
@@ -204,14 +206,18 @@ func newEnv(t *testing.T) *env {
 		{Name: "hf-a", AuthorizedNamespaces: []string{"team-a", "team-c"}, CompileNamespaces: []string{"team-a"}},
 		{Name: "hf-b", AuthorizedNamespaces: []string{"team-a"}},
 	}}}
-	e.nodes = fake.NewClientBuilder().WithScheme(scheme).WithObjects(nc).Build()
+	revs := []client.Object{nc}
+	for name, nss := range map[string][]string{"hf-a": {"team-a", "team-c"}, "hf-b": {"team-a"}, "hf-c": {"team-a"}} {
+		revs = append(revs, &v1alpha1.ModelRevision{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: v1alpha1.ModelRevisionStatus{AuthorizedNamespaces: nss}})
+	}
+	e.nodes = fake.NewClientBuilder().WithScheme(scheme).WithObjects(revs...).Build()
 	e.srv = e.newServer()
 	return e
 }
 
 // newServer is a Server over the env's store, kernel and NodeCache: a second one is the agent after a restart.
 func (e *env) newServer() *Server {
-	return New(e.st, e.nodes, e.kernel, e.warmer, func() { e.notified++ },
+	return New(e.st, e.nodes, e.nodes, e.kernel, e.warmer, func() { e.notified++ },
 		Config{NodeName: node, StoreDir: e.root, KubeletDir: e.kubelet, CompileVolumeBytes: volumeBytes, Trees: e.trees,
 			GPU: func() (*v1alpha1.NodeGPU, error) { return e.gpu, e.gpuErr }, Version: "test"}, logr.Discard())
 }
@@ -306,7 +312,8 @@ func TestPublishRefusals(t *testing.T) {
 		code codes.Code
 	}{
 		{"incomplete revision", func(e *env) *csi.NodePublishVolumeRequest { return e.publishReq("hf-b", "team-a", "p") }, codes.FailedPrecondition},
-		{"revision not on the node", func(e *env) *csi.NodePublishVolumeRequest { return e.publishReq("hf-c", "team-a", "p") }, codes.PermissionDenied},
+		{"revision not placed on the node", func(e *env) *csi.NodePublishVolumeRequest { return e.publishReq("hf-c", "team-a", "p") }, codes.FailedPrecondition},
+		{"revision unknown", func(e *env) *csi.NodePublishVolumeRequest { return e.publishReq("hf-x", "team-a", "p") }, codes.PermissionDenied},
 		{"namespace not authorized", func(e *env) *csi.NodePublishVolumeRequest { return e.publishReq("hf-a", "team-b", "p") }, codes.PermissionDenied},
 		{"no pod namespace", func(e *env) *csi.NodePublishVolumeRequest { return e.publishReq("hf-a", "", "p") }, codes.PermissionDenied},
 		{"read-write request", func(e *env) *csi.NodePublishVolumeRequest {
@@ -336,6 +343,87 @@ func TestPublishRefusals(t *testing.T) {
 				t.Errorf("refused publish made %d binds and %d warm calls", e.kernel.binds, len(e.warmer.calls))
 			}
 		})
+	}
+}
+
+// The message of a refusal goes to the pod's namespace, which may be a tenant's. Only a namespace that the revision's
+// ModelRevision lists learns that the revision is not placed on the node, or not complete there. Any other gets a
+// message made only of what its pod sent and the node it runs on, whatever the revision's state.
+func TestRefusalMessages(t *testing.T) {
+	deny := func(ns, rev string) string {
+		return fmt.Sprintf("rpc error: code = PermissionDenied desc = namespace %s may not mount revision %s on node %s", ns, rev, node)
+	}
+	notPlaced := func(rev string) string {
+		return fmt.Sprintf("rpc error: code = FailedPrecondition desc = revision %s is not placed on node %s: see the ModelCache's status", rev, node)
+	}
+	for _, tc := range []struct {
+		name    string
+		rev, ns string
+		setup   func(e *env)
+		want    string
+	}{
+		{"authorized, not placed on the node", "hf-c", "team-a", nil, notPlaced("hf-c")},
+		{"authorized, complete on disk but out of the spec", "hf-a", "team-a", func(e *env) {
+			e.changeSpec(func(revs []v1alpha1.NodeRevision) []v1alpha1.NodeRevision { return revs[1:] })
+		}, notPlaced("hf-a")},
+		{"authorized, placed and not complete, as after a failed fetch", "hf-b", "team-a", nil,
+			fmt.Sprintf("rpc error: code = FailedPrecondition desc = revision hf-b is not complete on node %s", node)},
+		{"authorized in the ModelRevision, placed without the namespace", "hf-b", "team-c", func(e *env) {
+			e.authorizeRevision("hf-b", "team-a", "team-c")
+		}, deny("team-c", "hf-b")},
+		{"not authorized, another tenant's, not placed on the node", "hf-c", "team-b", nil, deny("team-b", "hf-c")},
+		{"not authorized, placed and complete", "hf-a", "team-b", nil, deny("team-b", "hf-a")},
+		{"not authorized, placed and not complete", "hf-b", "team-b", nil, deny("team-b", "hf-b")},
+		{"not authorized, being fetched", "hf-a", "team-b", func(e *env) { e.t.Cleanup(e.st.Lock(e.rev)) }, deny("team-b", "hf-a")},
+		{"revision unknown", "hf-x", "team-a", nil, deny("team-a", "hf-x")},
+		{"ModelRevision unreadable", "hf-c", "team-a", func(e *env) {
+			e.srv.api = interceptor.NewClient(e.nodes.(client.WithWatch), interceptor.Funcs{
+				Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+					return errors.New("dial tcp: connection refused")
+				},
+			})
+		}, deny("team-a", "hf-c")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			if tc.setup != nil {
+				tc.setup(e)
+			}
+			// A refusal that waited for the fetch would end with the context instead.
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			_, err := e.srv.NodePublishVolume(ctx, e.publishReq(tc.rev, tc.ns, "p"))
+			if err == nil || err.Error() != tc.want {
+				t.Errorf("err = %v, want %s", err, tc.want)
+			}
+			if e.kernel.binds != 0 || len(e.warmer.calls) != 0 || e.notified != 0 {
+				t.Errorf("refused publish made %d binds, %d warm calls and %d notifications", e.kernel.binds, len(e.warmer.calls), e.notified)
+			}
+		})
+	}
+}
+
+func (e *env) changeSpec(change func(revs []v1alpha1.NodeRevision) []v1alpha1.NodeRevision) {
+	e.t.Helper()
+	var nc v1alpha1.NodeCache
+	if err := e.nodes.Get(e.t.Context(), client.ObjectKey{Name: node}, &nc); err != nil {
+		e.t.Fatal(err)
+	}
+	nc.Spec.Revisions = change(nc.Spec.Revisions)
+	if err := e.nodes.Update(e.t.Context(), &nc); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *env) authorizeRevision(rev string, nss ...string) {
+	e.t.Helper()
+	var mr v1alpha1.ModelRevision
+	if err := e.nodes.Get(e.t.Context(), client.ObjectKey{Name: rev}, &mr); err != nil {
+		e.t.Fatal(err)
+	}
+	mr.Status.AuthorizedNamespaces = nss
+	if err := e.nodes.Update(e.t.Context(), &mr); err != nil {
+		e.t.Fatal(err)
 	}
 }
 
@@ -384,13 +472,22 @@ func TestAbandonedPublishMountsNothing(t *testing.T) {
 func TestPublishRecheckedAfterWaitingForAFetch(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		change func(revs []v1alpha1.NodeRevision) []v1alpha1.NodeRevision
+		change func(e *env)
+		code   codes.Code
 	}{
-		{"namespace revoked", func(revs []v1alpha1.NodeRevision) []v1alpha1.NodeRevision {
-			revs[0].AuthorizedNamespaces = []string{"team-b"}
-			return revs
-		}},
-		{"revision left the spec", func(revs []v1alpha1.NodeRevision) []v1alpha1.NodeRevision { return revs[1:] }},
+		{"namespace revoked", func(e *env) {
+			e.changeSpec(func(revs []v1alpha1.NodeRevision) []v1alpha1.NodeRevision {
+				revs[0].AuthorizedNamespaces = []string{"team-b"}
+				return revs
+			})
+		}, codes.PermissionDenied},
+		{"revision left the spec", func(e *env) {
+			e.changeSpec(func(revs []v1alpha1.NodeRevision) []v1alpha1.NodeRevision { return revs[1:] })
+		}, codes.FailedPrecondition},
+		{"revision left the spec and the namespace lost it", func(e *env) {
+			e.changeSpec(func(revs []v1alpha1.NodeRevision) []v1alpha1.NodeRevision { return revs[1:] })
+			e.authorizeRevision("hf-a", "team-c")
+		}, codes.PermissionDenied},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -405,19 +502,12 @@ func TestPublishRecheckedAfterWaitingForAFetch(t *testing.T) {
 				t.Fatalf("did not wait for the fetch: %v", err)
 			case <-time.After(50 * time.Millisecond):
 			}
-			var nc v1alpha1.NodeCache
-			if err := e.nodes.Get(t.Context(), client.ObjectKey{Name: node}, &nc); err != nil {
-				t.Fatal(err)
-			}
-			nc.Spec.Revisions = tc.change(nc.Spec.Revisions)
-			if err := e.nodes.Update(t.Context(), &nc); err != nil {
-				t.Fatal(err)
-			}
+			tc.change(e)
 			unlock()
 			select {
 			case err := <-done:
-				if status.Code(err) != codes.PermissionDenied {
-					t.Errorf("err = %v, want PermissionDenied", err)
+				if status.Code(err) != tc.code {
+					t.Errorf("err = %v, want %v", err, tc.code)
 				}
 			case <-time.After(10 * time.Second):
 				t.Fatal("publish still waits after the fetch ended")
