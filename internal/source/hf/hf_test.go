@@ -479,8 +479,14 @@ func newCDNHub(t *testing.T, files map[string][]byte) *cdnHub {
 		if h.expireAfter > 0 && h.cdnReads == h.expireAfter+1 {
 			h.key++
 		}
-		valid := !h.refuse && sig == fmt.Sprintf("secret-%d", h.key)
+		valid, down := !h.refuse && sig == fmt.Sprintf("secret-%d", h.key), h.cdnDown
 		h.mu.Unlock()
+		if down {
+			// A connection made while the CDN was up breaks too.
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			conn.Close()
+			return
+		}
 		if !valid {
 			// As S3 does, the refusal repeats the signature it was given.
 			http.Error(w, "signature "+sig+" does not match", http.StatusForbidden)
@@ -740,7 +746,6 @@ func TestErrorsNeverNameASignedAddress(t *testing.T) {
 				return fmt.Errorf("first read: %w", err)
 			}
 			h.set(func(h *cdnHub) { h.cdnDown = true })
-			h.transport.CloseIdleConnections()
 			return open(src, 10)
 		}},
 		{"the CDN's refusal repeats the signature", "org/files", func(h *cdnHub, src source.Source) error {
