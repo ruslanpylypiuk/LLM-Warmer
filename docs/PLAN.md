@@ -366,6 +366,7 @@ After PR0, PR1, PR2, and PR4 can run in parallel. PR8 changes the user-facing in
 - Autoscaling. Karpenter `startupTaints` put `modelwarm.io/warming:NoSchedule` on new GPU nodes, and the controller removes it when the caches placed there are Ready (built in PR6, tested with Karpenter here). Nodes then join already warm.
 
 **Phase 3: cluster-level dedup and distribution**
+- Peer-to-peer fetch is the subject of [decisions/0006](decisions/0006-peer-fetch.md), which is proposed. Until it is accepted, the points below stand as the outline.
 - One origin fetch per blob per cluster. Agents serve verified blobs to peers over mTLS. The controller hands each fetch wave a peer list (seeded first, fan-out after). Digests are verified end to end, so peers need no trust for integrity. Authorization still applies. A peer serves a blob only to a node whose `NodeCache.spec` lists a revision containing it, checked through the node identity in the mTLS cert.
 - An optional L2 mirror in S3/GCS (pull-through) for many clusters and offline or air-gapped use.
 - More sources: S3/GCS buckets, OCI artifacts (and Kubernetes ImageVolume as a consumption backend).
