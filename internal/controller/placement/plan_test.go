@@ -133,6 +133,8 @@ func ready(name string) held { return held{name: name, phase: v1alpha1.PhaseRead
 
 func fetching(name string) held { return held{name: name, phase: v1alpha1.PhaseFetching} }
 
+func pending(name string) held { return held{name: name, phase: v1alpha1.PhasePending} }
+
 // nodeCache is a node's NodeCache, with its revisions placed at t0. free < 0 means the agent has not reported its disk
 // yet.
 func nodeCache(name string, free int64, revs ...held) v1alpha1.NodeCache {
@@ -713,6 +715,121 @@ func TestPlan(t *testing.T) {
 			},
 		},
 		{
+			name: "revisions a reported node was given before its report and has not started stay in name order while they fit, whatever the cache order",
+			w: world{
+				nodes: []corev1.Node{node("new", gpu)},
+				caches: []v1alpha1.ModelCache{
+					cache("team-a", "a", "r3", 4, gpu), cache("team-a", "b", "r2", 4, gpu), cache("team-a", "c", "r1", 4, gpu),
+				},
+				revs: []v1alpha1.ModelRevision{revision("r1", 60*gb), revision("r2", 50*gb), revision("r3", 30*gb)},
+				// 100 GB of room: r1 takes 60, r2 does not fit in the 40 left, r3 does.
+				ncs: []v1alpha1.NodeCache{nodeCache("new", 100*gb, pending("r1"), pending("r2"), pending("r3"))},
+			},
+			want: summary{
+				Specs: map[string]string{"new": "r1,r3"},
+				Statuses: map[string]string{
+					"team-a/a": "1/0/0/0 Ready=False/Warming",
+					"team-a/b": "0/0/0/0 noRoom=1 Ready=False/NoRoom",
+					"team-a/c": "1/0/0/0 Ready=False/Warming",
+				},
+			},
+		},
+		{
+			name: "a revision the agent has started stays without room: fetching, with bytes, or Ready",
+			w: world{
+				nodes: []corev1.Node{node("a", labelled(gpu, "r3"))},
+				caches: []v1alpha1.ModelCache{
+					cache("team-a", "fetching", "r1", 4, gpu), cache("team-a", "part", "r2", 4, gpu),
+					cache("team-a", "ready", "r3", 4, gpu), cache("team-a", "fresh", "r4", 4, gpu),
+				},
+				revs: []v1alpha1.ModelRevision{revision("r1", 60*gb), revision("r2", 60*gb), revision("r3", 60*gb), revision("r4", 60*gb)},
+				// A fetch that began and has no bytes yet, one that stopped at the agent's floor with some, and Ready.
+				ncs: []v1alpha1.NodeCache{nodeCache("a", 0, fetching("r1"), held{name: "r2", phase: v1alpha1.PhaseFailed, bytes: 5 * gb}, ready("r3"), pending("r4"))},
+			},
+			want: summary{
+				Specs: map[string]string{"a": "r1,r2,r3"},
+				Statuses: map[string]string{
+					"team-a/fetching": "1/0/1/0 Ready=False/Warming",
+					"team-a/part":     "1/0/0/1 Ready=False/Warming",
+					"team-a/ready":    "1/1/0/0 Ready=True/Ready",
+					"team-a/fresh":    "0/0/0/0 noRoom=1 Ready=False/NoRoom",
+				},
+			},
+		},
+		{
+			name: "a node whose agent has not reported its disk keeps every revision it was given",
+			w: world{
+				nodes:  []corev1.Node{node("new", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "one", "r1", 4, gpu), cache("team-a", "two", "r2", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", 600*gb), revision("r2", 600*gb)},
+				ncs:    []v1alpha1.NodeCache{nodeCache("new", -1, held{name: "r1"}, held{name: "r2"})},
+			},
+			want: summary{
+				Specs: map[string]string{},
+				Statuses: map[string]string{
+					"team-a/one": "1/0/0/0 Ready=False/Warming",
+					"team-a/two": "1/0/0/0 Ready=False/Warming",
+				},
+			},
+		},
+		{
+			name: "a revision whose ModelRevision is missing has no size, and stays on a node without room",
+			w: world{
+				reserve: 20,
+				nodes:   []corev1.Node{node("a", gpu)},
+				caches:  []v1alpha1.ModelCache{cache("team-a", "gone", "r9", 4, gpu)},
+				ncs:     []v1alpha1.NodeCache{nodeCache("a", 0, pending("r9"))},
+			},
+			want: summary{
+				Specs:    map[string]string{},
+				Statuses: map[string]string{"team-a/gone": "0/0/0/0 Ready=False/Pending"},
+			},
+		},
+		{
+			name: "a revision that leaves the node anyway and has not started takes no room from one that stays",
+			w: world{
+				nodes:  []corev1.Node{node("a", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "stays", "r2", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", 60*gb), revision("r2", 60*gb)},
+				// r1's cache is gone.
+				ncs: []v1alpha1.NodeCache{nodeCache("a", 60*gb, pending("r1"), pending("r2"))},
+			},
+			want: summary{
+				Specs:    map[string]string{"a": "r2"},
+				Statuses: map[string]string{"team-a/stays": "1/0/0/0 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "a revision that leaves a node for room frees its slot in the wave",
+			w: world{
+				nodes:  []corev1.Node{node("a", gpu), node("b", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 1, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", 60*gb)},
+				ncs:    []v1alpha1.NodeCache{nodeCache("a", 10*gb, pending("r1"))},
+			},
+			want: summary{
+				Specs:    map[string]string{"a": "", "b": "r1"},
+				Statuses: map[string]string{"team-a/qwen": "1/0/0/0 noRoom=1 Ready=False/Warming"},
+			},
+		},
+		{
+			name: "a revision of a cache that waits for its source leaves a node without room it has not started on",
+			w: world{
+				nodes:  []corev1.Node{node("a", gpu)},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+				revs: []v1alpha1.ModelRevision{func() v1alpha1.ModelRevision {
+					r := revision("r1", 60*gb)
+					r.Status.Mirror = nil
+					return r
+				}()},
+				ncs: []v1alpha1.NodeCache{nodeCache("a", 10*gb, pending("r1"))},
+			},
+			want: summary{
+				Specs:    map[string]string{"a": ""},
+				Statuses: map[string]string{"team-a/qwen": "0/0/0/0 Ready=False/Pending"},
+			},
+		},
+		{
 			name: "a node being deleted gets no writes",
 			w: world{
 				nodes: []corev1.Node{func() corev1.Node {
@@ -884,10 +1001,13 @@ func (w *world) reconcile(t *testing.T, now time.Time) Changes {
 	return ch
 }
 
-// report has node's agent write revs as its status, and its disk.
-func (w *world) report(node string, revs ...held) {
+// report has node's agent write revs as its status, and 100 GB free.
+func (w *world) report(node string, revs ...held) { w.reportFree(node, 100*gb, revs...) }
+
+// reportFree has node's agent write revs as its status, and free bytes of its 1000 GB disk.
+func (w *world) reportFree(node string, free int64, revs ...held) {
 	i := slices.IndexFunc(w.ncs, func(nc v1alpha1.NodeCache) bool { return nc.Name == node })
-	w.ncs[i].Status = nodeCache(node, 100*gb, revs...).Status
+	w.ncs[i].Status = nodeCache(node, free, revs...).Status
 }
 
 // A node whose agent stopped keeps the revisions placed there, and leaves a revision's count and wave once its agent
@@ -1225,6 +1345,151 @@ func TestANodeWithTheMostRevisionsHasNoRoom(t *testing.T) {
 	}
 	if got := s.Statuses["team-a/r00"]; got != "1/1/0/0 Ready=True/Ready" {
 		t.Errorf("r00 = %q, want Ready", got)
+	}
+}
+
+// writes is how many objects ch writes.
+func writes(ch Changes) int {
+	return len(ch.NodeCaches) + len(ch.Labels) + len(ch.Untaint) + len(ch.Statuses)
+}
+
+// A new node matched by two caches gets both revisions before its agent reports its disk, which holds one. Once the
+// agent reports, the node keeps the first revision by name and the other leaves its spec, which then stays put. The
+// node loses its warming taint when the first is Ready.
+func TestANewNodeKeepsTheFirstRevisionThatFits(t *testing.T) {
+	w := world{
+		nodes: []corev1.Node{node("new", gpu, WarmingTaint)},
+		// The caches sort the other way round from their revisions.
+		caches: []v1alpha1.ModelCache{cache("team-a", "alpha", "r2", 4, gpu), cache("team-a", "beta", "r1", 4, gpu)},
+		revs:   []v1alpha1.ModelRevision{revision("r1", 60*gb), revision("r2", 60*gb)},
+	}
+	now := t0
+	if s := summarize(w.reconcile(t, now)); s.Specs["new"] != "r1,r2" {
+		t.Fatalf("got %+v, want both revisions placed on new while its disk is unknown", s)
+	}
+	now = now.Add(time.Second)
+	if ch := w.reconcile(t, now); len(ch.NodeCaches) != 0 {
+		t.Fatalf("before its agent reports got NodeCaches %+v, want none", ch.NodeCaches)
+	}
+
+	// The agent's first report, while its disk probe holds every fetch back: 100 GB free, room for one.
+	w.reportFree("new", 100*gb, pending("r1"), pending("r2"))
+	now = now.Add(time.Second)
+	ch := w.reconcile(t, now)
+	// beta stays 1/0/0/0 Warming.
+	want := summary{
+		Specs:    map[string]string{"new": "r1"},
+		Labels:   map[string]string{},
+		Statuses: map[string]string{"team-a/alpha": "0/0/0/0 noRoom=1 Ready=False/NoRoom"},
+	}
+	if s := summarize(ch); !reflect.DeepEqual(s, want) {
+		t.Fatalf("after the report got  %+v\nwant %+v", s, want)
+	}
+	if placed := ch.NodeCaches[0].Placed; !maps.EqualFunc(placed, map[string]time.Time{"r1": t0}, time.Time.Equal) {
+		t.Errorf("placed = %v, want r1's first time alone", placed)
+	}
+	// The status still lists r2 until the agent writes again.
+	for i := range 3 {
+		now = now.Add(time.Second)
+		if ch := w.reconcile(t, now); writes(ch) != 0 {
+			t.Errorf("plan %d over the same input got %+v, want no writes", i+2, summarize(ch))
+		}
+	}
+
+	w.reportFree("new", 40*gb, ready("r1"))
+	now = now.Add(time.Minute)
+	want = summary{
+		Specs:    map[string]string{},
+		Labels:   map[string]string{"new": "r1"},
+		Untaint:  []string{"new"},
+		Statuses: map[string]string{"team-a/beta": "1/1/0/0 Ready=True/Ready"},
+	}
+	if s := summarize(w.reconcile(t, now)); !reflect.DeepEqual(s, want) {
+		t.Errorf("with r1 Ready got  %+v\nwant %+v", s, want)
+	}
+}
+
+// A revision the agent has not started leaves the node when a report shows no room for it and comes back through the
+// wave when one shows room: one NodeCache write each way, as a report from before a fetch began costs that fetch. A
+// revision the agent has started stays through any report.
+func TestReportsAcrossTheRoomCostOneWriteEach(t *testing.T) {
+	w := world{
+		nodes:  []corev1.Node{node("a", gpu)},
+		caches: []v1alpha1.ModelCache{cache("team-a", "big", "r1", 4, gpu), cache("team-a", "next", "r2", 4, gpu)},
+		revs:   []v1alpha1.ModelRevision{revision("r1", 60*gb), revision("r2", 60*gb)},
+		// r1 fetches, and r2 failed before its first byte, as with a 429 from the origin.
+		ncs: []v1alpha1.NodeCache{nodeCache("a", 100*gb, fetching("r1"), failed("r2"))},
+	}
+	now := t0
+	nodeWrites := func(when string, want int) {
+		t.Helper()
+		now = now.Add(time.Second)
+		if ch := w.reconcile(t, now); len(ch.NodeCaches) != want {
+			t.Errorf("%s: %d NodeCache writes %+v, want %d", when, len(ch.NodeCaches), summarize(ch), want)
+		}
+	}
+	// 100 GB free with r1 and r2 both to come: r1 still takes 60, so r2's 60 do not fit in the 40 left.
+	nodeWrites("r2 failed, no room", 1)
+	if got := w.ncs[0].Spec.Revisions; len(got) != 1 || got[0].Name != "r1" {
+		t.Fatalf("spec %v, want r1 alone", got)
+	}
+	nodeWrites("the same report again", 0)
+	// A report from before the agent saw the drop, with r2's fetch begun as room appeared: r2 is placed again.
+	w.reportFree("a", 200*gb, fetching("r1"), held{name: "r2", phase: v1alpha1.PhaseFetching, bytes: gb})
+	nodeWrites("room for r2", 1)
+	if at := w.ncs[0].Annotations[v1alpha1.PlacedAnnotationPrefix+"r2"]; at != now.Format(time.RFC3339) {
+		t.Errorf("r2 placed at %q, want %s: its time starts again", at, now.Format(time.RFC3339))
+	}
+	nodeWrites("the same report again", 0)
+	// r2 has bytes now, so a disk that fills keeps it.
+	w.reportFree("a", 0, fetching("r1"), held{name: "r2", phase: v1alpha1.PhaseFailed, bytes: gb})
+	nodeWrites("no room, r2 with bytes", 0)
+}
+
+// Of fresh revisions that do not all fit, the first by name stay, whatever order the plan meets them in.
+func TestTheFirstFreshRevisionsByNameStay(t *testing.T) {
+	w := world{nodes: []corev1.Node{node("a", gpu)}}
+	var hs []held
+	for i := range 8 {
+		r := fmt.Sprintf("r%d", i)
+		w.caches = append(w.caches, cache("team-a", fmt.Sprintf("c%d", 7-i), r, 1, gpu))
+		w.revs = append(w.revs, revision(r, 10*gb))
+		hs = append(hs, pending(r))
+	}
+	w.ncs = []v1alpha1.NodeCache{nodeCache("a", 30*gb, hs...)}
+	for range 20 {
+		if got := summarize(w.plan()).Specs["a"]; got != "r0,r1,r2" {
+			t.Fatalf("spec %q, want r0,r1,r2", got)
+		}
+	}
+}
+
+// A revision that leaves a node for room frees its place among the node's MaxRevisionsPerNode for one that fits.
+func TestARevisionThatLeavesForRoomFreesItsPlaceInTheList(t *testing.T) {
+	w := world{nodes: []corev1.Node{node("a", gpu)}}
+	var hs []held
+	for i := range MaxRevisionsPerNode {
+		r := fmt.Sprintf("r%02d", i)
+		w.caches = append(w.caches, cache("team-a", r, r, 1, gpu))
+		size, h := gb, ready(r)
+		if i == MaxRevisionsPerNode-1 {
+			size, h = 900*gb, pending(r)
+		}
+		w.revs = append(w.revs, revision(r, size))
+		hs = append(hs, h)
+	}
+	w.ncs = []v1alpha1.NodeCache{nodeCache("a", 100*gb, hs...)}
+	w.caches = append(w.caches, cache("team-a", "next", "next", 1, gpu))
+	w.revs = append(w.revs, revision("next", gb))
+	s := summarize(w.reconcile(t, t0))
+	if spec := strings.Split(s.Specs["a"], ","); len(spec) != MaxRevisionsPerNode || slices.Contains(spec, "r63") || !slices.Contains(spec, "next") {
+		t.Errorf("spec %v, want r63 gone and next in its place", spec)
+	}
+	if got := s.Statuses["team-a/r63"]; got != "0/0/0/0 noRoom=1 Ready=False/NoRoom" {
+		t.Errorf("r63 = %q, want no room on a", got)
+	}
+	if ch := w.reconcile(t, t0.Add(time.Second)); len(ch.NodeCaches) != 0 {
+		t.Errorf("the next plan got NodeCaches %+v, want none", summarize(ch).Specs)
 	}
 }
 
