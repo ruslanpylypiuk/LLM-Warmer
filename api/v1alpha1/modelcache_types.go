@@ -196,6 +196,12 @@ type NodeCounts struct {
 	// They are not in Desired.
 	// +optional
 	NoRoom int32 `json:"noRoom,omitempty"`
+	// Silent is the nodes the cache would count but for their agent: they match the selector, their kubelet is Ready,
+	// they are not cordoned, and their agent wrote no status within 5 minutes of their NodeCache's creation, or has not
+	// reported this revision within 5 minutes of its placement there. They are not in Desired, and unlike NoRoom they
+	// do not keep the cache from Ready.
+	// +optional
+	Silent int32 `json:"silent,omitempty"`
 }
 
 // +kubebuilder:object:root=true

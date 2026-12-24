@@ -225,7 +225,7 @@
     {
       "id": 3,
       "title": "Nodes by phase",
-      "description": "Nodes each ModelCache targets, and as NoRoom the matching nodes without room for it. Every controller replica reports the same numbers, so this takes the maximum, not the sum.",
+      "description": "Nodes each ModelCache targets, as NoRoom the matching nodes without room for it, and as Silent the matching nodes it does not count because their agent has not reported. Every controller replica reports the same numbers, so this takes the maximum, not the sum.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",

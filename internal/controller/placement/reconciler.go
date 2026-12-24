@@ -215,9 +215,12 @@ func statusApply(s CacheStatus) (runtime.ApplyConfiguration, error) {
 		"fetching": int64(s.Nodes.Fetching),
 		"failed":   int64(s.Nodes.Failed),
 	}
-	// Left out at 0, so the apply removes it once room returns.
+	// Left out at 0, so the apply removes it once room returns, or the agent reports.
 	if s.Nodes.NoRoom > 0 {
 		nodes["noRoom"] = int64(s.Nodes.NoRoom)
+	}
+	if s.Nodes.Silent > 0 {
+		nodes["silent"] = int64(s.Nodes.Silent)
 	}
 	st := map[string]any{"nodes": nodes, "conditions": conds}
 	if s.ReadyAt != nil {

@@ -295,6 +295,7 @@ test_run() {
 	within 90 resolved
 	rev=$(kubectl -n "$ns" get modelcache tiny -o jsonpath='{.status.resolvedRevision}')
 	reason_is() { [ "$(kubectl -n "$ns" get modelcache tiny -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}')" = "$1" ]; }
+	silent_is() { [ "$(kubectl -n "$ns" get modelcache tiny -o jsonpath='{.status.nodes.silent}')" = "$1" ]; }
 	within 30 reason_is NoNodes
 	note "tiny resolved to $rev"
 
@@ -373,12 +374,16 @@ test_run() {
 		claim_count_is gpu 2 || fail "Karpenter made or removed gpu nodes: $(claims gpu)"
 		initialized_is "$c2" Unknown/StartupTaintsExist || fail "$c2 is Initialized $(initialized "$c2")"
 		note "after 16 minutes with no agent report: $n2 tainted, p2 Pending, $c2 not deleted"
-		# Placement stopped counting the silent node 5 minutes after it made its NodeCache.
+		# Placement stopped counting the silent node 5 minutes after it made its NodeCache, and counts it in silent.
 		reason_is Ready || fail "tiny says $(kubectl -n "$ns" get modelcache tiny -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}')"
-		note "and tiny says Ready, $(kubectl -n "$ns" get modelcache tiny -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}'), while p2 waits for $n2"
+		silent_is 1 || fail "tiny counts $(kubectl -n "$ns" get modelcache tiny -o jsonpath='{.status.nodes.silent}') silent nodes, want 1, $n2"
+		[[ $(kubectl -n "$ns" get modelcache tiny -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}') == *"1 matching node is not counted"* ]] ||
+			fail "tiny's Ready message does not name the silent node"
+		note "and tiny says Ready, $(kubectl -n "$ns" get modelcache tiny -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}'), with silent 1, while p2 waits for $n2"
 	fi
 	within 60 lists "$n2" "$rev"
 	report "$n2" Failed
+	within 30 silent_is ""
 	holds 60 tainted "$n2"
 	pending p2 || fail "p2 was bound to a node whose fetch failed"
 	claim_count_is gpu 2 || fail "Karpenter made or removed gpu nodes: $(claims gpu)"

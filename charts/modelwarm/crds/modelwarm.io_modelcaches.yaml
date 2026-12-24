@@ -289,6 +289,14 @@ spec:
                   ready:
                     format: int32
                     type: integer
+                  silent:
+                    description: |-
+                      Silent is the nodes the cache would count but for their agent: they match the selector, their kubelet is Ready,
+                      they are not cordoned, and their agent wrote no status within 5 minutes of their NodeCache's creation, or has not
+                      reported this revision within 5 minutes of its placement there. They are not in Desired, and unlike NoRoom they
+                      do not keep the cache from Ready.
+                    format: int32
+                    type: integer
                 required:
                 - desired
                 - failed
