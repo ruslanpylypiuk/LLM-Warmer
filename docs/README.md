@@ -20,7 +20,7 @@ You write a `ModelCache` and a pod. You want the pod to start fast.
 
 You install the chart, choose the nodes, and get called when a cache does not become Ready.
 
-1. [Quickstart, steps 1 to 3](quickstart.md#1-prerequisites) cover the prerequisites, the node choice and the install. The later steps cover [the mirror](quickstart.md#10-the-s3-mirror-opt-in), [the compile cache](quickstart.md#11-the-compile-cache-opt-in), [image warming](quickstart.md#12-image-warming-opt-in), [upgrade](quickstart.md#13-upgrade) and [uninstall](quickstart.md#14-uninstall).
+1. [Quickstart, steps 1 to 3](quickstart.md#1-prerequisites) cover the prerequisites, the node choice and the install. The later steps cover [the mirror](quickstart.md#10-the-s3-mirror-opt-in), [the compile cache](quickstart.md#11-the-compile-cache-opt-in), [image warming](quickstart.md#12-image-warming-opt-in), [nodes from an autoscaler](quickstart.md#13-nodes-from-an-autoscaler), [upgrade](quickstart.md#14-upgrade) and [uninstall](quickstart.md#15-uninstall).
 2. [Concepts](internals/01-concepts.md) and [Life of a model](internals/02-life-of-a-model.md) explain what happens after `kubectl apply` and where to look when it stalls.
 3. [The node store](internals/04-node-store.md) explains the disk layout, crash recovery, and the two disk limits.
 4. [Architecture](ARCHITECTURE.md) has the [failure modes](ARCHITECTURE.md#6-failure-modes), the [metrics](ARCHITECTURE.md#7-observability) and the [security model](ARCHITECTURE.md#8-security).
