@@ -397,6 +397,37 @@ These values set the controller's `--mirror-bucket`, `--mirror-prefix`, `--mirro
 - A cache stays `Pending` until its revision is mirrored. `kubectl -n modelwarm-system get jobs` shows the copies, and the revision's `Mirrored` condition their result: `kubectl get modelrevision "$rev" -o jsonpath='{.status.conditions[?(@.type=="Mirrored")]}'`.
 - Turning the mirror on or off deletes nothing the nodes hold.
 
+### How many nodes fetch at once
+
+`spec.rollout.maxConcurrentNodes` is 4 by default, with the mirror on too. On a large pool this limit, not the source, decides how long a rollout takes. These are the times until every node has a 65 GB model. They are calculated from the fetch rates of one instance type, a g5.2xlarge, and no run had more than 2 nodes ([decision 0006](decisions/0006-peer-fetch.md#the-problem-in-numbers)):
+
+| Nodes | Hugging Face, 4 at once | Hugging Face, 16 at once | Mirror, 4 at once | Mirror, all at once |
+|---|---|---|---|---|
+| 10 | 28 min | 9 min | 53 min | 35 min |
+| 100 | 3.9 h | 66 min | 4.3 h | 35 min |
+
+The mirror times include the Job that fills the bucket, 26 minutes here. A node that joins later does not wait for it again.
+
+- **With the mirror**, raise the limit up to the number of nodes in the pool.
+- **Without the mirror**, the Hub's request quota sets how far a higher limit helps. Past it the Hub answers 429, and the nodes wait and retry. The quota belongs to the token, or to the public IP address without one, so caches that roll out together share it. Quotas as [the Hub](https://huggingface.co/docs/hub/rate-limits) gave them on 24 Dec 2026, and the limits they allow (calculated):
+
+  | Hub plan | Requests per 5 minutes | `maxConcurrentNodes` up to |
+  |---|---|---|
+  | No token | 3,000 | 4 |
+  | Free | 5,000 | 7 |
+  | PRO | 12,000 | 17 |
+  | Team | 20,000 | 29 |
+  | Enterprise | 50,000 | 74 |
+
+- **On nodes that already serve pods**, raise it in steps and watch latency. A fetch uses the node's disk and network, and its effect on a serving pod has not been measured.
+- **Behind a NAT gateway**, every node's download from Hugging Face is billed, whatever the limit. The mirror downloads once.
+
+You can change the limit at any time, during a rollout too:
+
+```bash
+kubectl patch modelcache <name> --type=merge -p '{"spec":{"rollout":{"maxConcurrentNodes":16}}}'
+```
+
 ## 11. The compile cache (opt-in)
 
 vLLM compiles the model's graphs and kernels at every start, 22 s of a 104 s start in the [baseline](baseline.md), and keeping what it compiled took 15 s off a start there. With the compile cache, the first pod of a namespace on a node leaves what it compiled on that node, and later pods of the same image, arguments, service account and GPU start with it ([decision 0003](decisions/0003-compile-cache.md)). It comes after v0.1.0. The operator turns it on for the cluster, and each namespace opts in:

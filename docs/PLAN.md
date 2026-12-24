@@ -105,7 +105,7 @@ LC1 can land alone. LC3 and LC4 can each be dropped without harm to the others.
 | Hugging Face Hub cache | Per-process cache on one filesystem | No cluster view, placement, or scheduling |
 | KServe `LocalModelCache` | Node-group prefetch for KServe `InferenceService` | Works only with KServe. ModelWarm works with any engine and workload kind (Deployment, LWS, llm-d, KServe) and adds rollout coordination and cold-start tracing |
 | llm-d | Inference routing and serving | Has no artifact lifecycle. ModelWarm should sit below it as a complement |
-| Dragonfly, Fluid | P2P or dataset distribution | Could become a ModelWarm transport backend. They are not competitors at the orchestration layer |
+| Dragonfly, Fluid | P2P or dataset distribution | Not used as a transport ([0006](decisions/0006-peer-fetch.md)). They are not competitors at the orchestration layer |
 | AWS EKS GenAI cold-start sample | Reference architecture | A pattern, not a controller |
 | Kubernetes `ImageVolume` plus OCI model artifacts (KServe Modelcars) | Read-only mount of an OCI artifact. The runtime handles dedup and registry auth | A transport that needs models repackaged as OCI. It has no placement, prefetch waves, or tracing. ModelWarm should use it as a backend, not compete with it |
 | Run:ai Model Streamer (`vllm --load-format runai_streamer`) | Streams safetensors from S3/GCS directly into GPU memory | Can make node-local caching unnecessary for in-region object storage. This is the strongest threat to the premise |
@@ -261,7 +261,7 @@ Stack: Go, kubebuilder and controller-runtime, CSI spec v1, Prometheus metrics, 
 | 0 Baseline | Scaffold plus `mwctl coldstart` tracer | Where cold-start time goes today, measured |
 | 1 MVP (v0.1) | Prefetch, verify, node-local store, CSI, webhook, metrics | A pod on a warm node skips the download phase |
 | 2 Lifecycle | Rollouts as a cache per revision, a full node that says so, autoscaling with the startup taint | New revisions and new nodes are warm before traffic needs them |
-| 3 Distribution | One origin fetch per blob per cluster: P2P between agents, S3/GCS mirror tier, OCI and S3 sources | Fetch cost does not grow with node count |
+| 3 Distribution | One origin fetch per blob per cluster through the S3 mirror, OCI and S3 sources. Peer-to-peer fetch waits ([0006](decisions/0006-peer-fetch.md)) | Fetch cost does not grow with node count |
 | 4 Compile caches | Keyed capture and distribution of vLLM, torch.compile, Triton, TRT-LLM, and Neuron caches | The warmup and compile phase shrinks |
 | 5 Ecosystem | Weight-load phase tracing per engine, KServe/LWS/llm-d integrations, model signing (OpenSSF model-signing), multi-cluster | Production readiness |
 
@@ -366,11 +366,9 @@ After PR0, PR1, PR2, and PR4 can run in parallel. PR8 changes the user-facing in
 - Autoscaling. Karpenter `startupTaints` put `modelwarm.io/warming:NoSchedule` on new GPU nodes, and the controller removes it when the caches placed there are Ready (built in PR6). Pods then bind to warm nodes. Tested on 24 Dec 2026 with Karpenter v1.15.3 and its KWOK provider on kind, by [hack/autoscale/run.sh](../hack/autoscale/run.sh), with the script in the agent's place. The webhook's selector picks the NodePool, the pod waits with no extra node, and the taint goes only once the node is Ready ([ARCHITECTURE 5.3](ARCHITECTURE.md#53-new-node-autoscaling)). The run found two pitfalls, which the [quickstart](quickstart.md#13-nodes-from-an-autoscaler) describes. Karpenter never replaces a node that never warms, and a node with no room for a model loses its taint. Not tested: a real kubelet and agent on a new node, a GPU, a cloud provider, and Cluster Autoscaler, whose `--startup-taint` flag is documented from its source.
 
 **Phase 3: cluster-level dedup and distribution**
-- Peer-to-peer fetch is the subject of [decisions/0006](decisions/0006-peer-fetch.md), which is proposed. Until it is accepted, the points below stand as the outline.
-- One origin fetch per blob per cluster. Agents serve verified blobs to peers over mTLS. The controller hands each fetch wave a peer list (seeded first, fan-out after). Digests are verified end to end, so peers need no trust for integrity. Authorization still applies. A peer serves a blob only to a node whose `NodeCache.spec` lists a revision containing it, checked through the node identity in the mTLS cert.
+- Peer-to-peer fetch is not built now ([decisions/0006](decisions/0006-peer-fetch.md), accepted on 24 Dec 2026). The number of nodes that fetch at once limits a large pool, not the source. The quickstart says [how to set it](quickstart.md#how-many-nodes-fetch-at-once) (DS1), and the Hub client is to send one `/resolve/` request per file (DS2). 0006 keeps the smallest peer design and says what opens the question again. An S3-compatible mirror (DS3) and a faster mirror Job (DS4) wait for a user who asks.
 - An optional L2 mirror in S3/GCS (pull-through) for many clusters and offline or air-gapped use.
 - More sources: S3/GCS buckets, OCI artifacts (and Kubernetes ImageVolume as a consumption backend).
-- Pluggable transport, so Dragonfly can be the P2P layer instead of the built-in one.
 
 **Phase 4: compile and runtime caches**
 - Moved to right after the MVP and designed in [decisions/0003](decisions/0003-compile-cache.md). The two points below are the original sketch. Where they differ from 0003, 0003 wins: the key gains a namespace and a service account, ModelWarm hashes the engine container's spec where the sketch names flags, and version 1 keeps a compile cache on its node, with no `CompileCache` kind and no prefetch.
@@ -385,7 +383,7 @@ After PR0, PR1, PR2, and PR4 can run in parallel. PR8 changes the user-facing in
 
 - 1000 GPU nodes, 200 ModelCaches, 50 revisions per node, with no full-list status writes and no per-file objects.
 - Agents watch one object each. The controller uses informers filtered by label or field and batches status writes.
-- Origin load is bounded by `maxConcurrentNodes` in Phase 1 and by peer fan-out in Phase 3.
+- Origin load is bounded by `maxConcurrentNodes`, or by one mirror Job per revision.
 - The controller is leader-elected and stateless. Everything rebuilds from API objects plus on-node disk.
 
 ## Open risks
