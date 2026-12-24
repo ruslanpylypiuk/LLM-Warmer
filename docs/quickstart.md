@@ -437,7 +437,68 @@ kubectl get nodecache -o custom-columns='NODE:.metadata.name,IMAGES:.status.imag
 - **Bounds.** A cache lists at most 2 images and a node at most 8, those of the earliest caches first. A cache whose images did not all fit has `Images=False` with reason `TooManyImages`.
 - **Turning it off.** `imageWarm.enabled=false` removes every node's image rows and pull readers, and each cache that lists images says `Images=False`, `Disabled`. Turn it off before you roll back to a release whose agent does not pull images, or the pull readers that ended stay in the node namespace. ModelWarm never deletes an image from a node: the kubelet's image garbage collection does.
 
-## 13. Upgrade
+## 13. Nodes from an autoscaler
+
+An autoscaler adds a node for a pod that uses a model when no node has room for it. The node must join with the startup taint `modelwarm.io/warming:NoSchedule`. Placement then gives it the caches whose selector matches it, and the controller removes the taint once each of them is Ready there. The pod waits in `Pending` until then, and binds to a warm node.
+
+This was run with Karpenter v1.15.3 and its KWOK provider on kind, by [hack/autoscale/run.sh](../hack/autoscale/run.sh). The nodes there have no kubelet and no agent. KWOK marks them Ready and their pods Running, and the script writes each node's `NodeCache` status in the agent's place. Karpenter, the scheduler, the webhook and the controller are the real ones. No cloud node, GPU or real fetch took part. Cluster Autoscaler was not run. Its part below comes from its docs and source.
+
+### Karpenter
+
+Put the startup taint and the label your caches select on in the NodePool's template:
+
+```yaml
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: gpu
+spec:
+  template:
+    metadata:
+      labels:
+        nvidia.com/gpu.present: "true"      # the key and value of the caches' placement.nodeSelector
+    spec:
+      nodeClassRef: {group: karpenter.k8s.aws, kind: EC2NodeClass, name: gpu}   # your provider's NodeClass
+      taints:
+        - {key: nvidia.com/gpu, effect: NoSchedule}
+      startupTaints:
+        - {key: modelwarm.io/warming, effect: NoSchedule}
+      expireAfter: 168h
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 10m
+```
+
+What the run showed (measured, unless the line says otherwise):
+
+- **The webhook's `nodeSelector` picks the NodePool.** A pod with the annotation got a node of this NodePool 1 s after it was created, though another NodePool weighed more. Karpenter makes a node for a selector only when a NodePool sets that label, so the label goes in `template.metadata.labels` or in `requirements`. Karpenter puts those labels on the node when it registers it, in the same write that swaps its `karpenter.sh/unregistered` taint for the startup taints (read: `pkg/controllers/nodeclaim/lifecycle/registration.go`).
+- **The preferred ready label does not slow Karpenter.** No new node can have the label, so Karpenter drops it in the same pass and logs `relaxing soft constraints`.
+- **The pod waits, and Karpenter adds no second node.** Karpenter counts a node with a startup taint as capacity, and nominates it for the pod (`Pod should schedule on: nodeclaim/...`). One NodeClaim stayed for the pod while its node warmed. The NodeClaim is `Initialized` only after the taint goes.
+- **Without a controller the taint stays.** With the controller at 0 replicas and the model Ready on the node, the taint stayed and the pod waited. The new leader removed it 1 to 3 s after the controller came back. The webhook refuses pods that use a model until its Service has a ready endpoint, a few seconds later.
+- **Several new nodes warm in waves.** With `rollout.maxConcurrentNodes: 1`, two new nodes for two pods warmed one after the other. The second kept its taint, with nothing placed, until the first was Ready. With the default of 4, up to 4 new nodes fetch at once (read).
+- **Consolidation removes an empty warm node.** With `consolidateAfter: 20s`, Karpenter deleted an empty warm node 41 to 50 s after it last had a pod or its model became Ready, over three runs. The garbage collector deleted its `NodeCache` with it. Its models go with the node, so the next node fetches them again. Set `consolidateAfter` to how long you want an idle warm node kept.
+
+Pitfalls:
+
+- **A node that never warms is never replaced.** A node whose fetch fails, or whose agent never reports, keeps the taint. Karpenter deletes a node that does not register within 15 minutes, but has no timeout for one that registers and never loses a startup taint (read: `liveness.go`). It does not consolidate it, even empty (read: `statenode.go`, measured for 60 s). It makes no other node for the pods that wait, which it has nominated for this node. The run kept such a node for 16 minutes. It goes only when `expireAfter` passes or you delete its NodeClaim. A failed fetch keeps the cache `Ready=False` with `Warming`. A node whose agent never reports does not: after 5 minutes placement stops counting it, and the cache can say `Ready` while the node keeps its taint and the pod waits. The NodeClaims show both cases, with `Initialized=Unknown` and reason `StartupTaintsExist`:
+
+  ```bash
+  kubectl get nodeclaim -o custom-columns='NAME:.metadata.name,NODE:.status.nodeName,INITIALIZED:.status.conditions[?(@.type=="Initialized")].reason'
+  ```
+
+  Read the node's `NodeCache` status for the reason, then fix it, or delete the NodeClaim to get a new node.
+- **A node too small for a model loses its taint, and the pod lands there without it.** Once the agent reports a disk with no room for a revision above `placement.diskReservePercent`, placement takes the revision off the node, and the node no longer waits for it. If no other cache holds the taint, it goes, and the pending pod binds there. The cache says `NoRoom`. With a real kubelet the pod then waits in `ContainerCreating` with `FailedMount`, as in [A node that cannot hold both versions](#a-node-that-cannot-hold-both-versions) (inferred). Give the NodePool's instances a store with room for every cache that selects them.
+- **With the mirror on, a new cache does not hold the taint until it is mirrored.** Placement does not wait for a revision nodes cannot fetch yet, so a node that joins then loses its taint at once, and a pod admitted then can bind there and wait at the mount (read: `unfetchable` in `internal/controller/placement/plan.go`, not run).
+
+### Cluster Autoscaler
+
+These points are from the Cluster Autoscaler FAQ and the source of `sigs.k8s.io/cluster-autoscaler` v0.0.0-k8s.v1.37.1, `pkg/utils/taints/taints.go`. They were not run.
+
+- Register each node with the taint and the label, with the kubelet flags `--register-with-taints=modelwarm.io/warming=:NoSchedule` and `--node-labels`. A node that joins with the taint, but without a label a cache selects, loses the taint at once, because no cache targets it (read: `plan.go`).
+- Run Cluster Autoscaler with `--startup-taint=modelwarm.io/warming`, or `--startup-taint-prefix=modelwarm.io/`. Its built-in prefixes, `startup-taint.cluster-autoscaler.kubernetes.io/` and the deprecated `ignore-taint.cluster-autoscaler.kubernetes.io/`, do not match ModelWarm's taint. With the flag, it counts a node with the taint as unready but expected to become ready, and leaves the taint out of the node templates it scales from. Without it, a template made from a warming node keeps the taint, so a pending pod does not seem to fit the group (inferred).
+- Cluster Autoscaler stops while more nodes are unready than 3 or 45% of all nodes, whichever is more (`--ok-total-unready-count`, `--max-total-unready-percentage`). Warming nodes count as unready. It also removes an unready node that has been unneeded for `--scale-down-unready-time`, 20 minutes by default. A node that never warms may therefore be removed and replaced in a loop (inferred).
+
+## 14. Upgrade
 
 `helm upgrade` never updates a chart's CRDs: helm applies them only at install. Apply the new version's CRDs first, or the API server drops the fields the new controller and agent write and refuses the new fields of a `ModelCache`. They then log `the cluster's CRDs are older than the binary` at ERROR.
 
@@ -450,7 +511,7 @@ helm upgrade modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm 
 
 `--force-conflicts` takes the CRDs' fields over from helm, which created them. From a clone of the repository, apply `charts/modelwarm/crds/` instead.
 
-## 14. Uninstall
+## 15. Uninstall
 
 Remove the workloads that mount models, then the caches, so the agents delete the files from the nodes and the controller removes its node labels:
 
