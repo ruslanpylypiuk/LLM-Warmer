@@ -409,15 +409,17 @@ These values set the controller's `--mirror-bucket`, `--mirror-prefix`, `--mirro
 The mirror times include the Job that fills the bucket, 26 minutes here. A node that joins later does not wait for it again.
 
 - **With the mirror**, raise the limit up to the number of nodes in the pool.
-- **Without the mirror**, the Hub's request quota sets how far a higher limit helps. Past it the Hub answers 429, and the nodes wait and retry. The quota belongs to the token, or to the public IP address without one, so caches that roll out together share it. Quotas as [the Hub](https://huggingface.co/docs/hub/rate-limits) gave them on 24 Dec 2026, and the limits they allow (calculated):
+- **Without the mirror**, raise it in steps, and stop if nodes start to fail with 429. Each node sends the Hub one request per file of the model, so the Hub's request quota limits how many nodes can start a fetch in 5 minutes. Past it the Hub answers 429, and the nodes wait for the next window. The quota belongs to the token, or to the public IP address without one, so caches that roll out together share it. Quotas as [the Hub](https://huggingface.co/docs/hub/rate-limits) gave them on 24 Dec 2026, and the nodes they allow for a model of 11 files, such as Llama-3.1-8B (calculated):
 
-  | Hub plan | Requests per 5 minutes | `maxConcurrentNodes` up to |
+  | Hub plan | Requests per 5 minutes | Nodes per 5 minutes, 11 files |
   |---|---|---|
-  | No token | 3,000 | 4 |
-  | Free | 5,000 | 7 |
-  | PRO | 12,000 | 17 |
-  | Team | 20,000 | 29 |
-  | Enterprise | 50,000 | 74 |
+  | No token | 3,000 | 270 |
+  | Free | 5,000 | 450 |
+  | PRO | 12,000 | 1,090 |
+  | Team | 20,000 | 1,810 |
+  | Enterprise | 50,000 | 4,540 |
+
+  No run had more than 2 nodes, so what else slows many nodes down, such as the NAT gateway or the Hub's CDN, is not measured.
 
 - **On nodes that already serve pods**, raise it in steps and watch latency. A fetch uses the node's disk and network, and its effect on a serving pod has not been measured.
 - **Behind a NAT gateway**, every node's download from Hugging Face is billed, whatever the limit. The mirror downloads once.
