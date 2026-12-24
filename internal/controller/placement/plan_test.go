@@ -170,7 +170,7 @@ type summary struct {
 	Specs    map[string]string // node: its revisions, comma-separated
 	Labels   map[string]string // node: its ready-label revisions, comma-separated
 	Untaint  []string
-	Statuses map[string]string // ns/name: "desired/ready/fetching/failed[ noRoom=<n>] Ready=<status>/<reason>"
+	Statuses map[string]string // ns/name: "desired/ready/fetching/failed[ noRoom=<n>][ silent=<n>] Ready=<status>/<reason>"
 }
 
 func summarize(ch Changes) summary {
@@ -191,11 +191,14 @@ func summarize(ch Changes) summary {
 	}
 	for _, st := range ch.Statuses {
 		n := st.Nodes
-		noRoom := ""
+		extra := ""
 		if n.NoRoom > 0 {
-			noRoom = fmt.Sprintf(" noRoom=%d", n.NoRoom)
+			extra += fmt.Sprintf(" noRoom=%d", n.NoRoom)
 		}
-		s.Statuses[st.Namespace+"/"+st.Name] = fmt.Sprintf("%d/%d/%d/%d%s Ready=%s/%s", n.Desired, n.Ready, n.Fetching, n.Failed, noRoom, st.Ready.Status, st.Ready.Reason)
+		if n.Silent > 0 {
+			extra += fmt.Sprintf(" silent=%d", n.Silent)
+		}
+		s.Statuses[st.Namespace+"/"+st.Name] = fmt.Sprintf("%d/%d/%d/%d%s Ready=%s/%s", n.Desired, n.Ready, n.Fetching, n.Failed, extra, st.Ready.Status, st.Ready.Reason)
 	}
 	return s
 }
@@ -466,7 +469,7 @@ func TestPlan(t *testing.T) {
 			want: summary{
 				Specs:    map[string]string{"g": "r1", "h": "r1", "i": "r1"},
 				Labels:   map[string]string{"z": "r1"},
-				Statuses: map[string]string{"team-a/qwen": "5/1/0/1 Ready=False/Warming"},
+				Statuses: map[string]string{"team-a/qwen": "5/1/0/1 silent=1 Ready=False/Warming"},
 			},
 		},
 		{
@@ -492,7 +495,7 @@ func TestPlan(t *testing.T) {
 			want: summary{
 				Specs:    map[string]string{"d": "r1"},
 				Labels:   map[string]string{"a": "r1"},
-				Statuses: map[string]string{"team-a/qwen": "1/1/0/0 Ready=True/Ready"},
+				Statuses: map[string]string{"team-a/qwen": "1/1/0/0 silent=1 Ready=True/Ready"},
 			},
 		},
 		{
@@ -887,8 +890,8 @@ func TestAgentTimeout(t *testing.T) {
 	}
 
 	ch = Plan(v1alpha1.SourceMirror, w.reserve, w.imageWarm, w.nodes, w.caches, w.revs, w.ncs, t0.Add(AgentTimeout))
-	if s := summarize(ch); s.Specs["b"] != "r1" || s.Statuses["team-a/qwen"] != "1/0/0/0 Ready=False/Warming" {
-		t.Errorf("after the timeout got %+v, want b placed and a not counted", s)
+	if s := summarize(ch); s.Specs["b"] != "r1" || s.Statuses["team-a/qwen"] != "1/0/0/0 silent=1 Ready=False/Warming" {
+		t.Errorf("after the timeout got %+v, want b placed and a counted as silent", s)
 	}
 	if ch.Recheck != 0 {
 		t.Errorf("Recheck = %v after the timeout, want 0", ch.Recheck)
@@ -1031,8 +1034,8 @@ func TestATimedOutRevisionStaysOutWhenItsNodeCacheIsWrittenAgain(t *testing.T) {
 	}
 	w.report("b", ready("r1"))
 	now = now.Add(time.Minute)
-	if s := summarize(w.reconcile(t, now)); s.Statuses["team-a/qwen"] != "1/1/0/0 Ready=True/Ready" {
-		t.Fatalf("with r1 Ready on b got %+v, want qwen Ready on b alone", s)
+	if s := summarize(w.reconcile(t, now)); s.Statuses["team-a/qwen"] != "1/1/0/0 silent=1 Ready=True/Ready" {
+		t.Fatalf("with r1 Ready on b got %+v, want qwen Ready on b, and a silent", s)
 	}
 
 	w.caches = append(w.caches, cache("team-a", "later", "r2", 1, gpu))
@@ -1041,7 +1044,7 @@ func TestATimedOutRevisionStaysOutWhenItsNodeCacheIsWrittenAgain(t *testing.T) {
 	}
 	now = now.Add(time.Minute)
 	if got, ok := summarize(w.reconcile(t, now)).Statuses["team-a/qwen"]; ok {
-		t.Errorf("after placement wrote r2 to a, qwen's status became %s, want it to stay 1/1/0/0 Ready=True/Ready", got)
+		t.Errorf("after placement wrote r2 to a, qwen's status became %s, want it to stay 1/1/0/0 silent=1 Ready=True/Ready", got)
 	}
 }
 
@@ -1096,6 +1099,137 @@ func TestAnAgentBackWithinTheTimeoutKeepsItsSlots(t *testing.T) {
 	}
 	if ch.Recheck != 0 {
 		t.Errorf("Recheck = %v, want 0: the agent reported every revision", ch.Recheck)
+	}
+}
+
+const oneSilent = "; 1 matching node is not counted, as its agent has not reported within 5m0s"
+
+// A Ready, uncordoned node that placement leaves out of a cache's count only because its agent has not reported counts
+// in silent, and the Ready message says so. It does not keep the cache from Ready, and nothing else changes: b gets
+// nothing new.
+func TestASilentNodeIsCountedApart(t *testing.T) {
+	long, recent := t0.Add(-AgentTimeout), t0.Add(-time.Minute)
+	for _, tc := range []struct {
+		name   string
+		node   corev1.Node
+		nc     v1alpha1.NodeCache
+		status string
+	}{
+		{"no status since its NodeCache was created AgentTimeout ago, r1 in its spec", node("b", gpu),
+			written(nodeCache("b", -1, held{name: "r1"}), long), "1/1/0/0 silent=1 Ready=True/Ready"},
+		{"no status since its NodeCache was created AgentTimeout ago, r1 not placed", node("b", gpu),
+			written(nodeCache("b", -1), long), "1/1/0/0 silent=1 Ready=True/Ready"},
+		{"r1 not reported AgentTimeout after placement", node("b", gpu),
+			written(nodeCache("b", 100*gb, held{name: "r1"}), long), "1/1/0/0 silent=1 Ready=True/Ready"},
+		{"r1 not reported, placed less than AgentTimeout ago", node("b", gpu),
+			written(nodeCache("b", 100*gb, held{name: "r1"}), recent), "2/1/0/0 Ready=False/Warming"},
+		{"no status, kubelet not Ready", unready(node("b", gpu), corev1.ConditionFalse),
+			written(nodeCache("b", -1, held{name: "r1"}), long), "1/1/0/0 Ready=True/Ready"},
+		{"no status, cordoned", cordoned(node("b", gpu)),
+			written(nodeCache("b", -1, held{name: "r1"}), long), "1/1/0/0 Ready=True/Ready"},
+		{"r1 Ready, then its agent stopped", node("b", gpu),
+			written(nodeCache("b", 100*gb, ready("r1")), long), "2/2/0/0 Ready=True/Ready"},
+		{"r1 Fetching, then its agent stopped", node("b", gpu),
+			written(nodeCache("b", 100*gb, fetching("r1")), long), "2/1/1/0 Ready=False/Warming"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := world{
+				nodes:  []corev1.Node{node("a", labelled(gpu, "r1")), tc.node},
+				caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+				revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+				ncs:    []v1alpha1.NodeCache{nodeCache("a", 100*gb, ready("r1")), tc.nc},
+			}
+			ch := w.plan()
+			s := summarize(ch)
+			if s.Statuses["team-a/qwen"] != tc.status || len(s.Specs) != 0 {
+				t.Errorf("got %+v, want status %s and no NodeCache write", s, tc.status)
+			}
+			msg := ch.Statuses[0].Ready.Message
+			if silent := strings.Contains(tc.status, "silent=1"); strings.HasSuffix(msg, oneSilent) != silent || !silent && strings.Contains(msg, "not counted") {
+				t.Errorf("Ready message %q, want it to name the silent node: %v", msg, silent)
+			}
+		})
+	}
+}
+
+// With every matching node silent, the cache has no node to count, says NoNodes, and names the silent nodes.
+func TestOnlySilentNodesMatch(t *testing.T) {
+	long := t0.Add(-AgentTimeout)
+	w := world{
+		nodes:  []corev1.Node{node("a", gpu), node("b", gpu)},
+		caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+		revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+		ncs:    []v1alpha1.NodeCache{written(nodeCache("a", -1), long), written(nodeCache("b", 100*gb, held{name: "r1"}), long)},
+	}
+	ch := w.plan()
+	if s := summarize(ch); s.Statuses["team-a/qwen"] != "0/0/0/0 silent=2 Ready=False/NoNodes" || len(s.Specs) != 0 {
+		t.Errorf("got %+v, want both nodes silent, NoNodes, and no NodeCache write", s)
+	}
+	want := "no Ready, uncordoned node with a reporting agent matches placement.nodeSelector; 2 matching nodes are not counted, as their agents have not reported within 5m0s"
+	if got := ch.Statuses[0].Ready.Message; got != want {
+		t.Errorf("Ready message %q, want %q", got, want)
+	}
+}
+
+// A cache whose revision nodes cannot fetch yet counts the nodes that list it, so a silent one among them is silent,
+// and an unready one is not.
+func TestASilentNodeOfAPendingCache(t *testing.T) {
+	rev := revision("r1", gb)
+	rev.Status.Mirror = nil
+	long := t0.Add(-AgentTimeout)
+	w := world{
+		nodes:  []corev1.Node{node("a", gpu), unready(node("b", gpu), corev1.ConditionFalse)},
+		caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+		revs:   []v1alpha1.ModelRevision{rev},
+		ncs:    []v1alpha1.NodeCache{written(nodeCache("a", 100*gb, held{name: "r1"}), long), written(nodeCache("b", 100*gb, held{name: "r1"}), long)},
+	}
+	ch := w.plan()
+	if s := summarize(ch); s.Statuses["team-a/qwen"] != "0/0/0/0 silent=1 Ready=False/Pending" {
+		t.Errorf("got %+v, want a silent, and Pending", s)
+	}
+	if got, want := ch.Statuses[0].Ready.Message, "waiting for ModelRevision r1 to be mirrored"+oneSilent; got != want {
+		t.Errorf("Ready message %q, want %q", got, want)
+	}
+}
+
+// Placement runs again when a node's time to report ends, so the node turns silent with no other event. A plan that
+// changes nothing then writes nothing, and the node leaves silent once its agent reports.
+func TestASilentNodeTurnsSilentAtTheTimeoutAndLeavesWhenItReports(t *testing.T) {
+	w := world{
+		nodes:  []corev1.Node{node("a", labelled(gpu, "r1")), node("b", gpu)},
+		caches: []v1alpha1.ModelCache{cache("team-a", "qwen", "r1", 4, gpu)},
+		revs:   []v1alpha1.ModelRevision{revision("r1", gb)},
+		ncs:    []v1alpha1.NodeCache{nodeCache("a", 100*gb, ready("r1")), written(nodeCache("b", 100*gb, held{name: "r1"}), t0.Add(-time.Minute))},
+	}
+	ch := w.reconcile(t, t0)
+	if s := summarize(ch); s.Statuses["team-a/qwen"] != "2/1/0/0 Ready=False/Warming" {
+		t.Fatalf("got %+v, want b counted while it has time to report", s)
+	}
+	if want := AgentTimeout - time.Minute; ch.Recheck != want {
+		t.Fatalf("Recheck = %v, want %v, when b's time to report ends", ch.Recheck, want)
+	}
+
+	at := t0.Add(ch.Recheck)
+	ch = w.reconcile(t, at)
+	if s := summarize(ch); s.Statuses["team-a/qwen"] != "1/1/0/0 silent=1 Ready=True/Ready" {
+		t.Errorf("at the timeout got %+v, want b silent and the cache Ready", s)
+	}
+	if ch.Recheck != 0 {
+		t.Errorf("Recheck = %v after the timeout, want 0", ch.Recheck)
+	}
+	if got := w.caches[0].Status.Conditions[0].Message; got != "1 of 1 nodes ready, 0 fetching, 0 failed"+oneSilent {
+		t.Errorf("Ready message %q, want it to name the silent node", got)
+	}
+	if ch := w.reconcile(t, at.Add(time.Hour)); writes(ch) != 0 {
+		t.Errorf("an hour later got %+v, want no writes", summarize(ch))
+	}
+
+	w.report("b", fetching("r1"))
+	if s := summarize(w.reconcile(t, at.Add(time.Hour))); s.Statuses["team-a/qwen"] != "2/1/1/0 Ready=False/Warming" {
+		t.Errorf("once b reports got %+v, want b counted again and no silent node", s)
+	}
+	if got := w.caches[0].Status.Conditions[0].Message; strings.Contains(got, "not counted") {
+		t.Errorf("Ready message %q once b reports, want no silent node in it", got)
 	}
 }
 

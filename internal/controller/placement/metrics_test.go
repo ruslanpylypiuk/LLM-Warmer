@@ -14,14 +14,16 @@ import (
 )
 
 // The time to ready is the first one: a node that joins later makes the cache not Ready and then Ready again, which
-// must not turn minutes into days. A node with no room for the model is NoRoom. A deleted cache leaves no series.
+// must not turn minutes into days. A node with no room for the model is NoRoom, and one whose agent never reported is
+// Silent. A deleted cache leaves no series.
 func TestMetricsFollowTheCache(t *testing.T) {
-	g1, g2, g3 := node("g1", gpu), node("g2", nil), node("g3", nil)
+	g1, g2, g3, g4 := node("g1", gpu), node("g2", nil), node("g3", nil), node("g4", nil)
 	c := cache("team-a", "qwen", "r1", 4, gpu)
 	c.CreationTimestamp = metav1.NewTime(t0.Add(-90 * time.Second))
 	rev := revision("r1", gb, "team-a")
 	full := nodeCache("g3", 0)
-	e := newEnv(t, &g1, &g2, &g3, &c, &rev, &full)
+	unheard := written(nodeCache("g4", -1), t0)
+	e := newEnv(t, &g1, &g2, &g3, &g4, &c, &rev, &full, &unheard)
 	now := t0
 	e.r.Now = func() time.Time { return now }
 
@@ -77,6 +79,10 @@ func TestMetricsFollowTheCache(t *testing.T) {
 	join("g3")
 	e.reconcile()
 	expect("a full node joins", nodes("NoRoom", "1"), nodes("Ready", "2"), ready)
+
+	join("g4")
+	e.reconcile()
+	expect("a node whose agent never reported joins", nodes("NoRoom", "1"), nodes("Ready", "2"), nodes("Silent", "1"), ready)
 
 	if err := e.c.Delete(e.ctx, &c); err != nil {
 		t.Fatal(err)

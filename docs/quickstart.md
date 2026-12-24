@@ -19,7 +19,7 @@ Two selectors decide where models go, and they must agree:
 | `agent.nodeSelector` | chart values | `nvidia.com/gpu.present: "true"` | Where the agent DaemonSet runs. It fetches models onto its node and mounts them into pods there. |
 | `spec.placement.nodeSelector` | each `ModelCache` | none, required | Which nodes hold that model. |
 
-Pick nodes for a `ModelCache` among those the agent runs on. A node the cache selects that has no agent keeps the cache from `Ready` for 5 minutes, until placement stops counting it.
+Pick nodes for a `ModelCache` among those the agent runs on. A node the cache selects that has no agent keeps the cache from `Ready` for 5 minutes, until placement stops counting it. After that the cache counts it in `status.nodes.silent`.
 
 The agent tolerates `nvidia.com/gpu:NoSchedule` (chart value `agent.tolerations`) and ModelWarm's own startup taint `modelwarm.io/warming:NoSchedule`.
 
@@ -513,7 +513,7 @@ What the run showed (measured, unless the line says otherwise):
 
 Pitfalls:
 
-- **A node that never warms is never replaced.** A node whose fetch fails, or whose agent never reports, keeps the taint. Karpenter deletes a node that does not register within 15 minutes, but has no timeout for one that registers and never loses a startup taint (read: `liveness.go`). It does not consolidate it, even empty (read: `statenode.go`, measured for 60 s). It makes no other node for the pods that wait, which it has nominated for this node. The run kept such a node for 16 minutes. It goes only when `expireAfter` passes or you delete its NodeClaim. A failed fetch keeps the cache `Ready=False` with `Warming`. A node whose agent never reports does not: after 5 minutes placement stops counting it, and the cache can say `Ready` while the node keeps its taint and the pod waits. The NodeClaims show both cases, with `Initialized=Unknown` and reason `StartupTaintsExist`:
+- **A node that never warms is never replaced.** A node whose fetch fails, or whose agent never reports, keeps the taint. Karpenter deletes a node that does not register within 15 minutes, but has no timeout for one that registers and never loses a startup taint (read: `liveness.go`). It does not consolidate it, even empty (read: `statenode.go`, measured for 60 s). It makes no other node for the pods that wait, which it has nominated for this node. The run kept such a node for 16 minutes. It goes only when `expireAfter` passes or you delete its NodeClaim. A failed fetch keeps the cache `Ready=False` with `Warming`. A node whose agent never reports does not: after 5 minutes placement stops counting it, and the cache can say `Ready` while the node keeps its taint and the pod waits. The cache counts such a node in `status.nodes.silent`, and its `Ready` message ends with `1 matching node is not counted, as its agent has not reported within 5m0s`. The NodeClaims show both cases, with `Initialized=Unknown` and reason `StartupTaintsExist`:
 
   ```bash
   kubectl get nodeclaim -o custom-columns='NAME:.metadata.name,NODE:.status.nodeName,INITIALIZED:.status.conditions[?(@.type=="Initialized")].reason'
