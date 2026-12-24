@@ -3,7 +3,9 @@
 # has the chart installed. Creates the namespaces mw-e2e and mw-e2e-other and the NodeCache mw-e2e-not-a-node, and
 # deletes them at the end.
 # Scales the controller to 0 for a moment to check what an outage does, sets its disk reserve to 100% for a moment to
-# check a node without room, drops the page cache of a node running the agent to check a warm, and, with the chart's compileCache.enabled, restarts that agent, stops it for half a minute,
+# check a node without room, drops the page cache of a node running the agent to check a warm, stops that agent to
+# check a node it does not report and sets a placement time on its NodeCache back by hand, and, with the chart's
+# compileCache.enabled, restarts that agent, stops it for half a minute,
 # and writes compile cache requests into its NodeCache by hand, so do not run it on a cluster others rely on. The
 # compile cache steps run a stand-in engine, which hack/e2e/engine/load.sh loads into kind. With the chart's
 # imageWarm.enabled it pulls busybox images onto the GPU node, stops the controller again while it gives that node the
@@ -1040,6 +1042,53 @@ kubectl -n "$system" wait pod "$agent_pod" --for=condition=Ready --timeout=120s 
 kubectl -n "$ns" wait "modelcache/new-node-${commit_a:0:7}" "modelcache/new-node-${commit_b:0:7}" modelcache/tiny --for=condition=Ready --timeout=120s
 echo "with its agent back, $gpu holds $(spec_of_gpu)"
 kubectl -n "$ns" delete modelcache "new-node-${commit_a:0:7}" "new-node-${commit_b:0:7}" --wait=false >/dev/null
+
+step "a node whose agent has not reported a revision 5 minutes after placement counts in silent, which the Ready message names, until the agent reports"
+# The 5 minutes count from the revision's placed.modelwarm.io annotation, so this test sets it 6 minutes back rather
+# than wait. The GPU node is the only one the selector matches, so the cache has no node to count and says NoNodes.
+# tiny, which the node reported Ready before its agent stopped, keeps its count.
+held_by_gpu() { [[ " $(spec_of_gpu) $(kubectl get nodecache "$gpu" -o jsonpath='{.status.revisions[*].name}') " == *" $1 "* ]]; } # revision
+not_held_by_gpu() { ! held_by_gpu "$1"; }
+silent_of() { # cache: its desired and silent, and its Ready status and reason
+	kubectl -n "$ns" get modelcache "$1" -o jsonpath='{.status.nodes.desired} {.status.nodes.silent} {.status.conditions[?(@.type=="Ready")].status}/{.status.conditions[?(@.type=="Ready")].reason}'
+}
+silent_is() { [ "$(silent_of "$1")" = "$2" ]; } # cache, want
+ready_message() { kubectl -n "$ns" get modelcache "$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}'; } # cache
+# The revision comes back with a new placement time and no report, so the last step's must be gone first.
+kubectl -n "$ns" wait "modelcache/new-node-${commit_a:0:7}" "modelcache/new-node-${commit_b:0:7}" --for=delete --timeout=60s >/dev/null
+within 60 not_held_by_gpu "$rev_x"
+old=$agent_pod
+agent_stopped=1
+kubectl -n "$system" patch ds modelwarm-agent -p '{"spec":{"template":{"spec":{"nodeSelector":{"mw-e2e-stopped":"true"}}}}}' >/dev/null
+kubectl -n "$system" wait pod "$old" --for=delete --timeout=90s
+kubectl -n "$ns" apply -f - >/dev/null <<YAML
+apiVersion: modelwarm.io/v1alpha1
+kind: ModelCache
+metadata: {name: silent}
+spec:
+  source: {huggingFace: {repo: $repo, revision: $commit_a, include: [config.json]}}
+  placement: {nodeSelector: {$selector_key: "true"}}
+YAML
+within 60 resolved silent
+rev_s=$(kubectl -n "$ns" get modelcache silent -o jsonpath='{.status.resolvedRevision}')
+eventually in_spec "$rev_s"
+eventually silent_is silent "1  False/Warming"
+kubectl annotate nodecache "$gpu" --overwrite "placed.modelwarm.io/$rev_s=$(date -u -d '6 minutes ago' +%Y-%m-%dT%H:%M:%SZ)" >/dev/null
+eventually silent_is silent "0 1 False/NoNodes"
+[[ $(ready_message silent) == *"; 1 matching node is not counted, as its agent has not reported within 5m0s" ]] || fail "silent's Ready message does not name the silent node: $(ready_message silent)"
+echo "silent says: $(ready_message silent)"
+silent_is tiny "$nodes  True/Ready" || fail "tiny says $(silent_of tiny), want its $nodes nodes counted and none silent"
+eventually metric modelwarm-controller "modelwarm_cache_nodes{cache=\"silent\",namespace=\"$ns\",phase=\"Silent\"}" -eq "$replicas"
+start_agent
+within 90 back
+kubectl -n "$system" wait pod "$agent_pod" --for=condition=Ready --timeout=120s >/dev/null
+kubectl -n "$ns" wait modelcache/silent --for=condition=Ready --timeout=120s >/dev/null
+silent_is silent "1  True/Ready" || fail "silent is Ready, but says $(silent_of silent)"
+echo "with its agent back, $gpu reported $rev_s, and silent is Ready with no silent node: $(ready_message silent)"
+kubectl -n "$ns" delete modelcache silent --wait=true >/dev/null
+eventually not_held_by_gpu "$rev_s"
+# kubectl owns the annotation it set, so placement's apply does not remove it with the revision.
+kubectl annotate nodecache "$gpu" "placed.modelwarm.io/$rev_s-" >/dev/null
 
 cap=$(kubectl -n "$system" get ds modelwarm-agent -o json | python3 -c '
 import json, sys
