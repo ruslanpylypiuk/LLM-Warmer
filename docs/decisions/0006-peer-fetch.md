@@ -152,6 +152,7 @@ No user has reported any of this. The groups are inferred from the tables.
 - It does not make the first rollout of a large model through the mirror fast. The Job is the slow part until DS4.
 - It does not lower the NAT fee of direct mode. Only one origin read per cluster does that, which means the mirror or peers.
 - It does not help a cluster that can have no bucket and no proxy, beyond the wider wave that DS2 allows.
+- It does not measure what a fetch does to a pod that serves on the same node. With the wave at the pool size, every node writes its disk and uses its network at the same time, during a rollout too. DS1 says so in the docs, and tells a pool that is serving to raise the wave in steps.
 - It does not change the default wave. A wider default would break anonymous clusters until DS2 lands, and after that the safe width is still not measured.
 
 ## Alternatives considered
