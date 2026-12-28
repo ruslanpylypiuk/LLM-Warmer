@@ -13,6 +13,10 @@ updates:
     groups:
       go:
         update-types: [minor, patch]
+    # controller-runtime works with one Kubernetes minor only, and its own update brings the matching k8s.io versions.
+    ignore:
+      - dependency-name: k8s.io/*
+        update-types: ['version-update:semver-minor']
     commit-message:
       prefix: chore
       include: scope
