@@ -57,7 +57,8 @@ func splitList(s string) []string {
 func run(ctx context.Context, repo, revision string, include []string, root string, workers int, chunk int64, warm bool) error {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = workers
-	client := &hf.Client{HTTP: &http.Client{Transport: transport}, Token: os.Getenv("HF_TOKEN")}
+	hub := &hubCounter{rt: transport}
+	client := &hf.Client{HTTP: &http.Client{Transport: hub}, Token: os.Getenv("HF_TOKEN")}
 
 	commit, m, err := client.Resolve(ctx, repo, revision, include)
 	if err != nil {
@@ -116,6 +117,7 @@ func run(ctx context.Context, repo, revision string, include []string, root stri
 	fmt.Printf("path           %s\n", path)
 	fmt.Printf("manifest       %s, %d files, %d bytes\n", m.Digest(), m.Len(), m.Size())
 	fmt.Printf("source reads   %d requests, %d bytes\n", src.reads.Load(), fetched)
+	fmt.Printf("hub requests   %d to /resolve/, %d to the API, %d to other hosts such as the CDN\n", hub.resolves.Load(), hub.api.Load(), hub.elsewhere.Load())
 	fmt.Printf("ensure         %.2f s, %.1f MB/s fetched (wall time includes verification)\n", secs, float64(fetched)/1e6/secs)
 	fmt.Printf("resident       %d of %d bytes in page cache\n", resident, total)
 	for _, f := range m.Files() {
@@ -129,6 +131,25 @@ func revisionName(repo, commit string, include []string) (manifest.RevisionName,
 	include = slices.Sorted(slices.Values(include))
 	sum := sha256.Sum256([]byte(repo + "\x00" + commit + "\x00" + strings.Join(include, ",")))
 	return manifest.ParseRevisionName("hf-" + hex.EncodeToString(sum[:])[:16])
+}
+
+// hubCounter counts the HTTP requests that go to the Hub's /resolve/, which its quota counts, to its API, and to other
+// hosts.
+type hubCounter struct {
+	rt                       http.RoundTripper
+	resolves, api, elsewhere atomic.Int64
+}
+
+func (h *hubCounter) RoundTrip(req *http.Request) (*http.Response, error) {
+	switch {
+	case req.URL.Host != strings.TrimPrefix(hf.DefaultBaseURL, "https://"):
+		h.elsewhere.Add(1)
+	case strings.Contains(req.URL.Path, "/resolve/"):
+		h.resolves.Add(1)
+	default:
+		h.api.Add(1)
+	}
+	return h.rt.RoundTrip(req)
 }
 
 type countingSource struct {

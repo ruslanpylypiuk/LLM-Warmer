@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -315,6 +317,16 @@ func TestStoreEnsureOverHTTP(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(p, "w.bin")); !bytes.Equal(got, hub.files["w.bin"]) {
 		t.Error("w.bin differs after Ensure over HTTP")
 	}
+	resolves := 0
+	for _, r := range hub.takeRequests() {
+		if strings.Contains(r, "/resolve/") {
+			resolves++
+		}
+	}
+	// w.bin is 10 chunks, read from the address on the hub's own host that /resolve/ redirects to.
+	if resolves != 2 {
+		t.Errorf("%d requests to /resolve/, want 2: one per file", resolves)
+	}
 }
 
 // The token goes only to the host it was meant for. Go's own redirect policy keeps it for subdomains, such as a CDN
@@ -398,5 +410,381 @@ func TestTokenIsNotSentOverAPlainHTTPRedirect(t *testing.T) {
 	defer mu.Unlock()
 	if !reached || auth != "" {
 		t.Errorf("plain http redirect got Authorization %q (reached: %v), want none", auth, reached)
+	}
+}
+
+// cdnHub stands for the Hub at hub.test and its CDN at cdn.test, on one server. /resolve/ of org/files, and of the
+// gated org/gated, redirects to a CDN address signed with the current key, and the CDN takes that key only, as it
+// refuses an address that expired. org/renamed redirects to org/files on the same host first, as the Hub does for a
+// renamed repo. org/direct answers with the bytes itself, as a proxy may. org/badloc and org/loop redirect where no
+// client can follow.
+type cdnHub struct {
+	files     map[string][]byte
+	transport *http.Transport
+
+	mu sync.Mutex
+	// key signs the addresses /resolve/ gives. The CDN moves to the next key at read expireAfter+1, if set, and with
+	// refuse set takes no key.
+	key, expireAfter, cdnReads int
+	refuse, cdnDown            bool
+	// delay slows every /resolve/ answer. hold, when set, is closed by the next /resolve/ request, which then waits
+	// for its caller to give up.
+	delay    time.Duration
+	hold     chan struct{}
+	requests []hubRequest
+}
+
+type hubRequest struct{ host, path, auth string }
+
+func newCDNHub(t *testing.T, files map[string][]byte) *cdnHub {
+	t.Helper()
+	h := &cdnHub{files: files, key: 1}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET hub.test/org/{name}/resolve/{commit}/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		key, delay, hold := h.key, h.delay, h.hold
+		h.hold = nil
+		h.mu.Unlock()
+		if hold != nil {
+			close(hold)
+			<-r.Context().Done()
+			return
+		}
+		time.Sleep(delay)
+		p := r.PathValue("path")
+		b, ok := h.files[p]
+		signed := fmt.Sprintf("http://cdn.test/blobs/%s?sig=secret-%d", p, key)
+		switch name := r.PathValue("name"); {
+		case !ok:
+			http.Error(w, "Entry not found", http.StatusNotFound)
+		case name == "gated" && r.Header.Get("Authorization") != "Bearer "+goodToken:
+			http.Error(w, "Access to model org/gated is restricted.", http.StatusUnauthorized)
+		case name == "renamed":
+			http.Redirect(w, r, "/org/files/resolve/"+r.PathValue("commit")+"/"+p, http.StatusTemporaryRedirect)
+		case name == "direct":
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(b))
+		case name == "badloc":
+			w.Header().Set("Location", "http://cdn.test/%zz?sig=secret-1")
+			w.WriteHeader(http.StatusFound)
+		case name == "loop":
+			http.Redirect(w, r, "http://cdn.test/loop?sig=secret-1", http.StatusFound)
+		default:
+			http.Redirect(w, r, signed, http.StatusFound)
+		}
+	})
+	mux.HandleFunc("GET cdn.test/blobs/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		sig := r.URL.Query().Get("sig")
+		h.mu.Lock()
+		h.cdnReads++
+		if h.expireAfter > 0 && h.cdnReads == h.expireAfter+1 {
+			h.key++
+		}
+		valid, down := !h.refuse && sig == fmt.Sprintf("secret-%d", h.key), h.cdnDown
+		h.mu.Unlock()
+		if down {
+			// A connection made while the CDN was up breaks too.
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			conn.Close()
+			return
+		}
+		if !valid {
+			// As S3 does, the refusal repeats the signature it was given.
+			http.Error(w, "signature "+sig+" does not match", http.StatusForbidden)
+			return
+		}
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(h.files[r.PathValue("path")]))
+	})
+	mux.HandleFunc("GET cdn.test/loop", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, r.URL.String(), http.StatusFound)
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		h.requests = append(h.requests, hubRequest{r.Host, r.URL.Path, r.Header.Get("Authorization")})
+		h.mu.Unlock()
+		mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	// Every host name reaches the test server, but cdn.test only while it is up.
+	h.transport = &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		h.mu.Lock()
+		down := h.cdnDown && strings.HasPrefix(addr, "cdn.test:")
+		h.mu.Unlock()
+		if down {
+			return nil, errors.New("cdn.test is down")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}}
+	t.Cleanup(h.transport.CloseIdleConnections)
+	return h
+}
+
+func (h *cdnHub) client(token string) *Client {
+	return &Client{HTTP: &http.Client{Transport: h.transport}, BaseURL: "http://hub.test", Token: token}
+}
+
+func (h *cdnHub) seen(host string) []hubRequest {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []hubRequest
+	for _, r := range h.requests {
+		if r.host == host {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (h *cdnHub) set(f func(h *cdnHub)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	f(h)
+}
+
+func randomBytes(n int) []byte {
+	b := make([]byte, n)
+	_, _ = rand.NewChaCha8([32]byte{}).Read(b)
+	return b
+}
+
+// ensure fetches files from src into a new store, 100,000 bytes per chunk. Ensure checks every digest.
+func ensure(t *testing.T, src source.Source, files map[string][]byte, workers int) error {
+	t.Helper()
+	var fs []manifest.File
+	for p, b := range files {
+		fs = append(fs, file(t, p, b))
+	}
+	m, err := manifest.New(fs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rev, _ := manifest.ParseRevisionName("files")
+	return s.Ensure(t.Context(), rev, m, src, store.EnsureOptions{Workers: workers, ChunkSize: 100_000})
+}
+
+func TestSourceAsksResolveOncePerFile(t *testing.T) {
+	files := map[string][]byte{"w.bin": randomBytes(1_000_000), "small.txt": []byte("small")}
+	for _, tc := range []struct {
+		repo           string
+		hub, cdn       int
+		whatHubAnswers string
+	}{
+		{"org/files", 2, 11, "a redirect to the CDN"},
+		{"org/renamed", 4, 11, "a redirect on the hub, then one to the CDN"},
+		{"org/direct", 11, 0, "the bytes"},
+	} {
+		hub := newCDNHub(t, files)
+		// Eight readers of w.bin start at once, while the first answer is slow to come.
+		hub.set(func(h *cdnHub) { h.delay = 20 * time.Millisecond })
+		if err := ensure(t, hub.client(goodToken).Source(tc.repo, qwenCommit), files, 8); err != nil {
+			t.Fatalf("%s: %v", tc.repo, err)
+		}
+		toHub, toCDN := hub.seen("hub.test"), hub.seen("cdn.test")
+		if len(toHub) != tc.hub || len(toCDN) != tc.cdn {
+			t.Errorf("%s answers with %s: %d requests to the hub and %d to the CDN, want %d and %d", tc.repo, tc.whatHubAnswers, len(toHub), len(toCDN), tc.hub, tc.cdn)
+		}
+		for _, r := range toHub {
+			if r.auth != "Bearer "+goodToken {
+				t.Errorf("%s: hub request %s had Authorization %q, want the token", tc.repo, r.path, r.auth)
+			}
+		}
+		for _, r := range toCDN {
+			if r.auth != "" {
+				t.Errorf("%s: CDN request %s had Authorization %q, want none", tc.repo, r.path, r.auth)
+			}
+		}
+	}
+}
+
+func TestSourceResolvesAgainWhenTheAddressExpires(t *testing.T) {
+	files := map[string][]byte{"w.bin": randomBytes(1_000_000)}
+	hub := newCDNHub(t, files)
+	// The first eight chunks are read at once, and the last four of them find the address expired.
+	hub.set(func(h *cdnHub) { h.expireAfter = 4 })
+	if err := ensure(t, hub.client("").Source("org/files", qwenCommit), files, 8); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(hub.seen("hub.test")); n != 2 {
+		t.Errorf("%d requests to /resolve/, want 2: the first, and one after the address expired", n)
+	}
+}
+
+func TestSourceGivesUpWhenTheCDNRefusesAFreshAddress(t *testing.T) {
+	w := randomBytes(1000)
+	hub := newCDNHub(t, map[string][]byte{"w.bin": w})
+	src := hub.client("").Source("org/files", qwenCommit)
+	rc, err := src.Open(t.Context(), file(t, "w.bin", w), 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc.Close()
+	hub.set(func(h *cdnHub) { h.refuse = true })
+	_, err = src.Open(t.Context(), file(t, "w.bin", w), 10, 10)
+	if !errors.Is(err, source.ErrUnauthorized) {
+		t.Errorf("err = %v, want ErrUnauthorized", err)
+	}
+	if n := len(hub.seen("hub.test")); n != 2 {
+		t.Errorf("%d requests to /resolve/, want 2: the first, and one after the refusal", n)
+	}
+}
+
+func TestSourceReadersOutliveTheFirstReadersContext(t *testing.T) {
+	w := randomBytes(1000)
+	f := file(t, "w.bin", w)
+	hub := newCDNHub(t, map[string][]byte{"w.bin": w})
+	src := hub.client("").Source("org/files", qwenCommit)
+	arrived := make(chan struct{})
+	hub.set(func(h *cdnHub) { h.hold = arrived })
+	ctx, cancel := context.WithCancel(t.Context())
+	firstErr := make(chan error, 1)
+	go func() {
+		_, err := src.Open(ctx, f, 0, 10)
+		firstErr <- err
+	}()
+	<-arrived
+	second := make(chan []byte, 1)
+	go func() {
+		defer close(second)
+		rc, err := src.Open(t.Context(), f, 10, 10)
+		if err != nil {
+			t.Errorf("second reader: %v", err)
+			return
+		}
+		defer rc.Close()
+		b, _ := io.ReadAll(rc)
+		second <- b
+	}()
+	// The second reader waits for the first one's answer.
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	if err := <-firstErr; !errors.Is(err, context.Canceled) {
+		t.Errorf("first reader: err = %v, want context.Canceled", err)
+	}
+	if got := <-second; !bytes.Equal(got, w[10:20]) {
+		t.Errorf("second reader got %q, want %q", got, w[10:20])
+	}
+	if n := len(hub.seen("hub.test")); n != 2 {
+		t.Errorf("%d requests to /resolve/, want 2: the abandoned one, and the second reader's", n)
+	}
+}
+
+// A source serves one token, repo and commit, so an address one source holds gives nothing to a reader of another.
+func TestSourcesShareNoAddress(t *testing.T) {
+	w := randomBytes(1000)
+	f := file(t, "w.bin", w)
+	hub := newCDNHub(t, map[string][]byte{"w.bin": w})
+	read := func(c *Client, commit string) error {
+		rc, err := c.Source("org/gated", commit).Open(t.Context(), f, 0, 10)
+		if err == nil {
+			rc.Close()
+		}
+		return err
+	}
+	if err := read(hub.client(goodToken), qwenCommit); err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []string{"", "hf_wrong"} {
+		if err := read(hub.client(token), qwenCommit); !errors.Is(err, source.ErrUnauthorized) {
+			t.Errorf("token %q: err = %v, want ErrUnauthorized from the hub", token, err)
+		}
+	}
+	if err := read(hub.client(goodToken), llamaCommit); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(hub.seen("hub.test")); n != 4 {
+		t.Errorf("%d requests to /resolve/, want 4: one per source", n)
+	}
+}
+
+func TestSourceKeepsAddressesOfBoundedNumber(t *testing.T) {
+	files := map[string][]byte{}
+	for i := range maxAddresses + 1 {
+		files[fmt.Sprintf("f%03d", i)] = []byte("ab")
+	}
+	hub := newCDNHub(t, files)
+	src := hub.client("").Source("org/files", qwenCommit)
+	read := func(p string, off int64) {
+		rc, err := src.Open(t.Context(), file(t, p, files[p]), off, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rc.Close()
+	}
+	for i := range maxAddresses + 1 {
+		read(fmt.Sprintf("f%03d", i), 0)
+	}
+	read("f000", 1)
+	if n, want := len(hub.seen("hub.test")), maxAddresses+2; n != want {
+		t.Errorf("%d requests to /resolve/, want %d: the address of f000 is dropped once %d others were read", n, want, maxAddresses)
+	}
+}
+
+func TestErrorsNeverNameASignedAddress(t *testing.T) {
+	w := randomBytes(1000)
+	f := file(t, "w.bin", w)
+	open := func(src source.Source, off int64) error {
+		rc, err := src.Open(t.Context(), f, off, 10)
+		if err == nil {
+			rc.Close()
+		}
+		return err
+	}
+	for _, tc := range []struct {
+		name, repo string
+		run        func(*cdnHub, source.Source) error
+	}{
+		{"the CDN cannot be reached after the redirect", "org/files", func(h *cdnHub, src source.Source) error {
+			h.set(func(h *cdnHub) { h.cdnDown = true })
+			return open(src, 0)
+		}},
+		{"the CDN cannot be reached at a known address", "org/files", func(h *cdnHub, src source.Source) error {
+			if err := open(src, 0); err != nil {
+				return fmt.Errorf("first read: %w", err)
+			}
+			h.set(func(h *cdnHub) { h.cdnDown = true })
+			return open(src, 10)
+		}},
+		{"the CDN's refusal repeats the signature", "org/files", func(h *cdnHub, src source.Source) error {
+			h.set(func(h *cdnHub) { h.refuse = true })
+			return open(src, 0)
+		}},
+		{"the Location does not parse", "org/badloc", func(_ *cdnHub, src source.Source) error { return open(src, 0) }},
+		{"the CDN redirects forever", "org/loop", func(_ *cdnHub, src source.Source) error { return open(src, 0) }},
+	} {
+		hub := newCDNHub(t, map[string][]byte{"w.bin": w})
+		err := tc.run(hub, hub.client(goodToken).Source(tc.repo, qwenCommit))
+		if err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: err = %v, want an error that does not name the address", tc.name, err)
+		}
+	}
+}
+
+func TestA429WaitsForTheQuotaWindow(t *testing.T) {
+	f := file(t, "w.bin", []byte("w"))
+	for _, tc := range []struct {
+		headers map[string]string
+		want    time.Duration
+	}{
+		{map[string]string{"RateLimit": `"resolvers";r=0;t=42`}, 42 * time.Second},
+		{map[string]string{"Retry-After": "7"}, 7 * time.Second},
+		{map[string]string{"Retry-After": "7", "RateLimit": `"resolvers";r=0;t=42`}, 42 * time.Second},
+		{nil, 0},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			for k, v := range tc.headers {
+				w.Header().Set(k, v)
+			}
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+		}))
+		_, err := (&Client{HTTP: srv.Client(), BaseURL: srv.URL}).Source("org/files", qwenCommit).Open(t.Context(), f, 0, 1)
+		srv.Close()
+		var retry *source.RetryableError
+		if !errors.As(err, &retry) || retry.After != tc.want {
+			t.Errorf("429 with %v: err = %v, want RetryableError after %v", tc.headers, err, tc.want)
+		}
 	}
 }

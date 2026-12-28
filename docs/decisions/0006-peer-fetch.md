@@ -1,6 +1,6 @@
 # 0006: Peer-to-peer fetch is not built now, and a fleet is filled by a wider wave
 
-Status: accepted, 24 Dec 2026, with all five recommendations in [Decisions for the owner](#decisions-for-the-owner). DS1 is built: the quickstart says [how many nodes should fetch at once](../quickstart.md#how-many-nodes-fetch-at-once). It covers the last part of the roadmap item "Lifecycle and distribution". It answers the question that [0005](0005-rollouts-and-disk-cleanup.md#left-for-the-second-half) left open, whether the opt-in mirror already covers what peers were for. It replaces the first and last points of the Phase 3 outline in [PLAN.md](../PLAN.md#later-phases-outline-planned-in-detail-when-phase-1-lands).
+Status: accepted, 24 Dec 2026, with all five recommendations in [Decisions for the owner](#decisions-for-the-owner). DS1 is built: the quickstart says [how many nodes should fetch at once](../quickstart.md#how-many-nodes-fetch-at-once). DS2 is built, as [the Hub client change](#the-hub-client-change-ds2) describes. It covers the last part of the roadmap item "Lifecycle and distribution". It answers the question that [0005](0005-rollouts-and-disk-cleanup.md#left-for-the-second-half) left open, whether the opt-in mirror already covers what peers were for. It replaces the first and last points of the Phase 3 outline in [PLAN.md](../PLAN.md#later-phases-outline-planned-in-detail-when-phase-1-lands).
 
 Every claim carries one of three labels. **Measured** means run on 24 Dec 2026 on a 4-core VM. The runs went against the public Hub with headers and single bytes only, over loopback, or on a two-node kind cluster (Kubernetes v1.35.0). No GPU and no cloud were used. Numbers measured earlier on a GPU instance are quoted from [baseline.md](../baseline.md) and [PLAN.md](../PLAN.md) and say so. **Read** means read in code at commit `5ba7506`, with file and line, or on a public page, with its link. **Inferred** means neither. Every fleet time and every dollar figure is inferred. They come from a model whose inputs are listed.
 
@@ -44,7 +44,7 @@ So on this instance no source can fill a node faster than another. A peer reads 
 
 The Hub counts requests to `/resolve/` in fixed windows of 5 minutes (read: [Hub rate limits](https://huggingface.co/docs/hub/rate-limits)).
 
-- **The agent spends one request per chunk** (measured). `/resolve/` answers 302 to a signed CDN address. The response carries `ratelimit-policy: "fixed window";"resolvers";q=3000;w=300` for an anonymous caller. Eight ranged reads through `/resolve/`, as the agent makes them (read: `internal/source/hf/hf.go:172-197,206-212`), took eight from the remaining count. Three ranged reads sent straight to the signed address returned 206 and took none. The signed address said it was valid for 3600 s.
+- **Before DS2 the agent spent one request per chunk** (measured). `/resolve/` answers 302 to a signed CDN address. The response carries `ratelimit-policy: "fixed window";"resolvers";q=3000;w=300` for an anonymous caller. Eight ranged reads through `/resolve/`, as the agent makes them (read: `internal/source/hf/hf.go:172-197,206-212`), took eight from the remaining count. Three ranged reads sent straight to the signed address returned 206 and took none. The signed address said it was valid for 3600 s.
 - **A chunk is 64 MiB and a node runs 8 workers** (read: `internal/store/ensure.go:21-22`). A 16 GB model is 239 chunks. A node that takes 133 s for 15.24 GB makes about 512 requests per window over its whole cycle, and about 671 while it downloads at 150 MB/s (inferred).
 - **So the quota sets the widest useful wave** (inferred from the two points above).
 
@@ -56,6 +56,8 @@ The Hub counts requests to `/resolve/` in fixed windows of 5 minutes (read: [Hub
 | Team | 20,000 | 29 to 39 |
 | Enterprise | 50,000 | 74 to 97 |
 | Enterprise Plus | 100,000 | 149 to 195 |
+
+The table counts one request per chunk, as the client made them before DS2. DS2 makes it one per file.
 
 The quota is per token, or per public IP without one, and the wave is per cache. Two caches that roll at once share one quota. Past the quota the agent waits and retries (read: `hf.go:257-283`, `internal/agent/nodecache/decide.go:412-420`), so a wider wave gives no more speed. An anonymous cluster moves at most 0.67 GB/s in total, whatever its size. The page marks the anonymous and Free numbers as subject to change.
 
@@ -141,7 +143,7 @@ No user has reported any of this. The groups are inferred from the tables.
 
 1. **Peer-to-peer fetch is not built now.** The outline stays in PLAN.md and points here.
 2. **The docs give the numbers and say how to set the wave** (DS1). With the mirror, raise `maxConcurrentNodes` to the size of the pool. In direct mode, raise it by Hub plan with the table above. The default stays 4.
-3. **The Hub client asks `/resolve/` once per file** and reads the chunks from the signed address until it expires (DS2). On a 429 it also reads the `RateLimit` header, which says how many seconds are left in the window (read: the rate limits page). Today it reads only `Retry-After` (read: `hf.go:270,275-283`).
+3. **The Hub client asks `/resolve/` once per file** and reads the chunks from the signed address until it expires (DS2). On a 429 it also reads the `RateLimit` header, which says how many seconds are left in the window (read: the rate limits page). Before DS2 it read only `Retry-After` (read: `hf.go:270,275-283`). Built.
 4. **The mirror stays the answer for large fleets and for gated models.** Two gaps in it wait for a user who asks: a bucket on S3-compatible storage (DS3), and parallel ranged reads in the Job (DS4), which PLAN.md already lists as an open risk.
 5. **No Dragonfly transport, no Spegel and no OCI route are added.** The PLAN line "Pluggable transport" is withdrawn.
 6. **This record is opened again** when a user has more than about 20 nodes in a pool, a thin or paid path to the origin, and neither a bucket nor a Hub proxy. Below about 20 nodes a wave of 16 covers the pool in two batches, and the NAT fee for a 65 GB model is under $60 (inferred). It is also opened again if a run on GPU nodes shows a peer filling a node at least 20% faster than the mirror.
@@ -286,7 +288,15 @@ The Hub tokens stay on every node, because any node may fall back to the origin.
 
 ### The Hub client change, DS2
 
-The token is sent to the origin host only, never to the CDN host the redirect names (read: `hf.go:236-255`). DS2 keeps that rule and its test. A signed address is a bearer credential for one file for up to an hour. The client holds it in memory and does not log it.
+Built on 24 Dec 2026, in `internal/source/hf/hf.go`.
+
+- **One `/resolve/` request per file.** The `Source` that `Client.Source` returns keeps, for each file, the address where the first `/resolve/` answer ended after its redirects. The file's other chunks are read from that address. A Hub or a proxy that answers with the bytes itself leaves the `/resolve/` URL as the address, so every chunk asks `/resolve/`, as before DS2.
+- **The readers of a file share one answer.** The store reads up to 8 chunks of a file at once. The first reader asks `/resolve/`, and the others wait for its answer. If the first reader's context ends before the answer comes, a waiting reader asks again. An error such as a 429 goes to every reader that waits for that answer, and the next reader asks again.
+- **An expired address costs one request.** When the CDN refuses an address with 401 or 403, the readers it refused drop it, one of them asks `/resolve/` again, and each refused chunk is tried once more. A second refusal fails the chunk, and the fetch is retried as before.
+- **An address belongs to one fetch.** The agent makes a `Source` for each fetch, with that fetch's token. So no address is shared between tokens, repos or commits, and each fetch passes the Hub's access check again for every file it reads. A `Source` keeps at most 256 addresses.
+- **The token goes to the origin only.** It is sent to the endpoint's host and scheme only, and it is still dropped on a redirect to any other (read: `do` and `tokenToOriginOnly` in `hf.go`).
+- **An address stays in memory.** It is a bearer credential for one file for up to an hour. Go's `*url.Error` names the URL a request failed at, which after a redirect is the signed address (read: `net/http/client.go` in Go 1.27). Before DS2 such an error could reach a node's status and log. The client now cuts that URL down to its scheme and host. It quotes an error body only when the origin sent it, because a CDN's error page can repeat the address.
+- **A 429 waits for the end of the window.** The client waits for the longer of `Retry-After` and the `t` parameter of `RateLimit`. The Hub sends `RateLimit` in the form `"resolvers";r=<remaining>;t=<seconds until reset>` (read: the [rate limits page](https://huggingface.co/docs/hub/rate-limits), and measured on four `/resolve/` probes).
 
 ## Checked against the limits
 
@@ -319,22 +329,28 @@ For DS2:
 
 | Case | What happens | Label |
 |---|---|---|
-| The signed address expires during a file | The CDN refuses the read. The client asks `/resolve/` again and repeats that chunk once | inferred |
-| The Hub stops redirecting, or answers the bytes itself | The client reads the answer as it does today | inferred |
-| A proxy stands at `huggingFace.endpoint` | A proxy that does not redirect is read as today. Olah answered ranged reads without a redirect | measured, one run |
-| The quota is still hit | The client waits for the time the `RateLimit` or `Retry-After` header gives | inferred |
+| The signed address expires during a file | The CDN refuses the read. One reader asks `/resolve/` again, and each refused chunk is tried once more | measured, unit test |
+| The CDN refuses the new address too | The chunk fails with `Unauthorized` after two `/resolve/` requests, and the fetch is retried as before DS2 | measured, unit test |
+| The Hub stops redirecting, or answers the bytes itself | Every chunk asks `/resolve/`, as before DS2 | measured, unit test |
+| A proxy stands at `huggingFace.endpoint` | A proxy that does not redirect is read as before DS2. Olah answered ranged reads without a redirect | measured, one run of Olah and a unit test |
+| The Hub redirects to its own host first | A file that is not in LFS redirects to `/api/resolve-cache/` on the Hub's host. The client follows the chain and keeps its end. The quota counted the `/resolve/` request only | measured |
+| The first reader of a file gives up | A reader that waits for its answer asks `/resolve/` again and reads the chunk | measured, unit test |
+| The quota is still hit | The client waits for the longer of the `RateLimit` and `Retry-After` waits | measured for the headers, in a unit test. No real 429 was provoked |
 
 ## Test plan with pass marks
 
 ### DS2
 
-| Check | Pass mark |
-|---|---|
-| Unit, a fake Hub that redirects and counts | One `/resolve/` request per file. Chunks are read from the redirect target |
-| Unit, the fake CDN refuses after expiry | One new `/resolve/` request, and the file completes with the right hash |
-| Unit, headers | No request to the CDN host carries `Authorization`. A 429 with only a `RateLimit` header waits its `t` seconds |
-| Live, a small public model, anonymous | The remaining count in `ratelimit` falls by no more than the number of files plus 2 |
-| kind e2e | Passes unchanged |
+Results of 24 Dec 2026. The unit tests are in `internal/source/hf/hf_test.go`. They passed 60 runs in a row with `-race`, and `make race` passed.
+
+| Check | Pass mark | Result |
+|---|---|---|
+| Unit, a fake Hub that redirects and counts | One `/resolve/` request per file. Chunks are read from the redirect target | Passed. Two files in 11 chunks, 8 readers at once: 2 requests to `/resolve/` and 11 to the CDN. Through a redirect on the Hub's host first: 4 and 11. A Hub that answers with the bytes: 11 and 0 (`TestSourceAsksResolveOncePerFile`) |
+| Unit, the fake CDN refuses after expiry | One new `/resolve/` request, and the file completes with the right hash | Passed. The address expires during the first 8 chunks, which are read at once. There are 2 requests to `/resolve/` in all, and the digest matches (`TestSourceResolvesAgainWhenTheAddressExpires`) |
+| Unit, headers | No request to the CDN host carries `Authorization`. A 429 with only a `RateLimit` header waits its `t` seconds | Passed (`TestSourceAsksResolveOncePerFile`, `TestA429WaitsForTheQuotaWindow`) |
+| Unit, added for DS2 | Readers outlive the first reader's context. An address serves no other token or commit. A source keeps at most 256 addresses. No error names a signed address | Passed (`TestSourceReadersOutliveTheFirstReadersContext`, `TestSourcesShareNoAddress`, `TestSourceKeepsAddressesOfBoundedNumber`, `TestErrorsNeverNameASignedAddress`) |
+| Live, a small public model, anonymous | The remaining count in `ratelimit` falls by no more than the number of files plus 2 | Passed. `hack/storefetch` fetched `hf-internal-testing/tiny-random-gpt2` with the e2e's include, 6 files, in 64 KiB chunks, so its weights took 7 chunks. Between a probe before and a probe after, `r` fell by 7: 6 for the fetch and 1 for the second probe. The client before DS2 made it fall by 13 on the same fetch |
+| kind e2e | Passes unchanged | Passed, all 31 steps, with `placement.diskReservePercent=10` and `agent.diskFloorPercent=5`. With the CI values the run stopped at its 12th step. The VM's shared disk had 15.87 GB of 82.09 GB free, under the 20% reserve, so placement gave a second cache no node. The first cache had fetched from the Hub in 1 s |
 
 ### Peers, if built
 
@@ -368,7 +384,7 @@ Only real hardware can show:
 | PR | What | Verify | Operator review |
 |---|---|---|---|
 | DS1, built | Docs only. Shorter forms of the tables above in the quickstart's mirror section, and a link to them in api.md at `rollout.maxConcurrentNodes`. PLAN.md Phase 3 rewritten to match this record | `make check` | no |
-| DS2 | `internal/source/hf` remembers the signed address per file, and reads `RateLimit` on a 429 | The DS2 marks | **yes**: it changes how every node talks to the Hub |
+| DS2, built | `internal/source/hf` remembers the signed address per file, and reads `RateLimit` on a 429 | The DS2 marks, passed | **yes**: it changes how every node talks to the Hub |
 | DS3, waits for a user | Chart values for an S3 endpoint and for credentials from a Secret | A kind run against a local S3-compatible server | **yes**: a new credential path |
 | DS4, waits for a user | Parallel ranged reads in the mirror Job | The Job's rate on a GPU node, against 42 MB/s | no |
 | PF1 to PF4, only after decision 6 fires | The API fields and size tests. The server container and the peer source. Placement of holders and the fallback. The chart, the policy and the kind checks | The peer marks | **yes**, each one |
@@ -379,9 +395,9 @@ DS1 can land alone and carries most of the value. DS2 can be dropped without har
 
 - Every fleet time comes from one instance type with a slow NVMe, scaled by size and node count. On faster disks the source may matter, and the Hub CDN's rate per node above 150 MB/s is not measured.
 - No user has said they cannot use a bucket. The group that needs peers is inferred.
-- The signed address was reused for three one-byte reads within a minute. Reuse for a whole file, across 8 connections and close to expiry, was not tried. The Hub can change this, and its quotas, at any time.
-- Whether a 429 from the Hub carries `Retry-After` is not known. None was provoked.
-- The number of files per model, which sets the request count after DS2, is a guess of 15 to 40.
+- One signed address served all 7 chunks of a 453,864-byte file, read by the store's 8 workers. On five larger public models, of 0.4 GB and up, three 1 MiB ranges read at one address each matched the same ranges read through `/resolve/`, all from one CDN host. Reuse of an address close to its expiry was not tried on the real CDN. A unit test covers the refusal that expiry would bring, so the CDN's real answer to an expired address, assumed to be 401 or 403, is not confirmed. It answered 403 to an address whose expiry or signature had been changed. The Hub can change this, and its quotas, at any time.
+- Whether a 429 from the Hub carries `Retry-After` is not known. None was provoked. Four `/resolve/` probes all carried `RateLimit`, and the client waits for the longer of the two.
+- The number of files per model sets the request count after DS2. Two listings recorded from the Hub have 7 files (Qwen2.5-0.5B, 21 chunks) and 11 files (Llama-3.1-8B, 249 chunks) for `*.json`, `*.safetensors` and `*.txt`. Larger models have more shards. They were not counted.
 - The NAT and cross-zone prices are the us-east-1 rates as other pages quote them. The AWS pricing page loads its numbers with a script and was not read directly. How fast a NAT gateway scales from 5 to 100 Gbps was not read.
 - Pod Certificates, Dragonfly, Spegel and KServe facts are from their pages. None was run. Olah was run once, on loopback, with two request shapes and one small public model.
 - How Dragonfly decides which peer may read a gated model was not found in the pages read.
