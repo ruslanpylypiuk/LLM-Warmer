@@ -68,11 +68,11 @@ A node that fails keeps its place in the wave until some node has made the revis
 
 Each agent watches only the `NodeCache` named after its node. Its reconciler, in [internal/agent/nodecache](../../internal/agent/nodecache/decide.go), sees the new entry, reads the `ModelRevision` for the manifest, and starts a fetch.
 
-The fetch reads every file from the Hub in byte ranges, several ranges at a time. When a file is complete, the agent hashes it once and compares the result with the checksum in the manifest. A file that does not match is deleted and never becomes visible. When every file has passed, the agent writes a completion marker. [Page 4](04-node-store.md) explains the disk format and why a crash at any point is safe.
+The fetch reads every file from the Hub in byte ranges, several ranges at a time. It asks the Hub's `/resolve/` once per file, which counts against the Hub's request quota, and reads the other ranges from the signed CDN address that the Hub redirects to. When a file is complete, the agent hashes it once and compares the result with the checksum in the manifest. A file that does not match is deleted and never becomes visible. When every file has passed, the agent writes a completion marker. [Page 4](04-node-store.md) explains the disk format and why a crash at any point is safe.
 
 While it fetches, the agent writes progress to `NodeCache.status` every 5 seconds: the phase `Fetching` and the bytes so far. At the end it writes the phase `Ready` and the seconds the fetch took. In the baseline a node fetched the 15.24 GB from Hugging Face in 143 s.
 
-A failed fetch is retried after 10 seconds. The wait doubles up to 5 minutes, or follows the `Retry-After` header when the Hub sends one. The files that already passed stay on disk, so a retry continues where the fetch stopped.
+A failed fetch is retried after 10 seconds. The wait doubles up to 5 minutes, or follows the `Retry-After` header when the Hub sends one. After a 429 it also lasts until the quota window that the `RateLimit` header gives has ended. The files that already passed stay on disk, so a retry continues where the fetch stopped.
 
 ## Step 6: label the node and report Ready
 
