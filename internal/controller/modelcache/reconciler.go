@@ -2,9 +2,11 @@ package modelcache
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -18,6 +20,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -58,7 +61,18 @@ type Reconciler struct {
 	// HF holds the endpoint and HTTP client. Token is set per cache.
 	HF  hf.Client
 	Now func() time.Time
+
+	// hold is when the origin's last requested delay ends. Until then no resolve asks it anything, so the Workers that
+	// run at once send no more requests into a rate limit than one would.
+	mu   sync.Mutex
+	hold time.Time
 }
+
+// Workers is how many caches resolve at once. Each resolve reads its own cache and token, and writes its own cache's
+// status. Caches that share a revision create it once, the second create finding it there, and authorize their
+// namespaces by patches with an optimistic lock that retry on a conflict. GC puts right a namespace two caches left
+// authorized as each saw the other hold the revision.
+const Workers = 4
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	onlyDeletes := predicate.Funcs{
@@ -73,6 +87,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// A revision deleted while a cache still names it, such as by GC racing a new binding, is recreated now
 		// rather than at the next recheck.
 		Watches(&v1alpha1.ModelRevision{}, handler.EnqueueRequestsFromMapFunc(r.cachesUsing), builder.WithPredicates(onlyDeletes)).
+		WithOptions(controller.Options{MaxConcurrentReconciles: Workers}).
 		Complete(r)
 }
 
@@ -187,11 +202,33 @@ func (r *Reconciler) resolve(ctx context.Context, c *v1alpha1.ModelCache) resolu
 	if err != nil {
 		return resolution{err: err}
 	}
+	if wait := r.held(); wait > 0 {
+		return resolution{err: &source.RetryableError{Err: errors.New("hf: not asked, as the origin asked another resolve to wait"), After: wait}}
+	}
 	hc := r.HF
 	hc.Token = token
 	src := c.Spec.Source.HuggingFace
 	commit, m, err := hc.Resolve(ctx, src.Repo, ref(c), src.Include)
+	var retry *source.RetryableError
+	if errors.As(err, &retry) && retry.After > 0 {
+		r.holdFor(retry.After)
+	}
 	return resolution{commit: commit, manifest: m, err: err}
+}
+
+// held is how long the origin's last requested delay still runs.
+func (r *Reconciler) held() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.hold.Sub(r.Now())
+}
+
+func (r *Reconciler) holdFor(d time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if until := r.Now().Add(d); until.After(r.hold) {
+		r.hold = until
+	}
 }
 
 // token reads the cache's own Secret. A missing Secret or key leaves the namespace unable to prove access, so it

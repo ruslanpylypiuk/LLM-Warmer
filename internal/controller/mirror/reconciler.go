@@ -16,6 +16,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -42,8 +43,13 @@ type Reconciler struct {
 	swept map[string]types.UID
 }
 
+// Workers is how many revisions the reconciler works on at once. Each pass reads and writes only its own revision, its
+// Job and its token copies. It reads the caches and their token Secrets, and never the origin, which only Jobs read.
+const Workers = 4
+
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	b := ctrl.NewControllerManagedBy(mgr).Named("mirror").For(&v1alpha1.ModelRevision{})
+	b := ctrl.NewControllerManagedBy(mgr).Named("mirror").For(&v1alpha1.ModelRevision{}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: Workers})
 	if r.Config.Mirroring() {
 		b = b.Owns(&batchv1.Job{})
 	} else {
