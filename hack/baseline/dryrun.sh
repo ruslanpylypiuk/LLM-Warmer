@@ -112,7 +112,10 @@ for part in $parts; do
       ;;
     size)
       export ENGINE_IMAGE=$standin REPO_7B=hf-internal-testing/tiny-random-gpt2 FIO_MB=64 FIO_FREE_PCT=0
-      export REPO_32B=hf-internal-testing/tiny-random-LlamaForCausalLM
+      export REPO_14B=hf-internal-testing/tiny-random-LlamaForCausalLM REPO_32B=hf-internal-testing/tiny-random-LlamaForCausalLM
+      models=${SIZE_MODELS:-7b 32b} big=${SIZE_MODELS:-32b}
+      big=${big##* }
+      [ "${models%% *}" = 7b ] && [ "$big" != 7b ] || { echo "the dry run needs 7b first and a larger model" >&2; exit 2; }
       ./size-arms.sh prepare
       ./size-arms.sh run 1
       echo "== round 2, with the API connection dropped during arm j of 7B"
@@ -123,10 +126,10 @@ for part in $parts; do
       if wait "$run"; then echo "size-arms.sh did not fail when its connection dropped" >&2; exit 1; fi
       tail -3 "$work/drop.log"
       tunnel_up
-      echo "== round 2 again through the tunnel, killed during arm k0 of 32B"
+      echo "== round 2 again through the tunnel, killed during arm k0 of $big"
       KUBECONFIG=$work/tunnel ./size-arms.sh run 2 > "$work/kill.log" 2>&1 &
       run=$!
-      interrupt "$work/kill.log" "baseline-32b-k0-2 created" 9
+      interrupt "$work/kill.log" "baseline-$big-k0-2 created" 9
       wait "$run" || true
       cat "$work/kill.log"
       echo "== round 2 resumed"
