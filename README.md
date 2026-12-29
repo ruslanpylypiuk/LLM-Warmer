@@ -45,7 +45,7 @@ A vLLM pod that starts on a fresh GPU node spends two to three minutes before it
 ✅ **Warm, not just downloaded -** Weights are fetched and verified on the node's local disk ahead of time, then read into the page cache when a pod mounts them, so the engine loads from RAM.</br>
 ✅ **Engine-agnostic -** Pods get a read-only directory through a CSI volume. vLLM, SGLang, TGI or anything else that reads files works unchanged.</br>
 ✅ **Safe sharing -** Two namespaces caching the same commit share one copy on disk, but each namespace must prove access to a gated model with its own token.</br>
-✅ **Measured -** Every pod that gets a model is annotated with how long it took to start and where the time went, and Prometheus has the same per model. `mwctl coldstart` does it for any other pod.</br>
+✅ **Measured -** Every pod that gets a model is annotated with how long it took to start and where the time went, and Prometheus has the same per model. `mwctl coldstart` does it for any other pod, and `mwctl explain` names what slowed a start, or what a pod still waits on, and what to change.</br>
 
 &nbsp;
 
@@ -103,6 +103,7 @@ ModelWarm is pre-alpha. The pieces below are built and tested, and so are the no
 go install github.com/ruslanpylypiuk/LLM-Warmer/cmd/mwctl@latest
 mwctl coldstart -n my-namespace pod/my-vllm-pod
 mwctl coldstart -n my-namespace -o json pod/my-vllm-pod
+mwctl explain -n my-namespace pod/my-vllm-pod    # the bottleneck, why, and what to change; from @main until the next release
 ```
 
 **Fetch a model into a node store** with the same library the agent uses:
@@ -212,6 +213,7 @@ Three objects, each with one writer per section. Full reference in [docs/api.md]
 - [x] **Metrics.** A cold-start breakdown on every pod with a model, Prometheus metrics, and a Grafana dashboard
 - [x] **MVP proof.** The annotated vLLM Deployment on a GPU: 104 s to Ready, 15 s faster than S3 streaming. Release workflow and quickstart
 - [x] **Compile cache.** Opt-in. Each engine pod gets a private volume, and the agent captures it before the pod takes traffic. vLLM reaches Ready in 90 s, 15 s faster than without it
+- [x] **mwctl explain.** Names the phase that cost a start the most, why as far as the cluster shows, and what to change, and for a pod that is not Ready, what it waits on
 - [ ] **Image warming.** Opt-in. A node pulls the engine image while it fetches the model, and keeps its warming taint until the pull ends ([decisions/0004](docs/decisions/0004-image-warming.md)). Built and off by default. On a GPU a new node was Ready after 454 and 425 s, against 526 s without it, and two of its three marks are missed ([baseline](docs/baseline.md#the-image-pull-on-a-new-node-arm-p-23-dec)). Reading image files into RAM missed its mark in the GPU probe and is not built
 - [ ] **Lifecycle and distribution.** Rollouts, disk cleanup, autoscaling with a startup taint, peer-to-peer fetch. Rollouts and disk cleanup are decided in [decisions/0005](docs/decisions/0005-rollouts-and-disk-cleanup.md): a new model version is a second ModelCache and the workload's own rolling update, which the [quickstart](docs/quickstart.md#8-move-to-a-new-model-version) documents and the kind e2e tests. A node without room for a new version says so: the cache stays `Ready=False` with `NoRoom`, and `status.nodes.noRoom` counts such nodes. A new node given more than its disk holds keeps the first revisions by name that fit, and lets the others go until it has room. A pod that lands on a node without its version is told that the version is not placed there. Autoscaling was run with Karpenter and its KWOK provider on kind, with no cloud and no real agent, by [hack/autoscale/run.sh](hack/autoscale/run.sh). The [quickstart](docs/quickstart.md#13-nodes-from-an-autoscaler) gives the NodePool, the Cluster Autoscaler flag and the pitfalls. Peer-to-peer fetch is not built now: [decisions/0006](docs/decisions/0006-peer-fetch.md) shows that letting more nodes fetch at once helps more, and the [quickstart](docs/quickstart.md#how-many-nodes-fetch-at-once) says how
 

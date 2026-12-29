@@ -286,7 +286,7 @@ When a pod with a model is first Ready, the controller writes the annotation `mo
 - **Skipped pods.** A pod with a container that restarted, and one first seen more than an hour after its engine started, as when the controller was away. Kubernetes keeps only the last start of a container and the last change to Ready, so their numbers would be wrong.
 - **Precision.** Kubernetes timestamps have 1 second resolution. Image pull and engine phases are finer. An engine log line from the second the pod became Ready counts, and its phase ends at Ready.
 
-`mwctl coldstart pod/<name>` prints the same breakdown for any pod, with where each number comes from. For a pod whose container restarted, it breaks down the container's last run and notes the restart.
+`mwctl coldstart pod/<name>` prints the same breakdown for any pod, with where each number comes from. For a pod whose container restarted, it breaks down the container's last run and notes the restart. `mwctl explain pod/<name>` says which phase cost the most, why as far as the pod, its events and the ModelWarm objects show, and what to change, and for a pod that is not Ready, what it waits on ([quickstart](quickstart.md#7-read-the-cold-start-report)).
 
 ## Mounting a revision by hand
 

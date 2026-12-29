@@ -10,48 +10,68 @@ import (
 	"text/tabwriter"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/coldstart"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/coldstart/collect"
 )
 
-func runColdstart(args []string, stdout io.Writer) error {
-	fs := flag.NewFlagSet("coldstart", flag.ContinueOnError)
-	namespace := fs.String("n", "", "namespace (default: from kubeconfig)")
-	container := fs.String("container", "", "container (default: the first that runs a known engine, or the first)")
-	engine := fs.String("engine", "auto", "auto, vllm or none")
-	output := fs.String("o", "table", "table or json")
+// podArgs are the flags and the pod that coldstart and explain both take.
+type podArgs struct {
+	namespace, container, engine, output, name string
+}
+
+func parsePodArgs(cmd string, args []string, outputs ...string) (podArgs, error) {
+	var a podArgs
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	fs.StringVar(&a.namespace, "n", "", "namespace (default: from kubeconfig)")
+	fs.StringVar(&a.container, "container", "", "container (default: the first that runs a known engine, or the first)")
+	fs.StringVar(&a.engine, "engine", "auto", "auto, vllm or none")
+	fs.StringVar(&a.output, "o", outputs[0], strings.Join(outputs, " or "))
 	if err := fs.Parse(args); err != nil {
-		return err
+		return a, err
 	}
 	if fs.NArg() != 1 || !strings.HasPrefix(fs.Arg(0), "pod/") {
-		return fmt.Errorf("want exactly one pod/<name>, got %q", fs.Args())
+		return a, fmt.Errorf("want exactly one pod/<name>, got %q", fs.Args())
 	}
-	name := strings.TrimPrefix(fs.Arg(0), "pod/")
+	a.name = strings.TrimPrefix(fs.Arg(0), "pod/")
+	return a, nil
+}
 
+// connect reads the kubeconfig as kubectl does, and fills in the namespace from its context when -n was not given.
+func connect(a *podArgs) (*rest.Config, error) {
 	cfg := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(clientcmd.NewDefaultClientConfigLoadingRules(), &clientcmd.ConfigOverrides{})
-	if *namespace == "" {
+	if a.namespace == "" {
 		ns, _, err := cfg.Namespace()
 		if err != nil {
-			return err
+			return nil, err
 		}
-		*namespace = ns
+		a.namespace = ns
 	}
-	rest, err := cfg.ClientConfig()
+	return cfg.ClientConfig()
+}
+
+func runColdstart(args []string, stdout io.Writer) error {
+	a, err := parsePodArgs("coldstart", args, "table", "json")
 	if err != nil {
 		return err
 	}
-	cs, err := kubernetes.NewForConfig(rest)
+	cfg, err := connect(&a)
+	if err != nil {
+		return err
+	}
+	cs, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return err
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	in, err := input(ctx, cs, *namespace, name, *container, *engine)
+	in, err := input(ctx, cs, a.namespace, a.name, a.container, a.engine)
 	if err != nil {
 		return err
 	}
@@ -59,10 +79,8 @@ func runColdstart(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *output == "json" {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(tl)
+	if a.output == "json" {
+		return printJSON(stdout, tl)
 	}
 	printTable(stdout, tl)
 	return nil
@@ -74,10 +92,7 @@ func input(ctx context.Context, cs kubernetes.Interface, ns, name, container, en
 		return coldstart.Input{}, err
 	}
 	in := coldstart.Input{Pod: *pod}
-	in.Container, in.Engine = coldstart.PickEngine(pod, container)
-	if engine != "auto" {
-		in.Engine = coldstart.Engines[engine] // "none" and unknown names give nil
-	}
+	in.Container, in.Engine = pickEngine(&in.Pod, container, engine)
 	if in.Events, err = collect.Events(ctx, cs, pod); err != nil {
 		return in, err
 	}
@@ -85,6 +100,21 @@ func input(ctx context.Context, cs kubernetes.Interface, ns, name, container, en
 		in.Logs, err = collect.Logs(ctx, cs, pod, in.Container)
 	}
 	return in, err
+}
+
+// pickEngine is coldstart.PickEngine, unless --engine names one: "none" and unknown names give nil.
+func pickEngine(pod *corev1.Pod, container, engine string) (string, coldstart.Engine) {
+	c, e := coldstart.PickEngine(pod, container)
+	if engine != "auto" {
+		e = coldstart.Engines[engine]
+	}
+	return c, e
+}
+
+func printJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
 }
 
 func printTable(w io.Writer, tl coldstart.Timeline) {
