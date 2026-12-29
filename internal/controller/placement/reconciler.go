@@ -76,8 +76,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 	var caches v1alpha1.ModelCacheList
 	var revs v1alpha1.ModelRevisionList
 	var ncs v1alpha1.NodeCacheList
+	// The lists share the informer cache's objects rather than copy them, so neither Plan nor the writes below may
+	// change them.
 	for _, l := range []client.ObjectList{&nodes, &caches, &revs, &ncs} {
-		if err := r.Client.List(ctx, l); err != nil {
+		if err := r.Client.List(ctx, l, client.UnsafeDisableDeepCopy); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -96,7 +98,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 	}
 	for _, name := range ch.Untaint {
 		i := slices.IndexFunc(nodes.Items, func(n corev1.Node) bool { return n.Name == name })
-		if err := r.untaint(ctx, &nodes.Items[i]); err != nil {
+		if err := r.untaint(ctx, name, nodes.Items[i].Spec.Taints); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -134,17 +136,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 
 // untaint removes the warming taint. Taints are an atomic list, which server-side apply cannot edit one entry of,
 // so this is a JSON patch that first tests the list is still the one Plan saw. If it changed, the patch fails and
-// the next run decides again.
-func (r *Reconciler) untaint(ctx context.Context, n *corev1.Node) error {
-	keep := slices.DeleteFunc(slices.Clone(n.Spec.Taints), isWarming)
+// the next run decides again. The patch goes through a Node of its own, since the client writes the response into it.
+func (r *Reconciler) untaint(ctx context.Context, node string, taints []corev1.Taint) error {
+	keep := slices.DeleteFunc(slices.Clone(taints), isWarming)
 	patch, err := json.Marshal([]map[string]any{
-		{"op": "test", "path": "/spec/taints", "value": n.Spec.Taints},
+		{"op": "test", "path": "/spec/taints", "value": taints},
 		{"op": "replace", "path": "/spec/taints", "value": keep},
 	})
 	if err != nil {
 		return err
 	}
-	return r.Client.Patch(ctx, n, client.RawPatch(types.JSONPatchType, patch))
+	return r.Client.Patch(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node}}, client.RawPatch(types.JSONPatchType, patch))
 }
 
 func nodeCacheApply(s NodeCacheSpec) runtime.ApplyConfiguration {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -32,7 +33,12 @@ type env struct {
 	writes []string
 	// statusApplies holds each ModelCache status apply body.
 	statusApplies [][]byte
+	// listed holds each list the reconciler read, with a copy of it as it was read. The reconciler reads the informer
+	// cache's own objects, so it must not write to them.
+	listed []read
 }
+
+type read struct{ got, copy client.ObjectList }
 
 func newEnv(t *testing.T, objs ...client.Object) *env {
 	t.Helper()
@@ -49,6 +55,13 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 		WithObjects(objs...).
 		WithStatusSubresource(&v1alpha1.ModelCache{}, &v1alpha1.ModelRevision{}, &v1alpha1.NodeCache{}).
 		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if err := c.List(ctx, list, opts...); err != nil {
+					return err
+				}
+				e.listed = append(e.listed, read{got: list, copy: list.DeepCopyObject().(client.ObjectList)})
+				return nil
+			},
 			Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 				e.writes = append(e.writes, "apply "+kindName(e.t, obj))
 				return c.Apply(ctx, obj, opts...)
@@ -90,9 +103,14 @@ func kindName(t *testing.T, obj runtime.ApplyConfiguration) string {
 
 func (e *env) reconcile() {
 	e.t.Helper()
-	e.writes, e.statusApplies = nil, nil
+	e.writes, e.statusApplies, e.listed = nil, nil, nil
 	if _, err := e.r.Reconcile(e.ctx, everything); err != nil {
 		e.t.Fatalf("reconcile: %v", err)
+	}
+	for _, l := range e.listed {
+		if !reflect.DeepEqual(l.got, l.copy) {
+			e.t.Errorf("the reconciler changed the %T it listed", l.got)
+		}
 	}
 }
 
@@ -303,7 +321,7 @@ func TestUntaintFailsWhenTheTaintsChanged(t *testing.T) {
 	if err := e.c.Update(e.ctx, fresh); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.r.untaint(e.ctx, stale); err == nil {
+	if err := e.r.untaint(e.ctx, stale.Name, stale.Spec.Taints); err == nil {
 		t.Fatal("untaint with a stale taint list succeeded")
 	}
 	if got := len(e.node("cpu").Spec.Taints); got != 2 {

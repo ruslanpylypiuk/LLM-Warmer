@@ -13,6 +13,8 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
@@ -65,6 +67,8 @@ type options struct {
 	captureTimeout             time.Duration
 	diskReservePercent         int
 	imageWarm                  bool
+	// memoryLimit is the Go runtime's soft memory limit, for the log.
+	memoryLimit string
 }
 
 func main() {
@@ -97,6 +101,7 @@ func main() {
 	flag.BoolVar(&o.imageWarm, "image-warm", false, "list the images of each ModelCache that targets a node in that node's NodeCache, for its agent to pull while it fetches the model, and keep the node's warming taint while a pull runs; off, no node lists an image")
 	flag.IntVar(&o.diskReservePercent, "disk-reserve-percent", 20, "share of each node's store filesystem, 0 to 100, that placement leaves free: a node gets a revision only if it fits beside the reserve. Keep it above the kubelet's eviction thresholds when the store shares the kubelet's or containerd's filesystem; 0 suits a store on its own filesystem")
 	flag.Parse()
+	o.memoryLimit = setMemoryLimit()
 	if err := run(o); err != nil {
 		slog.Error("controller exited", "err", err)
 		os.Exit(1)
@@ -184,8 +189,9 @@ func run(o options) error {
 		WebhookServer: ctrlwebhook.NewServer(ctrlwebhook.Options{TLSOpts: []func(*tls.Config){func(c *tls.Config) {
 			c.GetCertificate = certs.GetCertificate
 		}}}),
-		Scheme:                        scheme(),
-		Cache:                         cache.Options{ByObject: byObject},
+		Scheme: scheme(),
+		// No reconciler reads managedFields, which are half of a NodeCache's bytes.
+		Cache:                         cache.Options{ByObject: byObject, DefaultTransform: cache.TransformStripManagedFields()},
 		HealthProbeBindAddress:        o.healthAddr,
 		Metrics:                       metricsserver.Options{BindAddress: o.metricsAddr},
 		LeaderElection:                true,
@@ -249,8 +255,39 @@ func run(o options) error {
 	}
 	slog.Info("modelwarm controller starting", "version", version, "namespace", namespace, "nodeNamespace", mirrorCfg.NodeNamespace, "hfEndpoint", o.hfEndpoint,
 		"revisionTTL", o.revisionTTL, "mirror", mirrorURI, "nodesFetchFrom", src, "webhook", o.webhookName != "", "coldstartReadLogs", o.coldstartReadLogs,
-		"compileCache", o.compileCache, "captureTimeout", o.captureTimeout, "diskReservePercent", o.diskReservePercent, "imageWarm", o.imageWarm)
+		"compileCache", o.compileCache, "captureTimeout", o.captureTimeout, "diskReservePercent", o.diskReservePercent, "imageWarm", o.imageWarm, "goMemoryLimit", o.memoryLimit)
 	return mgr.Start(ctx)
+}
+
+// cgroupMemoryMax is the container's memory limit under cgroup v2.
+const cgroupMemoryMax = "/sys/fs/cgroup/memory.max"
+
+// setMemoryLimit sets the Go runtime's soft memory limit to 90% of the container's, so the collector runs harder as the
+// heap nears the limit, before the kernel kills the process. A GOMEMLIMIT in the environment wins. It returns the
+// limit in force, or "none".
+func setMemoryLimit() string {
+	if v := os.Getenv("GOMEMLIMIT"); v != "" {
+		return v
+	}
+	b, err := os.ReadFile(cgroupMemoryMax)
+	if err != nil {
+		return "none"
+	}
+	limit, ok := memoryLimit(string(b))
+	if !ok {
+		return "none"
+	}
+	debug.SetMemoryLimit(limit)
+	return strconv.FormatInt(limit, 10)
+}
+
+// memoryLimit is 90% of a cgroup memory.max, which is "max" when the container has no limit.
+func memoryLimit(memoryMax string) (int64, bool) {
+	n, err := strconv.ParseInt(strings.TrimSpace(memoryMax), 10, 64)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n / 10 * 9, true
 }
 
 // cachesSynced fails until the manager's informers have synced. The manager starts its HTTP servers, the webhook's

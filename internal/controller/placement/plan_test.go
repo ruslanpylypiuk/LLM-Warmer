@@ -37,8 +37,43 @@ type world struct {
 	ncs       []v1alpha1.NodeCache
 }
 
-func (w world) plan() Changes {
-	return Plan(cmp.Or(w.src, v1alpha1.SourceMirror), w.reserve, w.imageWarm, w.nodes, w.caches, w.revs, w.ncs, t0)
+func (w world) plan() Changes { return w.planAt(t0) }
+
+// planAt runs Plan at now, and panics if Plan wrote to its input: the reconciler gives it the informer cache's own
+// objects.
+func (w world) planAt(now time.Time) Changes {
+	in := w.deepCopy()
+	ch := Plan(cmp.Or(w.src, v1alpha1.SourceMirror), w.reserve, w.imageWarm, w.nodes, w.caches, w.revs, w.ncs, now)
+	for name, same := range map[string]bool{
+		"nodes":       reflect.DeepEqual(in.nodes, w.nodes),
+		"caches":      reflect.DeepEqual(in.caches, w.caches),
+		"revisions":   reflect.DeepEqual(in.revs, w.revs),
+		"node caches": reflect.DeepEqual(in.ncs, w.ncs),
+	} {
+		if !same {
+			panic("Plan changed its input " + name)
+		}
+	}
+	return ch
+}
+
+func (w world) deepCopy() world {
+	w.nodes, w.caches, w.revs, w.ncs = deepCopies(w.nodes), deepCopies(w.caches), deepCopies(w.revs), deepCopies(w.ncs)
+	return w
+}
+
+func deepCopies[T any, P interface {
+	*T
+	DeepCopyInto(*T)
+}](s []T) []T {
+	if s == nil {
+		return nil
+	}
+	out := make([]T, len(s))
+	for i := range s {
+		P(&s[i]).DeepCopyInto(&out[i])
+	}
+	return out
 }
 
 // node is a node whose kubelet is Ready.
@@ -889,7 +924,7 @@ func TestAgentTimeout(t *testing.T) {
 		t.Errorf("Recheck = %v, want %v", ch.Recheck, want)
 	}
 
-	ch = Plan(v1alpha1.SourceMirror, w.reserve, w.imageWarm, w.nodes, w.caches, w.revs, w.ncs, t0.Add(AgentTimeout))
+	ch = w.planAt(t0.Add(AgentTimeout))
 	if s := summarize(ch); s.Specs["b"] != "r1" || s.Statuses["team-a/qwen"] != "1/0/0/0 silent=1 Ready=False/Warming" {
 		t.Errorf("after the timeout got %+v, want b placed and a counted as silent", s)
 	}
@@ -968,7 +1003,7 @@ func TestPlacementTimesAreAddedOnce(t *testing.T) {
 // cache's placement status.
 func (w *world) reconcile(t *testing.T, now time.Time) Changes {
 	t.Helper()
-	ch := Plan(cmp.Or(w.src, v1alpha1.SourceMirror), w.reserve, w.imageWarm, w.nodes, w.caches, w.revs, w.ncs, now)
+	ch := w.planAt(now)
 	for _, s := range ch.NodeCaches {
 		b, err := json.Marshal(nodeCacheApply(s))
 		if err != nil {
@@ -1654,7 +1689,7 @@ func TestConvergedClusterGetsNoWrites(t *testing.T) {
 		w.caches[i].Status.Conditions = []metav1.Condition{s.Ready}
 		w.caches[i].Status.ReadyAt = s.ReadyAt
 	}
-	ch := Plan(v1alpha1.SourceMirror, w.reserve, w.imageWarm, w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour))
+	ch := w.planAt(t0.Add(time.Hour))
 	if !reflect.DeepEqual(ch, Changes{}) {
 		t.Errorf("a converged cluster got writes: %+v", summarize(ch))
 	}
@@ -1956,7 +1991,7 @@ func TestCompileCacheConvergesAndOptsOut(t *testing.T) {
 		t.Fatalf("compileNamespaces = %v, want [team-a]", got)
 	}
 	apply(ch)
-	if ch := Plan(v1alpha1.SourceMirror, w.reserve, w.imageWarm, w.nodes, w.caches, w.revs, w.ncs, t0.Add(time.Hour)); !reflect.DeepEqual(ch, Changes{}) {
+	if ch := w.planAt(t0.Add(time.Hour)); !reflect.DeepEqual(ch, Changes{}) {
 		t.Errorf("a converged cluster got writes: %+v", ch)
 	}
 
