@@ -9,6 +9,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/ruslanpylypiuk/LLM-Warmer/api/v1alpha1"
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/coldstart"
@@ -35,17 +36,23 @@ func scheduling(v *view) *Finding {
 	}
 	f.Evidence = []string{"event FailedScheduling: " + e.Message}
 	f.Why, f.Next = v.schedulerSays(e.Message)
-	if v.model && strings.Contains(e.Message, "taint") {
-		f.Why += ". Likely the warming taint of a node that was fetching the model, which the message does not name"
-		node := v.Pod.Spec.NodeName
-		if rs := v.revStatus(node); rs != nil && rs.VerifiedAt != nil {
-			at := v.Timeline.Created.Add(d)
-			f.Evidence = append(f.Evidence, fmt.Sprintf("NodeCache %s: revision %s verified %s the pod was scheduled",
-				node, rs.Name, relative(rs.VerifiedAt.Time, at)))
-		}
-		f.Next = "nothing to change for a new node: the taint keeps pods off it until it holds the model, so they start warm " +
-			"(quickstart 13). A pod finds a node at once while one that holds the model has room for it"
+	if !v.model || !strings.Contains(e.Message, "taint") {
+		return f
 	}
+	// The node's copy verified while the pod waited ties the wait to the warming taint, which the message does not name.
+	// The minute after scheduling is a judgement: the taint goes soon after the copy verifies, and the scheduler retries.
+	node, created := v.Pod.Spec.NodeName, v.Timeline.Created
+	scheduled := created.Add(d)
+	rs := v.revStatus(node)
+	if rs == nil || rs.VerifiedAt == nil || rs.VerifiedAt.Time.Before(created) || rs.VerifiedAt.Time.After(scheduled.Add(time.Minute)) {
+		f.Why += ". The message does not name the taint"
+		return f
+	}
+	f.Why += ". Likely the warming taint of a node that was fetching the model, which the message does not name"
+	f.Evidence = append(f.Evidence, fmt.Sprintf("NodeCache %s: revision %s verified %s the pod was scheduled",
+		node, rs.Name, relative(rs.VerifiedAt.Time, scheduled)))
+	f.Next = "nothing to change for a new node: the taint keeps pods off it until it holds the model, so they start warm " +
+		"(quickstart 13). A pod finds a node at once while one that holds the model has room for it"
 	return f
 }
 
@@ -134,11 +141,11 @@ func weightLoad(v *view) *Finding {
 	}
 	f.Evidence = append(f.Evidence, v.revEvidence(node)...)
 	warm, from := v.warmPolicy(node)
-	switch {
-	case warm == "":
+	switch warm {
+	case "":
 		f.Why = "unknown: neither the ModelCache nor the node's NodeCache was read, so whether the model was warmed is not known"
 		f.Next = "read the cache's spec.warm: kubectl -n " + v.Pod.Namespace + " get modelcache " + v.cacheName() + " -o yaml"
-	case warm == v1alpha1.WarmNone:
+	case v1alpha1.WarmNone:
 		f.Why = "the weights came from disk: " + from + " says warm: None, so the agent did not read them into RAM at the mount"
 		f.Next = v.patchCache("warm", `"OnMount"`)
 	default:
@@ -196,6 +203,17 @@ func compile(v *view) *Finding {
 			f.Why = "the pod cannot be captured, so its compile cache stays empty (result skipped): " + msg
 			f.Next = "make the pod capturable: its engine image pinned by digest, a readinessProbe, no other container mounting " +
 				"the volume, and no shared process namespace (quickstart 11)"
+		case "refused":
+			f.Why = "the capture was refused, so no tree is kept for the next pod. The controller says: " + msg
+			f.Next = "the message names the rule the capture broke (docs/api.md, the gate and the controller)"
+			if strings.Contains(msg, "no non-empty file") {
+				f.Next = "the engine wrote no compile output into the volume: keep the VLLM_CACHE_ROOT and TRITON_CACHE_DIR the webhook " +
+					"sets, which point into /var/cache/modelwarm (quickstart 11)"
+			}
+		case "timeout":
+			f.Why = "no tree is kept for the next pod: the agent did not answer the capture within compileCache.captureTimeout " +
+				"(30s by default)"
+			f.Next = "kubectl get nodecache " + node + " -o yaml shows the agent's captures; the next pod of the key tries again"
 		default:
 			f.Why = fmt.Sprintf("the compile cache did not help: result %s: %s", result, msg)
 			f.Next = "only a pod that ends captured leaves a tree for the next one: see the result's message"
@@ -305,7 +323,8 @@ func unscheduled(v *view) *Finding {
 	f.Evidence = append(f.Evidence, v.cacheEvidence()...)
 	if r := v.cacheCondition("Ready"); r != nil && r.Reason == "NoNodes" {
 		f.Why += ". ModelCache " + v.Cache.Name + " has no node that can take a model (NoNodes), and the webhook gave the pod the cache's node selector"
-		f.Next = fmt.Sprintf("label the nodes that should hold the model with the cache's placement.nodeSelector %v, or change the selector", v.Cache.Spec.Placement.NodeSelector)
+		f.Next = "label the nodes that should hold the model with the cache's placement.nodeSelector " +
+			labels.Set(v.Cache.Spec.Placement.NodeSelector).String() + ", or change the selector"
 	}
 	var warming []string
 	for _, n := range v.Nodes {
@@ -466,7 +485,7 @@ func (v *view) schedulerSays(msg string) (string, string) {
 		}
 	}
 	if strings.Contains(msg, "taint") {
-		next = append(next, "tolerate the taint, or wait until it is removed")
+		next = append(next, "kubectl describe nodes shows each node's taints: tolerate the taint, or wait until it is removed")
 	}
 	if len(next) == 0 {
 		next = append(next, "kubectl -n "+v.Pod.Namespace+" describe pod "+v.Pod.Name)
@@ -579,8 +598,8 @@ func (v *view) mountCause(msg string, stuck bool) (why string, evidence []string
 			next = "the ModelCache's status.nodes says which nodes were left out"
 		case mc.Status.Nodes.NoRoom > 0:
 			why += fmt.Sprintf("; likely no room: %d node(s) the cache selects have no room for it above the disk reserve", mc.Status.Nodes.NoRoom)
-			next = "free disk on the node, or give the cache a selector for nodes with room: nothing is evicted to make room " +
-				"(quickstart 8, A node that cannot hold both versions)"
+			next = "free disk on the node, lower the chart's placement.diskReservePercent (20 by default), or give the cache a " +
+				"selector for nodes with room: nothing is evicted to make room (quickstart 8, A node that cannot hold both versions)"
 		case nc != nil && nc.Status.CapacityBytes == 0 && len(nc.Status.Revisions) == 0:
 			why += "; likely the node's agent does not run: its NodeCache has no status"
 			next = "check the modelwarm-agent pod on node " + node

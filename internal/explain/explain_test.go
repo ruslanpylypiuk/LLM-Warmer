@@ -251,6 +251,19 @@ func TestReadyPods(t *testing.T) {
 			return Facts{Pod: p, Timeline: tl, Cache: cache()}
 		}, want{phase: "compile", why: "holds no digest", next: "pinned by digest"}},
 
+		{"a capture the agent refused", func() Facts {
+			p, tl := ready(modelPod(), with(warmStart, coldstart.PhaseCompile, 40))
+			p = withCondition(p, corev1.PodCondition{Type: v1alpha1.CompileCacheGate, Status: corev1.ConditionTrue, Reason: "Refused",
+				Message: "AgentRefused: refused: no non-empty file other than *.lock under vllm/torch_compile_cache or triton"})
+			return Facts{Pod: p, Timeline: tl, Cache: cache()}
+		}, want{phase: "compile", why: "The controller says: AgentRefused", next: "VLLM_CACHE_ROOT"}},
+
+		{"a capture without an answer", func() Facts {
+			p, tl := ready(modelPod(), with(warmStart, coldstart.PhaseCompile, 40))
+			p = withCondition(p, corev1.PodCondition{Type: v1alpha1.CompileCacheGate, Status: corev1.ConditionTrue, Reason: "Timeout"})
+			return Facts{Pod: p, Timeline: tl, Cache: cache()}
+		}, want{phase: "compile", why: "captureTimeout", next: "kubectl get nodecache gpu1"}},
+
 		{"compile without ModelWarm", func() Facts {
 			p, tl := ready(plainPod(), with(warmStart, coldstart.PhaseCompile, 40))
 			return Facts{Pod: p, Timeline: tl}
@@ -293,6 +306,20 @@ func TestReadyPods(t *testing.T) {
 				Events: []corev1.Event{event("FailedScheduling", "0/3 nodes are available: 1 Insufficient nvidia.com/gpu, 1 node(s) "+
 					"didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint(s).", 1)}}
 		}, want{phase: "scheduling", cost: 141, why: "Likely the warming taint", next: "nothing to change", evidence: "verified 1s before"}},
+
+		{"a taint wait where ModelWarm could not be read", func() Facts {
+			p, tl := ready(modelPod(), with(warmStart, coldstart.PhaseScheduling, 141))
+			return Facts{Pod: p, Timeline: tl, Unread: []string{"ModelWarm is not installed"},
+				Events: []corev1.Event{event("FailedScheduling", "0/1 nodes are available: 1 node(s) had untolerated taint(s).", 1)}}
+		}, want{phase: "scheduling", why: "does not name the taint", next: "tolerate the taint"}},
+
+		{"a taint wait on a node that held the model long before", func() Facts {
+			p, tl := ready(modelPod(), with(warmStart, coldstart.PhaseScheduling, 141))
+			nc := nodeCache("gpu1", v1alpha1.PhaseReady, 15.24e9, "")
+			nc.Status.Revisions[0].VerifiedAt = ptr.To(at(-3600))
+			return Facts{Pod: p, Timeline: tl, Cache: cache(), NodeCaches: []v1alpha1.NodeCache{nc},
+				Events: []corev1.Event{event("FailedScheduling", "0/1 nodes are available: 1 node(s) had untolerated taint(s).", 1)}}
+		}, want{phase: "scheduling", why: "does not name the taint", next: "tolerate the taint"}},
 
 		{"a scheduling wait whose events are gone", func() Facts {
 			p, tl := ready(plainPod(), with(warmStart, coldstart.PhaseScheduling, 141))
@@ -402,7 +429,7 @@ func TestPodsThatAreNotReady(t *testing.T) {
 				mc.Status.Nodes = v1alpha1.NodeCounts{}
 				mc.Status.Conditions[0] = metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "NoNodes", Message: "no node matches"}
 			})},
-			want{phase: "scheduling", why: "NoNodes", next: "label the nodes that should hold the model", evidence: "Ready=False NoNodes"}},
+			want{phase: "scheduling", why: "NoNodes", next: "placement.nodeSelector gpu=a10g, or", evidence: "Ready=False NoNodes"}},
 
 		{"the only node warms", Facts{Pod: unschedulable(modelPod(), "0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 node(s) didn't match Pod's node affinity/selector."),
 			Cache: cache(func(mc *v1alpha1.ModelCache) { mc.Status.Nodes = v1alpha1.NodeCounts{Desired: 1, Fetching: 1} }),

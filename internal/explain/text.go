@@ -51,9 +51,9 @@ func (e Explanation) WriteText(w io.Writer) {
 	fmt.Fprintln(w)
 	switch {
 	case len(e.Findings) == 0 && len(e.Phases) > 0:
-		fmt.Fprintln(w, "Nothing found worth changing: no phase is slower than in a normal start. mwctl coldstart shows every phase.")
+		fmt.Fprint(w, "Nothing found worth changing: no phase is slower than in a normal start. mwctl coldstart shows every phase.\n\n")
 	case len(e.Findings) == 0:
-		fmt.Fprintln(w, "Nothing found that holds the pod back so far.")
+		fmt.Fprint(w, "Nothing found that holds the pod back so far.\n\n")
 	}
 	for i, f := range e.Findings {
 		label := "bottleneck"
