@@ -376,7 +376,8 @@ After PR0, PR1, PR2, and PR4 can run in parallel. PR8 changes the user-facing in
 - Capture from the first successful pod start (the agent harvests the engine's cache dir from a CSI read-write overlay), publish as a blob set, and prefetch to matching nodes like weights.
 
 **Phase 5: depth and ecosystem**
-- Weight-load and warmup tracing per engine (vLLM, SGLang, TGI, TRT-LLM), and `mwctl explain` that names the bottleneck for a slow pod.
+- Weight-load and warmup tracing per engine (vLLM, SGLang, TGI, TRT-LLM).
+- `mwctl explain`, which names the bottleneck for a slow pod, is built ([quickstart](quickstart.md#7-read-the-cold-start-report)). It reads the coldstart timeline through the same collector and, for a pod with a model, its `ModelCache`, the node's `NodeCache` and the agent's events. Rules, a pure function in `internal/explain`, turn these into findings ordered by the time they cost, each with its evidence and a next step. Each threshold comes from [baseline.md](baseline.md) or is marked as a judgement in the code. A pod that is not Ready gets what it waits on. A read the user may not make becomes a note. Checked on kind with a stand-in engine, not yet on a GPU.
 - KServe, LWS, and llm-d integration docs and adapters. Model signature verification. Multi-tenant quotas. Multi-cluster inventory.
 
 ## Scale envelope (design targets, checked by `test/scale`)
