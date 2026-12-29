@@ -1,6 +1,6 @@
 # Quickstart: a warm model in a pod
 
-This page takes a cluster with no ModelWarm to a pod that mounts a model from its node's disk, warmed into RAM, with a report of where its start went. It installs v0.1.0 from the OCI chart, caches Qwen/Qwen2.5-0.5B-Instruct, and runs vLLM on it, or busybox if you have no GPU.
+This page takes a cluster with no ModelWarm to a pod that mounts a model from its node's disk, warmed into RAM, with a report of where its start went. It installs v0.2.0 from the OCI chart, caches Qwen/Qwen2.5-0.5B-Instruct, and runs vLLM on it, or busybox if you have no GPU.
 
 ## 1. Prerequisites
 
@@ -52,13 +52,13 @@ The agent is privileged, because mounting models into pods needs `mount(2)`, so 
 ```bash
 kubectl create namespace modelwarm-system
 kubectl label namespace modelwarm-system pod-security.kubernetes.io/enforce=privileged
-helm install modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version 0.1.0 \
+helm install modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version 0.2.0 \
   --namespace modelwarm-system \
   --set agent.storeHostPath=/mnt/nvme/modelwarm \
   --wait --timeout 5m
 ```
 
-To check that the chart and images were built by this repository's release workflow, see [Verifying a release](../SECURITY.md#verifying-a-release). Add `-f values.yaml` if you wrote one in step 2. On kind, use `--set agent.storeHostPath=/var/lib/modelwarm`. `helm show values oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version 0.1.0` lists every value.
+To check that the chart and images were built by this repository's release workflow, see [Verifying a release](../SECURITY.md#verifying-a-release). Add `-f values.yaml` if you wrote one in step 2. On kind, use `--set agent.storeHostPath=/var/lib/modelwarm`. `helm show values oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version 0.2.0` lists every value.
 
 ```bash
 kubectl -n modelwarm-system get deployment,daemonset
@@ -195,20 +195,20 @@ kubectl -n team-a get "$pod" -o jsonpath='{.metadata.annotations.modelwarm\.io/c
 
 ```bash
 os=$(uname -s | tr '[:upper:]' '[:lower:]'); arch=$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
-curl -fsSLO "https://github.com/ruslanpylypiuk/LLM-Warmer/releases/download/v0.1.0/mwctl-$os-$arch"
-curl -fsSLO https://github.com/ruslanpylypiuk/LLM-Warmer/releases/download/v0.1.0/sha256sums.txt
+curl -fsSLO "https://github.com/ruslanpylypiuk/LLM-Warmer/releases/download/v0.2.0/mwctl-$os-$arch"
+curl -fsSLO https://github.com/ruslanpylypiuk/LLM-Warmer/releases/download/v0.2.0/sha256sums.txt
 grep " mwctl-$os-$arch\$" sha256sums.txt | shasum -a 256 -c
 sudo install -m 0755 "mwctl-$os-$arch" /usr/local/bin/mwctl
 ```
 
-Or build it: `go install github.com/ruslanpylypiuk/LLM-Warmer/cmd/mwctl@v0.1.0`. Flags go before the pod:
+Or build it: `go install github.com/ruslanpylypiuk/LLM-Warmer/cmd/mwctl@v0.2.0`. Flags go before the pod:
 
 ```bash
 mwctl coldstart -n team-a "$pod"
 mwctl coldstart -n team-a -o json "$pod"
 ```
 
-`mwctl explain` reads the same phases and says which one cost the most, why as far as the cluster shows, and what to change. On a pod that is not Ready yet it says what the pod waits on: a node, a model that is not on its node yet, an image, or its readiness probe. It is newer than v0.1.0: until the next release, build it with `go install github.com/ruslanpylypiuk/LLM-Warmer/cmd/mwctl@main`.
+`mwctl explain` reads the same phases and says which one cost the most, why as far as the cluster shows, and what to change. On a pod that is not Ready yet it says what the pod waits on: a node, a model that is not on its node yet, an image, or its readiness probe.
 
 ```bash
 mwctl explain -n team-a "$pod"
@@ -425,8 +425,8 @@ mirror:
 ```
 
 ```bash
-helm upgrade modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version 0.1.0 \
-  --namespace modelwarm-system --reuse-values -f mirror.yaml
+helm upgrade modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version 0.2.0 \
+  --namespace modelwarm-system --reset-then-reuse-values -f mirror.yaml
 ```
 
 These values set the controller's `--mirror-bucket`, `--mirror-prefix`, `--mirror-node-selector` and `--mirror-tolerations`, and `--mirror-image` to the chart's controller image.
@@ -472,11 +472,11 @@ kubectl patch modelcache <name> --type=merge -p '{"spec":{"rollout":{"maxConcurr
 
 ## 11. The compile cache (opt-in)
 
-vLLM compiles the model's graphs and kernels at every start, 22 s of a 104 s start in the [baseline](baseline.md), and keeping what it compiled took 15 s off a start there. With the compile cache, the first pod of a namespace on a node leaves what it compiled on that node, and later pods of the same image, arguments, service account and GPU start with it ([decision 0003](decisions/0003-compile-cache.md)). It comes after v0.1.0. The operator turns it on for the cluster, and each namespace opts in:
+vLLM compiles the model's graphs and kernels at every start, 22 s of a 104 s start in the [baseline](baseline.md), and keeping what it compiled took 15 s off a start there. With the compile cache, the first pod of a namespace on a node leaves what it compiled on that node, and later pods of the same image, arguments, service account and GPU start with it ([decision 0003](decisions/0003-compile-cache.md)). It is new in v0.2.0. The operator turns it on for the cluster, and each namespace opts in:
 
 ```bash
 helm upgrade modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version <version> \
-  --namespace modelwarm-system --reuse-values --set compileCache.enabled=true
+  --namespace modelwarm-system --reset-then-reuse-values --set compileCache.enabled=true
 kubectl -n team-a patch modelcache qwen --type=merge -p '{"spec":{"compileCache":"Capture"}}'
 kubectl -n team-a wait modelcache/qwen --for=condition=CompileCache --timeout=2m
 kubectl -n team-a rollout restart deployment/vllm    # pods created before the opt-in have no volume
@@ -498,7 +498,7 @@ A new node pulls the engine image only once it has the model, which took 251 s f
 
 ```bash
 helm upgrade modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version <version> \
-  --namespace modelwarm-system --reuse-values --set imageWarm.enabled=true
+  --namespace modelwarm-system --reset-then-reuse-values --set imageWarm.enabled=true
 kubectl -n team-a patch modelcache qwen --type=merge \
   -p '{"spec":{"images":["docker.io/vllm/vllm-openai:v0.11.0@sha256:<64 hex>"]}}'
 kubectl -n team-a wait modelcache/qwen --for=condition=Images --timeout=2m
@@ -579,10 +579,14 @@ These points are from the Cluster Autoscaler FAQ and the source of `sigs.k8s.io/
 helm pull oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version <version> --untar --untardir modelwarm-chart
 kubectl apply --server-side --force-conflicts -f modelwarm-chart/modelwarm/crds/
 helm upgrade modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version <version> \
-  --namespace modelwarm-system --reuse-values --wait --timeout 5m
+  --namespace modelwarm-system --reset-then-reuse-values --wait --timeout 5m
 ```
 
 `--force-conflicts` takes the CRDs' fields over from helm, which created them. From a clone of the repository, apply `charts/modelwarm/crds/` instead.
+
+`--reset-then-reuse-values`, in Helm 3.14 or later, keeps the values you set and takes the new chart's defaults for the rest. With `--reuse-values` the new chart does not get the defaults of the values it added, and the upgrade from v0.1.0 fails with `nil pointer evaluating interface {}.enabled`. A failed upgrade like that changes nothing.
+
+From v0.1.0, two defaults are new. Placement leaves 20% of each node's store filesystem free (`placement.diskReservePercent`), so a node with less free space gets no new model, and keeps those it has. The agent starts no fetch that would leave less than 15% free (`agent.diskFloorPercent`). The compile cache and image warming are off until you turn them on. Pods that run keep their model through the upgrade. This was run on kind, from the public v0.1.0, with one node and one small model.
 
 ## 15. Uninstall
 
