@@ -93,7 +93,7 @@ What this taught us, and what ModelWarm now targets ([decision 0001](docs/decisi
 
 # Try what works today
 
-**[Quickstart](docs/quickstart.md):** install v0.1.0 from its OCI chart, cache a model, and give a pod a warm copy of it, on GPU nodes or on kind.
+**[Quickstart](docs/quickstart.md):** install v0.2.0 from its OCI chart, cache a model, and give a pod a warm copy of it, on GPU nodes or on kind.
 
 ModelWarm is pre-alpha. The pieces below are built and tested, and so are the node agent that fills each node's store from Hugging Face or the regional mirror, the placement controller that rolls a model out to its nodes in waves, labels the nodes that hold it, and lifts their startup taint, the CSI driver that mounts a ready model into a pod read-only, and warm-on-mount, which reads it into the node's RAM while the engine starts. The pod webhook then gives any pod the model from one annotation, and the controller reports how long each of those pods took to start.
 
@@ -103,7 +103,7 @@ ModelWarm is pre-alpha. The pieces below are built and tested, and so are the no
 go install github.com/ruslanpylypiuk/LLM-Warmer/cmd/mwctl@latest
 mwctl coldstart -n my-namespace pod/my-vllm-pod
 mwctl coldstart -n my-namespace -o json pod/my-vllm-pod
-mwctl explain -n my-namespace pod/my-vllm-pod    # the bottleneck, why, and what to change; from @main until the next release
+mwctl explain -n my-namespace pod/my-vllm-pod    # the bottleneck, why, and what to change
 ```
 
 **Fetch a model into a node store** with the same library the agent uses:
