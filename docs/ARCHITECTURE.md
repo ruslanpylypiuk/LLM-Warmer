@@ -34,7 +34,7 @@ There are two binaries and one CLI. Nothing else runs in the cluster.
 |---|---|---|
 | `modelwarm-controller` | Deployment, 2 replicas | Revision resolution, authorization, the optional regional mirror (one Job per revision) or the token copies nodes read without it, placement, node labels and taints, pod webhook, cold-start reporting |
 | `modelwarm-agent` | DaemonSet on nodes matching any placement (privileged, mount propagation `Bidirectional`, from PR7) | Node store, fetching from the origin or the mirror, verification, CSI node service, warm-on-mount reader pods, inventory status |
-| `mwctl` | Laptop or CI | Cold-start tracing |
+| `mwctl` | Laptop or CI | Cold-start tracing, and explaining a slow or stuck start |
 
 ## 2. Two shapes considered
 
@@ -96,6 +96,7 @@ internal/store          type Store; Scan() Inventory; Ensure(ctx, Manifest, Sour
 internal/controller/placement  Plan(src, nodes, caches, revisions, nodeCaches, now) Changes   (pure; no client calls)
 internal/coldstart      Build(Pod, []Event, LogLines) Timeline       (pure)
   └─ collect/           reads a pod's events and engine log from the API server, for mwctl and the controller
+internal/explain        Explain(Facts) Explanation   (pure: a pod's timeline or status, events and ModelWarm objects in, findings out)
 internal/controller/*   thin reconcilers: read informers → call pure function → apply diff
 internal/agent/*        nodecache reconciler (calls store.Ensure), csi server (store.Path under store.Lock, then a mount
                         and the warmer's hold; a compile cache volume in scratch/, no store lock), nvidia (parses /proc/driver/nvidia into NodeCache.status.gpu),

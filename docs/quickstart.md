@@ -172,6 +172,8 @@ kubectl -n team-a wait pod/model-check --for=condition=Ready --timeout=5m
 kubectl -n team-a logs model-check
 ```
 
+If the pod does not get Ready, `mwctl explain -n team-a pod/model-check` ([section 7](#7-read-the-cold-start-report)) says what it waits on.
+
 The files on the node are the ones the manifest names, and the mount is read-only:
 
 ```bash
@@ -205,6 +207,27 @@ Or build it: `go install github.com/ruslanpylypiuk/LLM-Warmer/cmd/mwctl@v0.1.0`.
 mwctl coldstart -n team-a "$pod"
 mwctl coldstart -n team-a -o json "$pod"
 ```
+
+`mwctl explain` reads the same phases and says which one cost the most, why as far as the cluster shows, and what to change. On a pod that is not Ready yet it says what the pod waits on: a node, a model that is not on its node yet, an image, or its readiness probe. It is newer than v0.1.0: until the next release, build it with `go install github.com/ruslanpylypiuk/LLM-Warmer/cmd/mwctl@main`.
+
+```bash
+mwctl explain -n team-a "$pod"
+mwctl explain -n team-a -o json "$pod"
+```
+
+On a kind cluster, with a stand-in engine that prints vLLM's log lines and a cache without the compile cache:
+
+```
+pod mw-explain/compiles on explain-worker: Ready 22s after it was created
+largest phase: compile 15s (68%), the engine's compile; then runtime-import 2.8s, pod-setup 2s
+
+bottleneck: the engine compiled for 15s
+  why:      ModelCache tiny says compileCache: None, so the pod has no compile cache and the engine compiles at every start
+  evidence: vllm log: torch.compile
+  next:     kubectl -n mw-explain patch modelcache tiny --type=merge -p '{"spec":{"compileCache":"Capture"}}', with the operator's compileCache.enabled (quickstart 11)
+```
+
+It reads the pod, its events and engine log, its ModelCache, its node's NodeCache and that NodeCache's events, and, for a pod not scheduled yet, the nodes its cache selects. It writes nothing. What your kubeconfig may not read becomes a `note:` line, and the rest is explained from what it could read, so without ModelWarm it explains from the pod alone. It says `unknown` or `likely` where the evidence stops, and `Nothing found worth changing` for a normal start. The API server keeps events for an hour, so run it within an hour of the start.
 
 ## 8. Move to a new model version
 

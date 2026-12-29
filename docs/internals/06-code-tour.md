@@ -11,7 +11,7 @@ The module is Go. Three binaries are built from `cmd/`. Everything else is under
 | [api/v1alpha1](../../api/v1alpha1/modelcache_types.go) | The three custom resource types, their validation rules, and the names of the pod annotations, labels and the CSI driver ([pod.go](../../api/v1alpha1/pod.go)) |
 | [cmd/controller](../../cmd/controller/main.go) | Wires the reconcilers and the webhook into one manager. Also the `mirror` subcommand that a mirror Job runs |
 | [cmd/agent](../../cmd/agent/main.go) | Wires the store, the CSI server, the warmer and the node reconciler. Also the `warm` subcommand that a reader pod runs |
-| [cmd/mwctl](../../cmd/mwctl/main.go) | The command-line tool. It has the commands `coldstart` and `version` |
+| [cmd/mwctl](../../cmd/mwctl/main.go) | The command-line tool. It has the commands `coldstart`, `explain` and `version` |
 | [internal/controller/modelcache](../../internal/controller/modelcache/decide.go) | The resolver and the revision garbage collector |
 | [internal/controller/mirror](../../internal/controller/mirror/decide.go) | Origin access for direct mode, and the mirror Jobs |
 | [internal/controller/placement](../../internal/controller/placement/plan.go) | Which node holds which revision, ready labels, the warming taint, cache status |
@@ -28,6 +28,7 @@ The module is Go. Three binaries are built from `cmd/`. Everything else is under
 | [internal/source](../../internal/source/source.go) | The `Source` interface, with the packages `hf`, `s3` and `dir` behind it |
 | [internal/compilekey](../../internal/compilekey/key.go) | The pod key, the tree name, and the rules for a capturable pod |
 | [internal/coldstart](../../internal/coldstart/timeline.go) | The timeline arithmetic and the engine log parsers. `collect` reads events and logs |
+| [internal/explain](../../internal/explain/rules.go) | The rules of `mwctl explain`: what is known about a pod in, findings ordered by the time they cost out |
 | [charts/modelwarm](../../charts/modelwarm/values.yaml) | The Helm chart: generated CRDs, RBAC, admission policies, the DaemonSet and the Deployment |
 | `hack/` | Check scripts and test fixtures: `crdcheck`, `chartcheck`, `e2e`, and the scripts behind the baseline |
 
@@ -46,6 +47,7 @@ Most of the logic sits in functions that take plain values and return a plan. Th
 | `decide` in [agent/nodecache](../../internal/agent/nodecache/decide.go) | The spec, what is on disk, running fetches, mounts, free space | Fetches to start or cancel, revisions to remove, the status |
 | `mutate` in [webhook](../../internal/webhook/pod.go) | A pod and a cache | The changed pod, or an error |
 | `Build` in [coldstart](../../internal/coldstart/timeline.go) | Timestamps from the pod, events and logs | A timeline |
+| `Explain` in [explain](../../internal/explain/explain.go) | A pod, its events and timeline, its `ModelCache` and its node's `NodeCache` | Findings, the bottleneck first |
 
 The file next to each one, usually `reconciler.go`, does three things. It reads the objects into the input struct. It calls the function. It carries out the plan in a fixed order. The order is chosen so that a crash between two writes leaves a state the next pass reads back correctly. For example, the resolver removes an authorization before it writes a failed status, and adds one only after the status is written.
 
@@ -109,6 +111,7 @@ The repository has no envtest suite. Behaviour that needs a real API server is c
 | What the compile key covers | [key.go](../../internal/compilekey/key.go) | Raise the `schema` constant so that no new key equals an old one |
 | Capture rules or results | [decide.go](../../internal/controller/compile/decide.go) | [compile.go](../../internal/agent/compile/compile.go) for what the agent refuses on disk |
 | A cold-start phase, or support for another engine's logs | [engine.go](../../internal/coldstart/engine.go) | [timeline.go](../../internal/coldstart/timeline.go) |
+| What `mwctl explain` says about a phase or a wait | [rules.go](../../internal/explain/rules.go) | The thresholds in [explain.go](../../internal/explain/explain.go), each from the [baseline](../baseline.md) |
 | RBAC, flags or chart values | [charts/modelwarm/templates](../../charts/modelwarm/templates/controller.yaml) | [chart_test.go](../../hack/chartcheck/chart_test.go) |
 
 ## Where the design is argued
