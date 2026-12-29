@@ -268,7 +268,7 @@ kubectl -n team-a delete modelcache qwen      # the cache of step 4, which no po
    kubectl -n team-a get modelcache
    ```
 
-   If some nodes cannot hold both versions, the new cache does not get to `Ready`: it says `NoRoom`, and `status.nodes.noRoom` counts those nodes. See [a node that cannot hold both](#a-node-that-cannot-hold-both-versions).
+   If some nodes cannot hold both versions, the new cache does not get to `Ready`: it says `NoRoom`, and `status.nodes.noRoom` counts those nodes. See [a node that cannot hold both](#a-node-that-cannot-hold-both-versions). To roll several caches on one pool, see [several caches at once](#several-caches-at-once).
 
 3. **Point the workload at the new cache.** In Git, this is the one line of the annotation.
 
@@ -302,6 +302,23 @@ kubectl -n team-a delete modelcache qwen      # the cache of step 4, which no po
    Old pods that are still `Terminating` after the rollout count: they mount the files until they stop. Within seconds of the delete, the old revision leaves each node's `NodeCache` and its ready label, and each node deletes the files once no pod mounts them. A cache in another namespace that resolves to the same revision keeps them there. A pod that still mounts the files keeps reading them, but a new pod that names the deleted cache is refused, so an old pod that is deleted or evicted does not come back. That is the reason for the check. To go back after the delete, create the old cache again: its nodes fetch it again.
 
 The [kind e2e test](../hack/e2e/run.sh) runs these steps in CI, with a Deployment of 2 replicas: no replica stops serving during the rollout and the undo, each ReplicaSet's pods carry one revision, the undo fetches nothing, and the old revision leaves the nodes once its last pod is gone.
+
+### Several caches at once
+
+Roll at most as many caches per pool at once as a node of the pool has free revision slots. A node lists at most 64 revisions, so its free slots are 64 minus the revisions its `NodeCache` lists now, and each new cache also needs room on its disk ([below](#a-node-that-cannot-hold-both-versions)). The node with the fewest free slots sets the number:
+
+```bash
+kubectl get nodecache -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.revisions[*].name}{"\n"}{end}' \
+  | awk '{print $1, 64 - (NF - 1), "free slots"}'
+```
+
+Each new cache fills its pool `spec.rollout.maxConcurrentNodes` nodes at a time and takes a slot on each node it reaches, so a cache that starts later can take the last slots on nodes an earlier one has not reached yet. With more new caches in flight than a node has free slots, every node can fill up before any new cache is on its whole pool. Then no new cache gets to `Ready`, so step 5 never deletes an old one, and nothing moves. Every stuck cache says `Ready=False` with reason `NoRoom`, its `status.nodes` has `ready` equal to `desired`, `fetching` at 0 and `noRoom` above 0, and the pool's nodes list 64 revisions each:
+
+```bash
+kubectl get modelcache -A -o custom-columns='CACHE:.metadata.name,REASON:.status.conditions[?(@.type=="Ready")].reason,READY:.status.nodes.ready,DESIRED:.status.nodes.desired,FETCHING:.status.nodes.fetching,NOROOM:.status.nodes.noRoom'
+```
+
+To get out, delete the new caches you started last, until no more are left in flight than the nodes had free slots. Each delete frees its slots on the nodes it reached, and the others fill their pools. Create the deleted caches again once the first ones are `Ready` and their old caches are gone. Deleting old caches frees slots too, but a new pod of the old version is then refused.
 
 ### A node that cannot hold both versions
 
