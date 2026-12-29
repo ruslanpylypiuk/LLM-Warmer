@@ -1,13 +1,16 @@
 package placement
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
 
+	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -46,8 +49,16 @@ type Reconciler struct {
 	DiskReservePercent int
 	// ImageWarm lists the images of the caches that target a node in its NodeCache, for its agent to pull.
 	ImageWarm bool
-	Now       func() time.Time
+	// Writes is the most writes in flight at once, DefaultWrites when zero.
+	Writes int
+	Now    func() time.Time
 }
+
+// DefaultWrites is how many writes placement keeps in flight by default, from the scale test's sweep (docs/scale.md).
+// More at once finish a reconcile's fixed writes sooner, but while caches fill, a shorter reconcile means more
+// reconciles, each writing a state that changed less, and those writes slow the resolver's, which share the API server.
+// From 16 on, filling 300 nodes took longer than one at a time.
+const DefaultWrites = 4
 
 // nodeChanged passes a Node update only when something Plan reads changed: its labels, taints, cordon, deletion, or
 // whether its kubelet is Ready. The kubelet's heartbeats are dropped.
@@ -76,75 +87,163 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 	var caches v1alpha1.ModelCacheList
 	var revs v1alpha1.ModelRevisionList
 	var ncs v1alpha1.NodeCacheList
+	// The lists share the informer cache's objects rather than copy them, so neither Plan nor the writes below may
+	// change them.
 	for _, l := range []client.ObjectList{&nodes, &caches, &revs, &ncs} {
-		if err := r.Client.List(ctx, l); err != nil {
+		if err := r.Client.List(ctx, l, client.UnsafeDisableDeepCopy); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 	ch := Plan(r.Source, r.DiskReservePercent, r.ImageWarm, nodes.Items, caches.Items, revs.Items, ncs.Items, r.Now())
 
-	logger := log.FromContext(ctx)
-	var errs []error
-	// Labels go before the NodeCache specs, so a node stops advertising a revision before its agent deletes it.
-	for _, l := range ch.Labels {
-		ac := corev1ac.Node(l.Node).WithLabels(l.Labels)
-		if err := r.Client.Apply(ctx, ac, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		logger.Info("set ready labels", "node", l.Node, "labels", slices.Sorted(maps.Keys(l.Labels)))
-	}
-	for _, name := range ch.Untaint {
-		i := slices.IndexFunc(nodes.Items, func(n corev1.Node) bool { return n.Name == name })
-		if err := r.untaint(ctx, &nodes.Items[i]); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		logger.Info("removed warming taint", "node", name)
-	}
-	for _, s := range ch.NodeCaches {
-		if err := r.Client.Apply(ctx, nodeCacheApply(s), client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		names := make([]string, len(s.Revisions))
-		for i, rev := range s.Revisions {
-			names[i] = rev.Name
-		}
-		images := make([]v1alpha1.ImageRef, len(s.Images))
-		for i, im := range s.Images {
-			images[i] = im.Ref
-		}
-		logger.Info("set NodeCache revisions", "node", s.Node, "revisions", names, "images", images)
-	}
-	for _, s := range ch.Statuses {
-		ac, err := statusApply(s)
+	// Every node's writes go before any status, so a cache says Ready only once its nodes' labels are sent.
+	writes := nodeWrites(nodes.Items, ch)
+	errs := r.each(ctx, len(writes), func(i int) error { return r.writeNode(ctx, writes[i]) })
+	errs = append(errs, r.each(ctx, len(ch.Statuses), func(i int) error {
+		ac, err := statusApply(ch.Statuses[i])
 		if err == nil {
 			err = r.Client.Status().Apply(ctx, ac, client.FieldOwner(FieldManager), client.ForceOwnership)
 		}
-		if client.IgnoreNotFound(err) != nil {
-			errs = append(errs, err)
-		}
+		return client.IgnoreNotFound(err)
+	})...)
+	if err := ctx.Err(); err != nil {
+		return ctrl.Result{}, err
 	}
-	if err := errors.Join(errs...); err != nil {
+	if err := joinErrors(errs); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: ch.Recheck}, nil
 }
 
+// each runs f for 0 to n-1, at most r.Writes at once, and returns their errors. It starts none once ctx is done.
+func (r *Reconciler) each(ctx context.Context, n int, f func(int) error) []error {
+	errs := make([]error, n)
+	var g errgroup.Group
+	g.SetLimit(cmp.Or(r.Writes, DefaultWrites))
+	for i := range n {
+		g.Go(func() error {
+			// Checked once a slot is free, which may be after ctx ends.
+			if ctx.Err() == nil {
+				errs[i] = f(i)
+			}
+			return nil
+		})
+	}
+	_ = g.Wait()
+	return errs
+}
+
+// errorsShown is the most errors one reconcile's error lists, so an API server that refuses every write does not make
+// a log line of thousands.
+const errorsShown = 5
+
+func joinErrors(errs []error) error {
+	errs = slices.DeleteFunc(errs, func(err error) bool { return err == nil })
+	if len(errs) > errorsShown {
+		errs = append(errs[:errorsShown], fmt.Errorf("and %d more errors", len(errs)-errorsShown))
+	}
+	return errors.Join(errs...)
+}
+
+// nodeWrite is what one reconcile writes to one node and its NodeCache, in the order writeNode sends it.
+type nodeWrite struct {
+	node *corev1.Node
+	// labels are the ready labels the node should carry, nil when it carries them already.
+	labels  map[string]string
+	untaint bool
+	spec    *NodeCacheSpec
+}
+
+func nodeWrites(nodes []corev1.Node, ch Changes) []*nodeWrite {
+	byName := make(map[string]*nodeWrite, len(nodes))
+	for i := range nodes {
+		byName[nodes[i].Name] = &nodeWrite{node: &nodes[i]}
+	}
+	for _, l := range ch.Labels {
+		byName[l.Node].labels = l.Labels
+	}
+	for _, name := range ch.Untaint {
+		byName[name].untaint = true
+	}
+	for i := range ch.NodeCaches {
+		byName[ch.NodeCaches[i].Node].spec = &ch.NodeCaches[i]
+	}
+	var out []*nodeWrite
+	for _, w := range byName {
+		if w.labels != nil || w.untaint || w.spec != nil {
+			out = append(out, w)
+		}
+	}
+	slices.SortFunc(out, func(a, b *nodeWrite) int { return cmp.Compare(a.node.Name, b.node.Name) })
+	return out
+}
+
+// writeNode sends a node's labels, then removes its warming taint, then applies its NodeCache spec. Labels go before
+// the spec, so a node stops advertising a revision before its agent deletes it. If the labels fail and the spec drops a
+// revision the node still advertises, the spec waits for the next run, and with it the agent's delete.
+func (r *Reconciler) writeNode(ctx context.Context, w *nodeWrite) error {
+	logger := log.FromContext(ctx)
+	name, spec := w.node.Name, w.spec
+	var errs []error
+	if w.labels != nil {
+		ac := corev1ac.Node(name).WithLabels(w.labels)
+		if err := r.Client.Apply(ctx, ac, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+			if spec != nil && dropsAdvertised(*spec, w.node.Labels) {
+				spec = nil
+			}
+			errs = append(errs, err)
+		} else {
+			logger.Info("set ready labels", "node", name, "labels", slices.Sorted(maps.Keys(w.labels)))
+		}
+	}
+	if w.untaint {
+		if err := r.untaint(ctx, name, w.node.Spec.Taints); err != nil {
+			errs = append(errs, err)
+		} else {
+			logger.Info("removed warming taint", "node", name)
+		}
+	}
+	if s := spec; s != nil {
+		if err := r.Client.Apply(ctx, nodeCacheApply(*s), client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+			errs = append(errs, err)
+		} else {
+			names := make([]string, len(s.Revisions))
+			for i, rev := range s.Revisions {
+				names[i] = rev.Name
+			}
+			images := make([]v1alpha1.ImageRef, len(s.Images))
+			for i, im := range s.Images {
+				images[i] = im.Ref
+			}
+			logger.Info("set NodeCache revisions", "node", name, "revisions", names, "images", images)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// dropsAdvertised says s leaves out a revision that labels, a node's, still advertise as ready.
+func dropsAdvertised(s NodeCacheSpec, labels map[string]string) bool {
+	for k := range ownLabels(labels) {
+		if !slices.ContainsFunc(s.Revisions, func(r v1alpha1.NodeRevision) bool { return LabelPrefix+r.Name == k }) {
+			return true
+		}
+	}
+	return false
+}
+
 // untaint removes the warming taint. Taints are an atomic list, which server-side apply cannot edit one entry of,
 // so this is a JSON patch that first tests the list is still the one Plan saw. If it changed, the patch fails and
-// the next run decides again.
-func (r *Reconciler) untaint(ctx context.Context, n *corev1.Node) error {
-	keep := slices.DeleteFunc(slices.Clone(n.Spec.Taints), isWarming)
+// the next run decides again. The patch goes through a Node of its own, since the client writes the response into it.
+func (r *Reconciler) untaint(ctx context.Context, node string, taints []corev1.Taint) error {
+	keep := slices.DeleteFunc(slices.Clone(taints), isWarming)
 	patch, err := json.Marshal([]map[string]any{
-		{"op": "test", "path": "/spec/taints", "value": n.Spec.Taints},
+		{"op": "test", "path": "/spec/taints", "value": taints},
 		{"op": "replace", "path": "/spec/taints", "value": keep},
 	})
 	if err != nil {
 		return err
 	}
-	return r.Client.Patch(ctx, n, client.RawPatch(types.JSONPatchType, patch))
+	return r.Client.Patch(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node}}, client.RawPatch(types.JSONPatchType, patch))
 }
 
 func nodeCacheApply(s NodeCacheSpec) runtime.ApplyConfiguration {

@@ -2,7 +2,9 @@ package mirror
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,6 +36,9 @@ type env struct {
 	c   client.Client
 	r   *Reconciler
 	now time.Time
+	// secretDeletes counts the Secret deletes sent, found or not, by namespace. mu guards it.
+	mu            sync.Mutex
+	secretDeletes map[string]int
 }
 
 func newEnv(t *testing.T, objs ...client.Object) *env {
@@ -52,9 +57,17 @@ func newEnvWith(t *testing.T, cfg Config, objs ...client.Object) *env {
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, ctx: context.Background(), now: t0}
+	e := &env{t: t, ctx: context.Background(), now: t0, secretDeletes: map[string]int{}}
 	e.c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
-		WithStatusSubresource(&v1alpha1.ModelRevision{}, &batchv1.Job{}).Build()
+		WithStatusSubresource(&v1alpha1.ModelRevision{}, &batchv1.Job{}).
+		WithInterceptorFuncs(interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if _, ok := obj.(*corev1.Secret); ok {
+				e.mu.Lock()
+				e.secretDeletes[obj.GetNamespace()]++
+				e.mu.Unlock()
+			}
+			return c.Delete(ctx, obj, opts...)
+		}}).Build()
 	e.r = &Reconciler{Client: e.c, APIReader: e.c, Config: cfg, Now: func() time.Time { return e.now }}
 	return e
 }
@@ -269,6 +282,93 @@ func TestDirectModeKeepsTheTokenForNodes(t *testing.T) {
 	}
 	if o := e.revision().Status.Origin; o == nil || o.CredentialsSecret != "" {
 		t.Errorf("status.origin = %+v, want set with no Secret", o)
+	}
+}
+
+// A pass deletes the other mode's token copy only the first time this process sees the revision: a public revision's
+// passes sent one delete each before. A restart, which a mode switch is, and a revision made again under its name each
+// delete it once more, so a copy left by the other mode goes.
+func TestStaleCopyIsDeletedOncePerProcess(t *testing.T) {
+	cfg := Config{Namespace: ns, NodeNamespace: nodeNs}
+	e := newEnvWith(t, cfg, newRevision("team-a"), staleCopy(ns))
+	for range 3 {
+		e.reconcile()
+	}
+	if e.tokenSecret(ns) != nil || e.secretDeletes[ns] != 1 {
+		t.Errorf("after 3 passes, copy in %s %v and %d deletes there, want it gone with 1", ns, e.tokenSecret(ns), e.secretDeletes[ns])
+	}
+
+	// A copy the other mode left after this process swept, as an older leader that had not stopped could, stays until
+	// the restart.
+	if err := e.c.Create(e.ctx, staleCopy(ns)); err != nil {
+		t.Fatal(err)
+	}
+	e.reconcile()
+	if e.tokenSecret(ns) == nil {
+		t.Fatal("the process swept the revision twice")
+	}
+	e.r = &Reconciler{Client: e.c, APIReader: e.c, Config: cfg, Now: e.r.Now}
+	e.reconcile()
+	if e.tokenSecret(ns) != nil {
+		t.Error("the stale copy is still there after a restart")
+	}
+
+	rev := e.revision()
+	if err := e.c.Delete(e.ctx, rev); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.r.Reconcile(e.ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: revName}}); err != nil {
+		t.Fatal(err)
+	}
+	again := newRevision("team-a")
+	again.UID = "rev-uid-2"
+	if err := e.c.Create(e.ctx, again); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.c.Create(e.ctx, staleCopy(ns)); err != nil {
+		t.Fatal(err)
+	}
+	e.reconcile()
+	if e.tokenSecret(ns) != nil {
+		t.Error("the stale copy of a revision made again under its name is still there")
+	}
+}
+
+// Revisions of one gated repo reconciled at once each get their own token copy, from the one cache, and their own
+// status, and each sweeps the other mode's namespace once.
+func TestRevisionsReconcileAtOnce(t *testing.T) {
+	objs := []client.Object{tokenCache(), tokenIn("team-a", "hf_good")}
+	var names []string
+	for i := range 8 {
+		rev := newRevision("team-a")
+		rev.Name, rev.UID = fmt.Sprintf("%s-%d", revName, i), types.UID(fmt.Sprintf("rev-uid-%d", i))
+		names = append(names, rev.Name)
+		objs = append(objs, rev)
+	}
+	e := newEnvWith(t, Config{Namespace: ns, NodeNamespace: nodeNs}, objs...)
+	errs := make([]error, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Go(func() {
+			_, errs[i] = e.r.Reconcile(e.ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: name}})
+		})
+	}
+	wg.Wait()
+	for i, name := range names {
+		if errs[i] != nil {
+			t.Errorf("%s: %v", name, errs[i])
+		}
+		var s corev1.Secret
+		if err := e.c.Get(e.ctx, types.NamespacedName{Namespace: nodeNs, Name: TokenSecretName(name)}, &s); err != nil || string(s.Data[TokenKey]) != "hf_good" {
+			t.Errorf("%s: token copy %v, %v; want hf_good", name, s.Data, err)
+		}
+		var rev v1alpha1.ModelRevision
+		if err := e.c.Get(e.ctx, types.NamespacedName{Name: name}, &rev); err != nil || rev.Status.Origin == nil || rev.Status.Origin.CredentialsSecret != TokenSecretName(name) {
+			t.Errorf("%s: status.origin %+v, %v; want it to name its own copy", name, rev.Status.Origin, err)
+		}
+	}
+	if e.secretDeletes[ns] != len(names) {
+		t.Errorf("%d deletes in %s, want one a revision", e.secretDeletes[ns], ns)
 	}
 }
 

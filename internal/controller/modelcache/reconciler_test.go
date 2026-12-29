@@ -46,10 +46,12 @@ type hub struct {
 	*httptest.Server
 	mu       sync.Mutex
 	branches map[string]string // "repo@branch" -> commit
+	// resolves counts the revision API's requests by repo.
+	resolves map[string]int
 }
 
 func newHub(t *testing.T) *hub {
-	h := &hub{branches: map[string]string{
+	h := &hub{resolves: map[string]int{}, branches: map[string]string{
 		qwen + "@main":      qwenCommit,
 		gatedRepo + "@main": "d04e592bb4f6aa9cfee91e2e20afa771667e1d4b",
 	}}
@@ -70,6 +72,7 @@ func (h *hub) serve(w http.ResponseWriter, r *http.Request) {
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/models/"); ok {
 		parts := strings.SplitN(rest, "/", 4) // owner, name, "revision", rev
 		repo, rev := parts[0]+"/"+parts[1], parts[3]
+		h.resolves[repo]++
 		if repo == busyRepo {
 			w.Header().Set("Retry-After", "7")
 			http.Error(w, "rate limited", http.StatusTooManyRequests)
@@ -404,6 +407,78 @@ func TestRateLimitRequeuesAfterRetryAfter(t *testing.T) {
 	}
 	if n := len(e.revisions()); n != 0 {
 		t.Errorf("%d revisions, want none", n)
+	}
+}
+
+// The delay a 429 asks for holds every resolve with the same token, here none, so caches that resolve at once send the
+// origin nothing more until it ends. A cache with a token of its own does not wait.
+func TestRateLimitHoldsItsToken(t *testing.T) {
+	e := newEnv(t)
+	e.apply(newCache("team-a", "busy", busyRepo, ""), newCache("team-b", "qwen", qwen, ""),
+		tokenSecret("team-c", goodToken), newCache("team-c", "llama", gatedRepo, "hf-token"))
+	if res, err := e.reconcile("team-a", "busy"); err != nil || res.RequeueAfter != 7*time.Second {
+		t.Fatalf("busy: %+v, %v; want a requeue after 7s", res, err)
+	}
+	e.now = e.now.Add(2 * time.Second)
+	e.mustReconcile("team-c", "llama")
+	if cond := resolved(t, e.cache("team-c", "llama")); cond.Status != metav1.ConditionTrue {
+		t.Errorf("llama, with a token of its own, during the hold: Resolved %s/%s, want True", cond.Status, cond.Reason)
+	}
+	res, err := e.reconcile("team-b", "qwen")
+	if err != nil || res.RequeueAfter != 5*time.Second {
+		t.Errorf("qwen during the hold: %+v, %v; want a requeue after the 5s left", res, err)
+	}
+	if cond := resolved(t, e.cache("team-b", "qwen")); cond.Reason != ReasonRateLimited || e.hub.resolves[qwen] != 0 {
+		t.Errorf("qwen during the hold: Resolved %s, %d requests to the origin; want RateLimited and none", cond.Reason, e.hub.resolves[qwen])
+	}
+	e.now = e.now.Add(5 * time.Second)
+	e.mustReconcile("team-b", "qwen")
+	if cond := resolved(t, e.cache("team-b", "qwen")); cond.Status != metav1.ConditionTrue {
+		t.Errorf("qwen after the hold: Resolved %s/%s, want True", cond.Status, cond.Reason)
+	}
+}
+
+// Caches in many namespaces that resolve to one revision at once create it once and authorize every namespace.
+func TestCachesResolveAtOnce(t *testing.T) {
+	e := newEnv(t)
+	var namespaces []string
+	for i := range 8 {
+		ns := fmt.Sprintf("team-%d", i)
+		namespaces = append(namespaces, ns)
+		e.apply(newCache(ns, "qwen", qwen, ""))
+	}
+	// As the workqueue does, a cache whose pass failed runs again.
+	pending := slices.Clone(namespaces)
+	for round := 0; len(pending) > 0; round++ {
+		if round == 3 {
+			t.Fatalf("caches %v still fail after 3 rounds", pending)
+		}
+		errs := make([]error, len(pending))
+		var wg sync.WaitGroup
+		for i, ns := range pending {
+			wg.Go(func() { _, errs[i] = e.reconcile(ns, "qwen") })
+		}
+		wg.Wait()
+		var again []string
+		for i, err := range errs {
+			if err != nil {
+				t.Logf("round %d, %s: %v", round, pending[i], err)
+				again = append(again, pending[i])
+			}
+		}
+		pending = again
+	}
+	revs := e.revisions()
+	if len(revs) != 1 {
+		t.Fatalf("%d revisions, want 1", len(revs))
+	}
+	if got := revs[0].Status.AuthorizedNamespaces; !slices.Equal(got, namespaces) {
+		t.Errorf("authorizedNamespaces %v, want %v", got, namespaces)
+	}
+	for _, ns := range namespaces {
+		if c := e.cache(ns, "qwen"); c.Status.ResolvedRevision != revs[0].Name || resolved(t, c).Status != metav1.ConditionTrue {
+			t.Errorf("%s: resolved to %q, Resolved %s; want %s and True", ns, c.Status.ResolvedRevision, resolved(t, c).Status, revs[0].Name)
+		}
 	}
 }
 

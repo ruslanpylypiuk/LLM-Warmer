@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -15,6 +16,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -33,10 +35,21 @@ type Reconciler struct {
 	APIReader client.Reader
 	Config    Config
 	Now       func() time.Time
+
+	// swept is, by revision name, the UID of each revision whose token copy in the other mode's namespace this process
+	// has deleted. Nothing writes a copy there while the process runs, so once is enough, and after a restart, which
+	// a mode switch is, each revision's first pass deletes it again.
+	mu    sync.Mutex
+	swept map[string]types.UID
 }
 
+// Workers is how many revisions the reconciler works on at once. Each pass reads and writes only its own revision, its
+// Job and its token copies. It reads the caches and their token Secrets, and never the origin, which only Jobs read.
+const Workers = 4
+
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	b := ctrl.NewControllerManagedBy(mgr).Named("mirror").For(&v1alpha1.ModelRevision{})
+	b := ctrl.NewControllerManagedBy(mgr).Named("mirror").For(&v1alpha1.ModelRevision{}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: Workers})
 	if r.Config.Mirroring() {
 		b = b.Owns(&batchv1.Job{})
 	} else {
@@ -77,6 +90,9 @@ func (r *Reconciler) revisionsOf(ctx context.Context, o client.Object) []reconci
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var rev v1alpha1.ModelRevision
 	if err := r.Client.Get(ctx, req.NamespacedName, &rev); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.forget(req.Name)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !rev.DeletionTimestamp.IsZero() {
@@ -142,8 +158,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
-	if err := r.deleteToken(ctx, stale, rev.Name); err != nil {
-		return ctrl.Result{}, err
+	if !r.sweptFor(&rev) {
+		if err := r.deleteToken(ctx, stale, rev.Name); err != nil {
+			return ctrl.Result{}, err
+		}
+		r.sweep(&rev)
 	}
 	if !equality.Semantic.DeepEqual(rev.Status, p.status) {
 		// Only this reconciler writes mirror and conditions, so a merge patch of them cannot drop another
@@ -158,6 +177,27 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, p.err
 	}
 	return ctrl.Result{RequeueAfter: p.requeueAfter}, nil
+}
+
+func (r *Reconciler) sweptFor(rev *v1alpha1.ModelRevision) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.swept[rev.Name] == rev.UID
+}
+
+func (r *Reconciler) sweep(rev *v1alpha1.ModelRevision) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.swept == nil {
+		r.swept = map[string]types.UID{}
+	}
+	r.swept[rev.Name] = rev.UID
+}
+
+func (r *Reconciler) forget(rev string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.swept, rev)
 }
 
 func (r *Reconciler) deleteToken(ctx context.Context, namespace, rev string) error {
