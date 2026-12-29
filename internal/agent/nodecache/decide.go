@@ -32,6 +32,12 @@ const (
 	progressInterval = 5 * time.Second
 	// idleInterval is how often free space and residentBytes are refreshed when nothing else happens.
 	idleInterval = 30 * time.Second
+	// driftInterval is the longest a small change of only those two goes unwritten. Unrelated writes to the disk and
+	// the page cache change them all the time, and at 1000 nodes a write each per idleInterval is 33 a second.
+	driftInterval = 10 * time.Minute
+	// A small change is under driftPercent of the disk or the revision, and under driftBytes.
+	driftPercent = 1
+	driftBytes   = 1 << 30
 	retryBase    = 10 * time.Second
 	retryMax     = 5 * time.Minute
 
@@ -320,7 +326,7 @@ func decide(o observed) plan {
 	if running {
 		requeue = min(requeue, progressInterval)
 	}
-	if !equality.Semantic.DeepEqual(o.prev, p.status) {
+	if !equality.Semantic.DeepEqual(o.prev, p.status) && (o.now.Sub(o.lastWrite) >= driftInterval || !onlyDrifted(o.prev, p.status)) {
 		// A new answer goes out at once, as a pod waits at its readiness gate for it, and so does a pull's phase,
 		// which placement's warming taint waits for.
 		pulled := !equality.Semantic.DeepEqual(o.prev.Images, images)
@@ -332,6 +338,24 @@ func decide(o observed) plan {
 	}
 	p.requeueAfter = requeue
 	return p
+}
+
+// onlyDrifted says next differs from prev, the last written status, in nothing but a small change of free space or of
+// resident bytes. Slow drift adds up against prev, so it is written once it is no longer small.
+func onlyDrifted(prev, next v1alpha1.NodeCacheStatus) bool {
+	small := func(a, b, of int64) bool { return max(a-b, b-a) < min(of/100*driftPercent, driftBytes) }
+	if small(prev.FreeBytes, next.FreeBytes, next.CapacityBytes) {
+		next.FreeBytes = prev.FreeBytes
+	}
+	if len(prev.Revisions) == len(next.Revisions) {
+		next.Revisions = slices.Clone(next.Revisions)
+		for i, was := range prev.Revisions {
+			if st := &next.Revisions[i]; small(was.ResidentBytes, st.ResidentBytes, st.Bytes) {
+				st.ResidentBytes = was.ResidentBytes
+			}
+		}
+	}
+	return equality.Semantic.DeepEqual(prev, next)
 }
 
 // decideCaptures returns the answer to each request in the spec, and whether one is new. An answer never changes, so
