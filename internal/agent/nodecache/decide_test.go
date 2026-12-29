@@ -268,6 +268,64 @@ func TestDecide(t *testing.T) {
 	}
 }
 
+// Unrelated writes move the free space and the page cache all the time. A small move alone is not worth a write to the
+// API server from every node, but it is written in the end, and it never holds back any other change.
+func TestDecideSmallDrift(t *testing.T) {
+	const gib = 1 << 30
+	rev, m := testRevision(t, "ready", true, 100_000)
+	name := revName(t, "ready")
+	base := observed{spec: []v1alpha1.NodeRevision{{Name: "ready", Source: v1alpha1.SourceMirror}},
+		revisions: map[string]*v1alpha1.ModelRevision{"ready": rev}, mirrorProbed: true,
+		disk:     []store.Revision{{Name: name, Manifest: m.Digest(), Bytes: m.Size(), VerifiedAt: t0.Add(-time.Hour)}},
+		resident: map[manifest.RevisionName]int64{name: 50_000}, capacity: 1000 * gib, free: 500 * gib, now: t0}
+	base.prev = decide(base).status
+	if got := phases(base.prev); !slices.Equal(got, []string{"ready=Ready"}) {
+		t.Fatalf("phases %v, want ready=Ready", got)
+	}
+	for _, tc := range []struct {
+		name     string
+		free     int64
+		capacity int64
+		resident int64
+		inUse    int32
+		since    time.Duration
+		want     bool
+	}{
+		{name: "nothing changed", since: time.Hour},
+		{name: "free space under 1 GiB down", free: -gib + 1, since: time.Minute},
+		{name: "free space under 1 GiB up", free: gib - 1, since: time.Minute},
+		{name: "free space 1 GiB down", free: -gib, since: time.Minute, want: true},
+		{name: "free space 1% of a small disk", free: -gib / 2, capacity: -950 * gib, since: time.Minute, want: true},
+		{name: "resident bytes under 1% of the revision", resident: -999, since: time.Minute},
+		{name: "resident bytes 1% of the revision", resident: -1000, since: time.Minute, want: true},
+		{name: "a small change after 10 minutes", free: 1, since: driftInterval, want: true},
+		{name: "a small change just before 10 minutes", free: 1, resident: 1, since: driftInterval - time.Second},
+		{name: "a small change with a new mount", free: 1, inUse: 1, since: time.Second, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := base
+			o.free += tc.free
+			if tc.capacity != 0 {
+				o.capacity += tc.capacity
+				o.prev.CapacityBytes = o.capacity
+			}
+			o.resident = map[manifest.RevisionName]int64{name: 50_000 + tc.resident}
+			o.inUse = map[manifest.RevisionName]int32{name: tc.inUse}
+			o.lastWrite = o.now.Add(-tc.since)
+			p := decide(o)
+			if p.writeStatus != tc.want {
+				t.Errorf("writeStatus %v, want %v", p.writeStatus, tc.want)
+			}
+			if p.status.FreeBytes != o.free || p.status.Revisions[0].ResidentBytes != o.resident[name] {
+				t.Errorf("status has %d free and %d resident, want the exact %d and %d", p.status.FreeBytes, p.status.Revisions[0].ResidentBytes, o.free, o.resident[name])
+			}
+			if p.requeueAfter > idleInterval {
+				t.Errorf("requeue after %s, want at most %s", p.requeueAfter, idleInterval)
+			}
+		})
+	}
+}
+
 func TestBackoff(t *testing.T) {
 	for failures, want := range map[int]time.Duration{1: 10 * time.Second, 2: 20 * time.Second, 5: 160 * time.Second, 6: retryMax, 40: retryMax} {
 		if got := backoff(failures); got != want {
