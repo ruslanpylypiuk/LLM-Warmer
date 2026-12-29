@@ -610,12 +610,14 @@ func TestReconcileWritesInParallel(t *testing.T) {
 	var mu sync.Mutex
 	inflight, most := 0, 0
 	full := make(chan struct{})
+	// The writes in flight can fall below the limit and reach it again.
+	reached := sync.OnceFunc(func() { close(full) })
 	e.write = func(string) error {
 		mu.Lock()
 		inflight++
 		most = max(most, inflight)
-		if inflight == limit && most == limit {
-			close(full)
+		if inflight == limit {
+			reached()
 		}
 		mu.Unlock()
 		// Waits until limit writes are in flight. One at a time, each would wait the whole timeout.
