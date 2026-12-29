@@ -54,10 +54,11 @@ type Reconciler struct {
 	Now    func() time.Time
 }
 
-// DefaultWrites is how many writes placement keeps in flight by default. Each reconcile writes up to a few per node, and
-// one at a time they took most of a rollout at 1000 nodes. There is no client-side rate limit: the API server's
-// priority and fairness queues the controller's requests apart from the agents'.
-const DefaultWrites = 16
+// DefaultWrites is how many writes placement keeps in flight by default, from the scale test's sweep (docs/scale.md).
+// More at once finish a reconcile's fixed writes sooner, but while caches fill, a shorter reconcile means more
+// reconciles, each writing a state that changed less, and those writes slow the resolver's, which share the API server.
+// From 16 on, filling 300 nodes took longer than one at a time.
+const DefaultWrites = 4
 
 // nodeChanged passes a Node update only when something Plan reads changed: its labels, taints, cordon, deletion, or
 // whether its kubelet is Ready. The kubelet's heartbeats are dropped.
