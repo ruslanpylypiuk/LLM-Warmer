@@ -136,10 +136,10 @@ func UsesModel(pod *corev1.Pod) bool {
 	return pod.Annotations[v1alpha1.CacheAnnotation] != "" || revisionOf(pod) != ""
 }
 
-func modelVolume(pod *corev1.Pod) *corev1.CSIVolumeSource {
-	for _, vol := range pod.Spec.Volumes {
+func modelVolume(pod *corev1.Pod) *corev1.Volume {
+	for i, vol := range pod.Spec.Volumes {
 		if c := vol.CSI; c != nil && c.Driver == v1alpha1.CSIDriver && ptr.Deref(c.ReadOnly, false) {
-			return c
+			return &pod.Spec.Volumes[i]
 		}
 	}
 	return nil
@@ -150,7 +150,7 @@ func revisionOf(pod *corev1.Pod) string {
 		return r
 	}
 	if c := modelVolume(pod); c != nil {
-		return c.VolumeAttributes[v1alpha1.CSIRevisionAttribute]
+		return c.CSI.VolumeAttributes[v1alpha1.CSIRevisionAttribute]
 	}
 	return ""
 }

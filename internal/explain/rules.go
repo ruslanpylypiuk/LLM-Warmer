@@ -18,6 +18,9 @@ import (
 // WarmingTaint is the startup taint placement removes once a node holds its caches' models (api.md, The warming taint).
 const WarmingTaint = "modelwarm.io/warming"
 
+// maxImages is the most images a ModelCache lists (spec.images, MaxItems).
+const maxImages = 2
+
 const eventsKept = "the API server keeps events for an hour"
 
 // The rules for a pod that is Ready, one per phase of its timeline.
@@ -522,7 +525,16 @@ func (v *view) imageAdvice(container string) (why string, evidence []string, nex
 		}
 	case ref != "" && !listed:
 		why += fmt.Sprintf("; ModelCache %s lists other images than this container's %s", mc.Name, ref)
-		next = v.patchCache("images", fmt.Sprintf("[%q]", ref)) + " (quickstart 12)"
+		if len(mc.Spec.Images) >= maxImages {
+			next = fmt.Sprintf("the cache lists %d images, the most it can: put this one in the place of one it no longer needs (quickstart 12)", maxImages)
+			break
+		}
+		// The patch replaces the list, so it names the images already there.
+		var refs []string
+		for _, r := range mc.Spec.Images {
+			refs = append(refs, fmt.Sprintf("%q", r))
+		}
+		next = v.patchCache("images", "["+strings.Join(append(refs, fmt.Sprintf("%q", ref)), ",")+"]") + " (quickstart 12)"
 	default:
 		st := v.imageStatus(node, ref)
 		if st == nil {
@@ -613,7 +625,7 @@ func (v *view) mountCause(msg string, stuck bool) (why string, evidence []string
 			why += "; unknown why"
 			next = "kubectl -n " + v.Pod.Namespace + " describe modelcache " + mc.Name
 		}
-	case strings.Contains(msg, "is not complete on node"), strings.Contains(msg, "DeadlineExceeded"):
+	case strings.Contains(msg, "is not complete on node"), strings.Contains(msg, "DeadlineExceeded") && v.namesModelVolume(msg):
 		why = fmt.Sprintf("the mount waits for node %s to fetch revision %s", node, rev)
 		if !stuck {
 			why = fmt.Sprintf("the mount waited for node %s to fetch revision %s", node, rev)
@@ -660,6 +672,12 @@ func (v *view) mountCause(msg string, stuck bool) (why string, evidence []string
 		next = "kubectl -n " + v.Pod.Namespace + " describe pod " + v.Pod.Name
 	}
 	return why, evidence, next
+}
+
+// namesModelVolume reports whether a FailedMount message is about the pod's model, and not another of its volumes.
+func (v *view) namesModelVolume(msg string) bool {
+	vol := modelVolume(&v.Pod)
+	return vol != nil && strings.Contains(msg, fmt.Sprintf("volume %q", vol.Name))
 }
 
 // modelBytes is the size of the pod's model, or 0 when it is not known.

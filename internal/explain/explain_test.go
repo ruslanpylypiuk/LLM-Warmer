@@ -280,6 +280,20 @@ func TestReadyPods(t *testing.T) {
 			return Facts{Pod: p, Timeline: tl, Cache: cache()}
 		}, want{phase: "image-pull", why: "lists no images", next: `"spec":{"images":["` + pullDigest + `"]}`}},
 
+		{"an image pull of a cache that lists another image", func() Facts {
+			p, tl := ready(modelPod(), with(warmStart, coldstart.PhaseImagePull, 251))
+			p.Status.ContainerStatuses[0].ImageID = pullDigest
+			return Facts{Pod: p, Timeline: tl, Cache: cache(func(mc *v1alpha1.ModelCache) { mc.Spec.Images = []v1alpha1.ImageRef{"sidecar@sha256:aa"} })}
+		}, want{phase: "image-pull", why: "lists other images", next: `"spec":{"images":["sidecar@sha256:aa","` + pullDigest + `"]}`}},
+
+		{"an image pull of a cache whose image list is full", func() Facts {
+			p, tl := ready(modelPod(), with(warmStart, coldstart.PhaseImagePull, 251))
+			p.Status.ContainerStatuses[0].ImageID = pullDigest
+			return Facts{Pod: p, Timeline: tl, Cache: cache(func(mc *v1alpha1.ModelCache) {
+				mc.Spec.Images = []v1alpha1.ImageRef{"sidecar@sha256:aa", "sidecar@sha256:bb"}
+			})}
+		}, want{phase: "image-pull", why: "lists other images", next: "the most it can"}},
+
 		{"an image pull with image warming off", func() Facts {
 			p, tl := ready(modelPod(), with(warmStart, coldstart.PhaseImagePull, 251))
 			return Facts{Pod: p, Timeline: tl, Cache: cache(func(mc *v1alpha1.ModelCache) {
@@ -415,6 +429,7 @@ func TestPodsThatAreNotReady(t *testing.T) {
 	}
 	notPlaced := event("FailedMount", "MountVolume.SetUp failed for volume \"modelwarm-model\" : rpc error: code = FailedPrecondition desc = "+
 		"revision "+rev+" is not placed on node gpu1: see the ModelCache's status", 590)
+	otherVolume := event("FailedMount", "MountVolume.SetUp failed for volume \"data\" : rpc error: code = DeadlineExceeded desc = context deadline exceeded", 590)
 	notComplete := event("FailedMount", "MountVolume.SetUp failed for volume \"modelwarm-model\" : rpc error: code = DeadlineExceeded desc = context deadline exceeded", 590)
 	for _, tc := range []struct {
 		name  string
@@ -472,6 +487,12 @@ func TestPodsThatAreNotReady(t *testing.T) {
 				mc.Status.Conditions = append(mc.Status.Conditions, metav1.Condition{Type: "Resolved", Status: metav1.ConditionFalse, Reason: "Unauthorized", Message: "401"})
 			})},
 			want{phase: "pod-setup", why: "Unauthorized", next: "describe modelcache qwen"}},
+
+		{"another volume that times out, without ModelWarm", Facts{Pod: creating(plainPod()), Events: []corev1.Event{otherVolume}},
+			want{phase: "pod-setup", why: "a volume did not mount", next: "describe pod vllm-0"}},
+
+		{"another volume that times out, beside a model", Facts{Pod: creating(modelPod()), Events: []corev1.Event{otherVolume}, Cache: cache()},
+			want{phase: "pod-setup", why: "a volume did not mount", next: "describe pod vllm-0"}},
 
 		{"a mount that failed before the pull is over", Facts{Pod: creating(plainPod()), Events: []corev1.Event{
 			event("FailedMount", "MountVolume.SetUp failed for volume \"cfg\" : configmap \"cfg\" not found", 10),
