@@ -410,15 +410,20 @@ func TestRateLimitRequeuesAfterRetryAfter(t *testing.T) {
 	}
 }
 
-// The delay a 429 asks for holds every resolve, so caches that resolve at once send the origin nothing more until it
-// ends.
-func TestRateLimitHoldsEveryResolve(t *testing.T) {
+// The delay a 429 asks for holds every resolve with the same token, here none, so caches that resolve at once send the
+// origin nothing more until it ends. A cache with a token of its own does not wait.
+func TestRateLimitHoldsItsToken(t *testing.T) {
 	e := newEnv(t)
-	e.apply(newCache("team-a", "busy", busyRepo, ""), newCache("team-b", "qwen", qwen, ""))
+	e.apply(newCache("team-a", "busy", busyRepo, ""), newCache("team-b", "qwen", qwen, ""),
+		tokenSecret("team-c", goodToken), newCache("team-c", "llama", gatedRepo, "hf-token"))
 	if res, err := e.reconcile("team-a", "busy"); err != nil || res.RequeueAfter != 7*time.Second {
 		t.Fatalf("busy: %+v, %v; want a requeue after 7s", res, err)
 	}
 	e.now = e.now.Add(2 * time.Second)
+	e.mustReconcile("team-c", "llama")
+	if cond := resolved(t, e.cache("team-c", "llama")); cond.Status != metav1.ConditionTrue {
+		t.Errorf("llama, with a token of its own, during the hold: Resolved %s/%s, want True", cond.Status, cond.Reason)
+	}
 	res, err := e.reconcile("team-b", "qwen")
 	if err != nil || res.RequeueAfter != 5*time.Second {
 		t.Errorf("qwen during the hold: %+v, %v; want a requeue after the 5s left", res, err)

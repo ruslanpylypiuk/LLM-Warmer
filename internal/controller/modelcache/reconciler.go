@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -62,10 +63,11 @@ type Reconciler struct {
 	HF  hf.Client
 	Now func() time.Time
 
-	// hold is when the origin's last requested delay ends. Until then no resolve asks it anything, so the Workers that
-	// run at once send no more requests into a rate limit than one would.
-	mu   sync.Mutex
-	hold time.Time
+	// holds is, by token, when the delay the origin last asked for ends; the empty token is every cache without one. The
+	// origin limits each token apart. Until then no resolve with that token asks it anything, so the Workers that run at
+	// once send no more requests into a rate limit than one would, and no namespace waits for another's token.
+	mu    sync.Mutex
+	holds map[string]time.Time
 }
 
 // Workers is how many caches resolve at once. Each resolve reads its own cache and token, and writes its own cache's
@@ -202,8 +204,8 @@ func (r *Reconciler) resolve(ctx context.Context, c *v1alpha1.ModelCache) resolu
 	if err != nil {
 		return resolution{err: err}
 	}
-	if wait := r.held(); wait > 0 {
-		return resolution{err: &source.RetryableError{Err: errors.New("hf: not asked, as the origin asked another resolve to wait"), After: wait}}
+	if wait := r.held(token); wait > 0 {
+		return resolution{err: &source.RetryableError{Err: errors.New("hf: not asked yet: the origin asked the last resolve with this token to wait"), After: wait}}
 	}
 	hc := r.HF
 	hc.Token = token
@@ -211,23 +213,28 @@ func (r *Reconciler) resolve(ctx context.Context, c *v1alpha1.ModelCache) resolu
 	commit, m, err := hc.Resolve(ctx, src.Repo, ref(c), src.Include)
 	var retry *source.RetryableError
 	if errors.As(err, &retry) && retry.After > 0 {
-		r.holdFor(retry.After)
+		r.holdFor(token, retry.After)
 	}
 	return resolution{commit: commit, manifest: m, err: err}
 }
 
-// held is how long the origin's last requested delay still runs.
-func (r *Reconciler) held() time.Duration {
+// held is how long the delay the origin last asked of token still runs.
+func (r *Reconciler) held(token string) time.Duration {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.hold.Sub(r.Now())
+	return r.holds[token].Sub(r.Now())
 }
 
-func (r *Reconciler) holdFor(d time.Duration) {
+func (r *Reconciler) holdFor(token string, d time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if until := r.Now().Add(d); until.After(r.hold) {
-		r.hold = until
+	now := r.Now()
+	maps.DeleteFunc(r.holds, func(_ string, until time.Time) bool { return !until.After(now) })
+	if r.holds == nil {
+		r.holds = map[string]time.Time{}
+	}
+	if until := now.Add(d); until.After(r.holds[token]) {
+		r.holds[token] = until
 	}
 }
 
