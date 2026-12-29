@@ -77,6 +77,13 @@ func readyPod() *corev1.Pod {
 func cluster(t *testing.T) *apiServer {
 	t.Helper()
 	api := &apiServer{}
+	serve(t, api)
+	return api
+}
+
+// serve starts api and points $KUBECONFIG at it, with team-a as the context's namespace.
+func serve(t *testing.T, api http.Handler) {
+	t.Helper()
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
 	kubeconfig := filepath.Join(t.TempDir(), "config")
@@ -91,7 +98,6 @@ current-context: test
 		t.Fatal(err)
 	}
 	t.Setenv("KUBECONFIG", kubeconfig)
-	return api
 }
 
 func phases(tl coldstart.Timeline) map[coldstart.Phase]time.Duration {

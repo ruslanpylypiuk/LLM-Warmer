@@ -10,6 +10,7 @@ var version = "dev"
 
 const usage = `usage:
   mwctl coldstart [-n namespace] [--container c] [--engine auto|vllm|none] [-o table|json] pod/<name>
+  mwctl explain [-n namespace] [--container c] [--engine auto|vllm|none] [-o text|json] pod/<name>
   mwctl version`
 
 func main() {
@@ -21,6 +22,8 @@ func main() {
 	switch os.Args[1] {
 	case "coldstart":
 		err = runColdstart(os.Args[2:], os.Stdout)
+	case "explain":
+		err = runExplain(os.Args[2:], os.Stdout)
 	case "version":
 		fmt.Println(version)
 	default:
