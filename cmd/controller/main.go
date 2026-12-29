@@ -66,6 +66,7 @@ type options struct {
 	compileCache               bool
 	captureTimeout             time.Duration
 	diskReservePercent         int
+	placementWrites            int
 	imageWarm                  bool
 	// memoryLimit is the Go runtime's soft memory limit, for the log.
 	memoryLimit string
@@ -100,6 +101,7 @@ func main() {
 	flag.DurationVar(&o.captureTimeout, "compile-capture-timeout", compile.DefaultTimeout, "how long after a pod's containers are ready its compile cache readiness gate waits for the agent's capture before it opens without one")
 	flag.BoolVar(&o.imageWarm, "image-warm", false, "list the images of each ModelCache that targets a node in that node's NodeCache, for its agent to pull while it fetches the model, and keep the node's warming taint while a pull runs; off, no node lists an image")
 	flag.IntVar(&o.diskReservePercent, "disk-reserve-percent", 20, "share of each node's store filesystem, 0 to 100, that placement leaves free: a node gets a revision only if it fits beside the reserve. Keep it above the kubelet's eviction thresholds when the store shares the kubelet's or containerd's filesystem; 0 suits a store on its own filesystem")
+	flag.IntVar(&o.placementWrites, "placement-writes", placement.DefaultWrites, "most writes placement keeps in flight at once: Node labels and taints, NodeCache specs, ModelCache statuses")
 	flag.Parse()
 	o.memoryLimit = setMemoryLimit()
 	if err := run(o); err != nil {
@@ -157,6 +159,9 @@ func run(o options) error {
 	}
 	if o.captureTimeout <= 0 {
 		return fmt.Errorf("--compile-capture-timeout is %s, want more than 0", o.captureTimeout)
+	}
+	if o.placementWrites < 1 {
+		return fmt.Errorf("--placement-writes is %d, want at least 1", o.placementWrites)
 	}
 	namespace := o.namespace
 	if namespace == "" {
@@ -229,7 +234,7 @@ func run(o options) error {
 	if mirrorCfg.Mirroring() {
 		src, mirrorURI = v1alpha1.SourceMirror, mirrorCfg.Location.URI()
 	}
-	if err := (&placement.Reconciler{Client: mgr.GetClient(), Source: src, DiskReservePercent: o.diskReservePercent, ImageWarm: o.imageWarm, Now: time.Now}).SetupWithManager(mgr); err != nil {
+	if err := (&placement.Reconciler{Client: mgr.GetClient(), Source: src, DiskReservePercent: o.diskReservePercent, ImageWarm: o.imageWarm, Writes: o.placementWrites, Now: time.Now}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	metrics.Registry.MustRegister(placement.Collector{Reader: mgr.GetClient()})
@@ -255,7 +260,7 @@ func run(o options) error {
 	}
 	slog.Info("modelwarm controller starting", "version", version, "namespace", namespace, "nodeNamespace", mirrorCfg.NodeNamespace, "hfEndpoint", o.hfEndpoint,
 		"revisionTTL", o.revisionTTL, "mirror", mirrorURI, "nodesFetchFrom", src, "webhook", o.webhookName != "", "coldstartReadLogs", o.coldstartReadLogs,
-		"compileCache", o.compileCache, "captureTimeout", o.captureTimeout, "diskReservePercent", o.diskReservePercent, "imageWarm", o.imageWarm, "goMemoryLimit", o.memoryLimit)
+		"compileCache", o.compileCache, "captureTimeout", o.captureTimeout, "diskReservePercent", o.diskReservePercent, "placementWrites", o.placementWrites, "imageWarm", o.imageWarm, "goMemoryLimit", o.memoryLimit)
 	return mgr.Start(ctx)
 }
 

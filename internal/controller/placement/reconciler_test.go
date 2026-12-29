@@ -3,11 +3,13 @@ package placement
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,11 +28,15 @@ import (
 )
 
 type env struct {
-	t      *testing.T
-	ctx    context.Context
-	c      client.Client
-	r      *Reconciler
+	t   *testing.T
+	ctx context.Context
+	c   client.Client
+	r   *Reconciler
+	// mu guards writes and statusApplies, which the reconciler's writes append to at once.
+	mu     sync.Mutex
 	writes []string
+	// write, when set, runs before each write with its name in writes, and fails the write with its error.
+	write func(name string) error
 	// statusApplies holds each ModelCache status apply body.
 	statusApplies [][]byte
 	// listed holds each list the reconciler read, with a copy of it as it was read. The reconciler reads the informer
@@ -63,20 +69,25 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 				return nil
 			},
 			Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-				e.writes = append(e.writes, "apply "+kindName(e.t, obj))
+				if err := e.record("apply "+kindName(e.t, obj), nil); err != nil {
+					return err
+				}
 				return c.Apply(ctx, obj, opts...)
 			},
 			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
-				e.writes = append(e.writes, fmt.Sprintf("patch %T %s", obj, obj.GetName()))
+				if err := e.record(fmt.Sprintf("patch %T %s", obj, obj.GetName()), nil); err != nil {
+					return err
+				}
 				return c.Patch(ctx, obj, p, opts...)
 			},
 			SubResourceApply: func(ctx context.Context, c client.Client, sub string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-				e.writes = append(e.writes, "apply/"+sub+" "+kindName(e.t, obj))
 				b, err := json.Marshal(obj)
 				if err != nil {
 					return err
 				}
-				e.statusApplies = append(e.statusApplies, b)
+				if err := e.record("apply/"+sub+" "+kindName(e.t, obj), b); err != nil {
+					return err
+				}
 				return c.SubResource(sub).Apply(ctx, obj, opts...)
 			},
 		}).
@@ -85,18 +96,33 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 	return e
 }
 
+func (e *env) record(name string, statusApply []byte) error {
+	e.mu.Lock()
+	e.writes = append(e.writes, name)
+	if statusApply != nil {
+		e.statusApplies = append(e.statusApplies, statusApply)
+	}
+	write := e.write
+	e.mu.Unlock()
+	if write != nil {
+		return write(name)
+	}
+	return nil
+}
+
+// kindName runs on the reconciler's goroutines, so it reports with Errorf.
 func kindName(t *testing.T, obj runtime.ApplyConfiguration) string {
 	t.Helper()
-	b, err := json.Marshal(obj)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var o struct {
 		Kind     string                `json:"kind"`
 		Metadata struct{ Name string } `json:"metadata"`
 	}
-	if err := json.Unmarshal(b, &o); err != nil {
-		t.Fatal(err)
+	b, err := json.Marshal(obj)
+	if err == nil {
+		err = json.Unmarshal(b, &o)
+	}
+	if err != nil {
+		t.Error(err)
 	}
 	return o.Kind + " " + o.Metadata.Name
 }
@@ -564,5 +590,144 @@ func TestNodeCacheApplyLeavesImagesOutWhenNone(t *testing.T) {
 	}
 	if !slices.Equal(slices.Sorted(maps.Keys(o.Spec)), []string{"revisions"}) {
 		t.Errorf("applied spec %s, want revisions alone", b)
+	}
+}
+
+// Placement keeps Writes writes in flight and no more. Each node's labels still go before its NodeCache, and every
+// node's writes before any status.
+func TestReconcileWritesInParallel(t *testing.T) {
+	const limit, nodes = 4, 12
+	c := cache("team-a", "qwen", "r1", nodes, gpu)
+	rev := revision("r1", gb, "team-a")
+	objs := []client.Object{&c, &rev}
+	for i := range nodes {
+		// A stale ready label to remove, and r1 to place.
+		n := node(fmt.Sprintf("g%02d", i), labelled(gpu, "r0"))
+		objs = append(objs, &n)
+	}
+	e := newEnv(t, objs...)
+	e.r.Writes = limit
+	var mu sync.Mutex
+	inflight, most := 0, 0
+	full := make(chan struct{})
+	e.write = func(string) error {
+		mu.Lock()
+		inflight++
+		most = max(most, inflight)
+		if inflight == limit && most == limit {
+			close(full)
+		}
+		mu.Unlock()
+		// Waits until limit writes are in flight. One at a time, each would wait the whole timeout.
+		select {
+		case <-full:
+		case <-time.After(2 * time.Second):
+		}
+		mu.Lock()
+		inflight--
+		mu.Unlock()
+		return nil
+	}
+	e.reconcile()
+	if most != limit {
+		t.Errorf("at most %d writes in flight, want %d", most, limit)
+	}
+	at := func(w string) int { return slices.Index(e.writes, w) }
+	firstStatus := slices.IndexFunc(e.writes, func(w string) bool { return strings.HasPrefix(w, "apply/status ") })
+	if firstStatus < 0 {
+		t.Fatalf("writes %v, want a status", e.writes)
+	}
+	for i := range nodes {
+		label, spec := at(fmt.Sprintf("apply Node g%02d", i)), at(fmt.Sprintf("apply NodeCache g%02d", i))
+		if label < 0 || spec < label || spec > firstStatus {
+			t.Errorf("g%02d: labels at %d, NodeCache at %d, first status at %d of %v; want them in that order", i, label, spec, firstStatus, e.writes)
+		}
+	}
+}
+
+// A node whose labels fail keeps its NodeCache while that would drop a revision the node still advertises. A node
+// whose spec only adds a revision still gets it.
+func TestReconcileHoldsTheSpecOfANodeWhoseLabelsFail(t *testing.T) {
+	poolA, poolB := map[string]string{"pool": "a"}, map[string]string{"pool": "b"}
+	a, b := node("a", poolA), node("b", poolB)
+	onA, onB := cache("team-a", "qwen-a", "r1", 4, poolA), cache("team-a", "qwen-b", "r1", 4, poolB)
+	r1, r2 := revision("r1", gb, "team-a"), revision("r2", gb, "team-a")
+	e := newEnv(t, &a, &b, &onA, &onB, &r1, &r2)
+	e.reconcile()
+	e.agentReports("a", v1alpha1.PhaseReady, "r1")
+	e.reconcile()
+	// a advertises r1. b holds it Ready too, before its label.
+	e.agentReports("b", v1alpha1.PhaseReady, "r1")
+	if err := e.c.Delete(e.ctx, &onA); err != nil {
+		t.Fatal(err)
+	}
+	llama := cache("team-a", "llama", "r2", 4, poolB)
+	if err := e.c.Create(e.ctx, &llama); err != nil {
+		t.Fatal(err)
+	}
+
+	refused := errors.New("refused")
+	e.writes, e.write = nil, func(w string) error {
+		if strings.HasPrefix(w, "apply Node ") {
+			return refused
+		}
+		return nil
+	}
+	if _, err := e.r.Reconcile(e.ctx, everything); !errors.Is(err, refused) {
+		t.Fatalf("reconcile: %v, want the label errors", err)
+	}
+	if got := revisionNames(e.nodeCache("a")); slices.Contains(e.writes, "apply NodeCache a") || !slices.Equal(got, []string{"r1"}) {
+		t.Errorf("a's NodeCache lists %v after writes %v, want r1 kept while a advertises it", got, e.writes)
+	}
+	if got := revisionNames(e.nodeCache("b")); !slices.Equal(got, []string{"r1", "r2"}) {
+		t.Errorf("b's NodeCache lists %v, want r2 added though its labels failed", got)
+	}
+
+	e.write = nil
+	e.reconcile()
+	if l, revs := e.node("a").Labels, revisionNames(e.nodeCache("a")); !maps.Equal(l, poolA) || len(revs) != 0 {
+		t.Errorf("once the labels go through, a has labels %v and revisions %v, want neither r1", l, revs)
+	}
+}
+
+// A reconcile whose context ends starts no more writes and returns the context's error, not one error a write.
+func TestReconcileStopsWritingWhenCancelled(t *testing.T) {
+	c := cache("team-a", "qwen", "r1", 50, gpu)
+	rev := revision("r1", gb, "team-a")
+	objs := []client.Object{&c, &rev}
+	for i := range 50 {
+		n := node(fmt.Sprintf("g%02d", i), gpu)
+		objs = append(objs, &n)
+	}
+	e := newEnv(t, objs...)
+	e.r.Writes = 1
+	ctx, cancel := context.WithCancel(e.ctx)
+	e.write = func(string) error {
+		cancel()
+		return nil
+	}
+	if _, err := e.r.Reconcile(ctx, everything); !errors.Is(err, context.Canceled) {
+		t.Fatalf("reconcile: %v, want %v", err, context.Canceled)
+	}
+	if len(e.writes) != 1 {
+		t.Errorf("writes %v after the cancel, want only the one in flight", e.writes)
+	}
+}
+
+// An API server that refuses every write gets one error that names a few and counts the rest.
+func TestReconcileErrorCountsWhatItDoesNotList(t *testing.T) {
+	c := cache("team-a", "qwen", "r1", 20, gpu)
+	rev := revision("r1", gb, "team-a")
+	objs := []client.Object{&c, &rev}
+	for i := range 20 {
+		n := node(fmt.Sprintf("g%02d", i), gpu)
+		objs = append(objs, &n)
+	}
+	e := newEnv(t, objs...)
+	e.write = func(w string) error { return fmt.Errorf("refused %s", w) }
+	_, err := e.r.Reconcile(e.ctx, everything)
+	// 20 NodeCaches and 1 status.
+	if err == nil || strings.Count(err.Error(), "refused") != errorsShown || !strings.Contains(err.Error(), fmt.Sprintf("and %d more errors", 21-errorsShown)) {
+		t.Errorf("reconcile: %v, want %d errors listed and the other %d counted", err, errorsShown, 21-errorsShown)
 	}
 }

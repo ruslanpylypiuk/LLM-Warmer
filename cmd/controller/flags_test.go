@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -93,5 +94,11 @@ func TestDiskReserveOutsideAPercentIsRefused(t *testing.T) {
 		if err == nil || strings.Contains(err.Error(), "--disk-reserve-percent") {
 			t.Errorf("--disk-reserve-percent=%d: err %v, want one that is not about the reserve", p, err)
 		}
+	}
+}
+
+func TestPlacementWritesBelowOneIsRefused(t *testing.T) {
+	if err := run(options{captureTimeout: time.Minute}); err == nil || !strings.Contains(err.Error(), "--placement-writes") {
+		t.Errorf("--placement-writes=0: err %v, want one naming the flag", err)
 	}
 }
