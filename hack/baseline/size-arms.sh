@@ -167,12 +167,12 @@ sample_at_shard() {
   local log
   for _ in $(seq 1 3000); do
     kill -0 "$$" 2>/dev/null || return 0
-    log=$(kubectl -n "$NS" logs "$1" 2>/dev/null || true)
+    log=$(command kubectl -n "$NS" logs "$1" 2>/dev/null || true)
     if grep -q 'checkpoint shards:' <<<"$log"; then
       resident > "$2"
       return
     fi
-    sleep 0.5
+    sleep 1
   done
 }
 

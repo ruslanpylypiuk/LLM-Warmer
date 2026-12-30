@@ -10,6 +10,26 @@ TOOLS_IMAGE=${TOOLS_IMAGE:-python:3.12-slim}
 die() { echo "$*" >&2; exit 1; }
 on_exit() { :; }
 
+# A cluster behind a port-forward drops a connection now and then. A kubectl that never reached the API server is
+# tried again, for a minute; any other failure is returned as it is.
+kubectl() {
+  local err rc i
+  err=$(mktemp)
+  for i in $(seq 1 12); do
+    rc=0
+    command kubectl "$@" 2>"$err" || rc=$?
+    if [ "$rc" -ne 0 ] && [ "$i" -lt 12 ] &&
+      grep -qE 'Unable to connect to the server|TLS handshake timeout|connection refused' "$err"; then
+      echo "kubectl retry $i: $(head -1 "$err")" >&2
+      sleep 5
+      continue
+    fi
+    cat "$err" >&2
+    rm -f "$err"
+    return "$rc"
+  done
+}
+
 # The caller names the cluster in MW_CONTEXT. A run starts only if that is the current context, and every later
 # kubectl and mwctl reads a copy of the kubeconfig that holds that context alone, so a context switch midway changes
 # nothing.
