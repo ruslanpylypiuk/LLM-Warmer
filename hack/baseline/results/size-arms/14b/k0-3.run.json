@@ -1,0 +1,58 @@
+{
+ "model": "14b",
+ "arm": "k0",
+ "round": 3,
+ "pod": "mw-size/baseline-14b-k0-3",
+ "void": null,
+ "created": "2026-12-30T22:31:19Z",
+ "ready_s": 106.0,
+ "containers_ready_s": 105.0,
+ "total_s": 106.0,
+ "phases": {
+  "scheduling": 0.0,
+  "image-pull": 0.0,
+  "init": 0.0,
+  "pod-setup": 2.0,
+  "runtime-import": 23.861,
+  "engine-init": 21.575,
+  "weight-load": 2.725,
+  "compile": 27.59,
+  "engine-other": 25.84,
+  "ready-wait": 2.41
+ },
+ "compile_cache": "captured",
+ "published_s": 0.851,
+ "warm": "warm started revision=hf-eb54bbba4d6f9fd0 pod=mw-size/baseline-14b-k0-3 logger=warm readerPod=mw-warm-hf-eb54bbba4d6f9fd0-68e73438 residentBytes=0 bytes=29551669999",
+ "reader_created_s": 1.146,
+ "reader_started_s": 1.0,
+ "reader_end_s": 13.894,
+ "reader_read_s": 10.596720452,
+ "reader_failed": null,
+ "first_shard_s": 54.382,
+ "loaded_s": 56.839,
+ "resident_at_shard": null,
+ "resident_at_ready": {
+  "from_s": 107.6,
+  "to_s": 108.111,
+  "gib": 27.52,
+  "pct": 100.0
+ },
+ "pre": null,
+ "args": [
+  "$(MODELWARM_MODEL_PATH)",
+  "--served-model-name=qwen",
+  "--max-model-len=8192",
+  "--gpu-memory-utilization=0.90"
+ ],
+ "resources": {
+  "limits": {
+   "nvidia.com/gpu": "1"
+  },
+  "requests": {
+   "cpu": "6",
+   "memory": "24Gi",
+   "nvidia.com/gpu": "1"
+  }
+ },
+ "reader_end_minus_first_shard_s": -40.488
+}

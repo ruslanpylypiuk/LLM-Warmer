@@ -1,0 +1,88 @@
+server v1.37.3+k3s1
+kubeletVersion v1.37.3+k3s1
+containerRuntimeVersion containerd://2.3.7-k3s1
+kernelVersion 7.0.0-1021-aws
+osImage Ubuntu 24.04.5 LTS
+capacity {"cpu": "48", "ephemeral-storage": "154894188544", "hugepages-1Gi": "0", "hugepages-2Mi": "0", "memory": "390831696Ki", "nvidia.com/gpu": "4", "pods": "110"}
+label node.kubernetes.io/instance-type k3s
+label nvidia.com/gpu.present true
+NodeCache gpu {"driverMajor":"620","models":["NVIDIA L40S"]}, io {"diskReadBps":2518077793,"measuredAt":"2026-12-30T21:26:32Z"}
+== CPU and RAM
+Architecture:                            x86_64
+CPU op-mode(s):                          32-bit, 64-bit
+Address sizes:                           48 bits physical, 48 bits virtual
+Byte Order:                              Little Endian
+CPU(s):                                  48
+On-line CPU(s) list:                     0-47
+Vendor ID:                               AuthenticAMD
+BIOS Vendor ID:                          Advanced Micro Devices, Inc.
+Model name:                              AMD EPYC 7R13 Processor
+BIOS Model name:                         AMD EPYC 7R13 Processor  CPU @ 2.6GHz
+BIOS CPU family:                         107
+CPU family:                              25
+Model:                                   1
+Thread(s) per core:                      2
+Core(s) per socket:                      24
+Socket(s):                               1
+Stepping:                                1
+BogoMIPS:                                5299.99
+Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid extd_apicid aperfmperf tsc_known_freq pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy cr8_legacy abm sse4a misalignsse 3dnowprefetch topoext perfctr_core ssbd ibrs ibpb stibp vmmcall fsgsbase bmi1 avx2 smep bmi2 invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 clzero xsaveerptr rdpru wbnoinvd arat npt nrip_save vaes vpclmulqdq rdpid
+Hypervisor vendor:                       KVM
+Virtualization type:                     full
+L1d cache:                               768 KiB (24 instances)
+L1i cache:                               768 KiB (24 instances)
+L2 cache:                                12 MiB (24 instances)
+L3 cache:                                96 MiB (3 instances)
+NUMA node(s):                            1
+NUMA node0 CPU(s):                       0-47
+Vulnerability Gather data sampling:      Not affected
+Vulnerability Ghostwrite:                Not affected
+Vulnerability Indirect target selection: Not affected
+Vulnerability Itlb multihit:             Not affected
+Vulnerability L1tf:                      Not affected
+Vulnerability Mds:                       Not affected
+Vulnerability Meltdown:                  Not affected
+Vulnerability Mmio stale data:           Not affected
+Vulnerability Old microcode:             Not affected
+Vulnerability Reg file data sampling:    Not affected
+Vulnerability Retbleed:                  Not affected
+Vulnerability Spec rstack overflow:      Mitigation; Safe RET
+Vulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl
+Vulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization
+Vulnerability Spectre v2:                Mitigation; Retpolines; IBPB conditional; IBRS_FW; STIBP always-on; RSB filling; PBRSB-eIBRS Not affected; BHI Not affected
+Vulnerability Srbds:                     Not affected
+Vulnerability Tsa:                       Mitigation; Clear CPU buffers
+Vulnerability Tsx async abort:           Not affected
+Vulnerability Vmscape:                   Not affected
+MemTotal:       390831696 kB
+MemAvailable:   385862808 kB
+SwapTotal:             0 kB
+== GPU
+name, memory.total [MiB], driver_version, pcie.link.gen.max, pcie.link.width.max
+NVIDIA L40S, 46068 MiB, 620.70.10, 4, 16
+NVIDIA L40S, 46068 MiB, 620.70.10, 4, 16
+NVIDIA L40S, 46068 MiB, 620.70.10, 4, 16
+NVIDIA L40S, 46068 MiB, 620.70.10, 4, 16
+== disks: the store and scratch at /mnt/nvme, the images at /var/lib/rancher/k3s/agent/containerd
+NAME                 TYPE  SIZE ROTA MODEL                            MOUNTPOINTS
+loop0                loop 28.4M    0                                  /snap/amazon-ssm-agent/13349
+loop1                loop   74M    0                                  /snap/core22/3177
+loop2                loop 32.5M    0                                  /snap/snapd/28332
+nvme0n1              disk  150G    0 Amazon Elastic Block Store       
+├─nvme0n1p1          part  149G    0                                  /
+├─nvme0n1p14         part    4M    0                                  
+├─nvme0n1p15         part  106M    0                                  /boot/efi
+└─nvme0n1p16         part  913M    0                                  /boot
+nvme1n1              disk  1.7T    0 Amazon EC2 NVMe Instance Storage 
+└─vg.01-lv_ephemeral lvm   3.5T    0                                  /mnt/nvme
+                                                                      /opt/dlami/nvme
+nvme2n1              disk  1.7T    0 Amazon EC2 NVMe Instance Storage 
+└─vg.01-lv_ephemeral lvm   3.5T    0                                  /mnt/nvme
+                                                                      /opt/dlami/nvme
+TARGET    SOURCE                         FSTYPE OPTIONS
+/mnt/nvme /dev/mapper/vg.01-lv_ephemeral ext4   rw,noatime,nodiratime,stripe=32
+TARGET SOURCE         FSTYPE OPTIONS
+/      /dev/nvme0n1p1 ext4   rw,relatime,discard,errors=remount-ro,commit=30
+Filesystem                      Size  Used Avail Use% Mounted on
+/dev/mapper/vg.01-lv_ephemeral  3.5T   43G  3.2T   2% /mnt/nvme
+/dev/root                       145G   86G   59G  60% /

@@ -1,0 +1,104 @@
+{
+ "pod": "baseline-7b-k-1",
+ "node": "gpu3",
+ "created": "2026-12-30T21:55:57Z",
+ "image": "docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff",
+ "command": null,
+ "args": [
+  "$(MODELWARM_MODEL_PATH)",
+  "--served-model-name=qwen",
+  "--max-model-len=8192",
+  "--gpu-memory-utilization=0.90"
+ ],
+ "resources": {
+  "limits": {
+   "nvidia.com/gpu": "1"
+  },
+  "requests": {
+   "cpu": "6",
+   "memory": "24Gi",
+   "nvidia.com/gpu": "1"
+  }
+ },
+ "env": {
+  "MODELWARM_MODEL_PATH": "/models/size-7b",
+  "HF_HUB_OFFLINE": "1",
+  "HF_HOME": "/hf",
+  "AWS_REGION": "us-east-1",
+  "VLLM_LOGGING_LEVEL": "INFO",
+  "VLLM_CACHE_ROOT": "/var/cache/modelwarm/vllm",
+  "TRITON_CACHE_DIR": "/var/cache/modelwarm/triton"
+ },
+ "volumes": [
+  "hf",
+  "kube-api-access-8xqjx",
+  "modelwarm-compile-cache",
+  "modelwarm-model",
+  "shm"
+ ],
+ "conditions": [
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2026-12-30T21:57:17Z",
+   "message": "started from tree cc-63ade1fe50d37bc562e8064f9aa19aad",
+   "reason": "Hit",
+   "status": "True",
+   "type": "modelwarm.io/compile-cache"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2026-12-30T21:55:58Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "PodReadyToStartContainers"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2026-12-30T21:55:57Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "Initialized"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2026-12-30T21:57:17Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "Ready"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2026-12-30T21:57:16Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "ContainersReady"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2026-12-30T21:55:57Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "PodScheduled"
+  }
+ ],
+ "restarts": 0,
+ "coldstart": {
+  "totalSeconds": 80,
+  "phaseSeconds": {
+   "compile": 13.63,
+   "engine-init": 11.416,
+   "engine-other": 25.818,
+   "image-pull": 0,
+   "init": 0,
+   "pod-setup": 2,
+   "ready-wait": 1.938,
+   "runtime-import": 23.682,
+   "scheduling": 0,
+   "weight-load": 1.516
+  },
+  "compileCache": {
+   "result": "hit",
+   "message": "started from tree cc-63ade1fe50d37bc562e8064f9aa19aad"
+  }
+ }
+}

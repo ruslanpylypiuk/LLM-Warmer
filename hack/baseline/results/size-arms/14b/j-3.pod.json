@@ -1,0 +1,92 @@
+{
+ "pod": "baseline-14b-j-3",
+ "node": "gpu3",
+ "created": "2026-12-30T22:29:17Z",
+ "image": "docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff",
+ "command": null,
+ "args": [
+  "$(MODELWARM_MODEL_PATH)",
+  "--served-model-name=qwen",
+  "--max-model-len=8192",
+  "--gpu-memory-utilization=0.90"
+ ],
+ "resources": {
+  "limits": {
+   "nvidia.com/gpu": "1"
+  },
+  "requests": {
+   "cpu": "6",
+   "memory": "24Gi",
+   "nvidia.com/gpu": "1"
+  }
+ },
+ "env": {
+  "MODELWARM_MODEL_PATH": "/models/size-14b",
+  "HF_HUB_OFFLINE": "1",
+  "HF_HOME": "/hf",
+  "AWS_REGION": "us-east-1",
+  "VLLM_LOGGING_LEVEL": "INFO",
+  "TORCHINDUCTOR_CACHE_DIR": "/root/.cache/vllm/torch_compile_cache/inductor",
+  "TRITON_CACHE_DIR": "/root/.cache/vllm/torch_compile_cache/triton"
+ },
+ "volumes": [
+  "compile",
+  "hf",
+  "kube-api-access-r4gss",
+  "modelwarm-model",
+  "shm"
+ ],
+ "conditions": [
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2026-12-30T22:29:18Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "PodReadyToStartContainers"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2026-12-30T22:29:17Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "Initialized"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2026-12-30T22:31:02Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "Ready"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2026-12-30T22:31:02Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "ContainersReady"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2026-12-30T22:29:17Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "PodScheduled"
+  }
+ ],
+ "restarts": 0,
+ "coldstart": {
+  "totalSeconds": 105,
+  "phaseSeconds": {
+   "compile": 27.74,
+   "engine-init": 21.587,
+   "engine-other": 25.778,
+   "image-pull": 0,
+   "init": 0,
+   "pod-setup": 2,
+   "ready-wait": 1.075,
+   "runtime-import": 24.074,
+   "scheduling": 0,
+   "weight-load": 2.746
+  }
+ }
+}

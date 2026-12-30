@@ -1,0 +1,4 @@
+fio nvme (/mnt/nvme), 1 jobs: 2644 MB/s, 2521 IOPS
+fio nvme (/mnt/nvme), 4 jobs: 2643 MB/s, 2521 IOPS
+fio images (/var/lib/rancher/k3s/agent), 1 jobs: 132 MB/s, 126 IOPS
+fio images (/var/lib/rancher/k3s/agent), 4 jobs: 128 MB/s, 122 IOPS

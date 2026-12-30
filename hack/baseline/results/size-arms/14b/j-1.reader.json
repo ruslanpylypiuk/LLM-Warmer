@@ -1,0 +1,108 @@
+{
+    "apiVersion": "v1",
+    "items": [
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-30T21:59:42Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-eb54bbba4d6f9fd0-68e73438",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "72920",
+                "uid": "55bbac60-e253-4300-99f2-a79ad364654c"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-30T21:59:42Z",
+            "message": "Container image \"ECR-REDACTED/modelwarm/agent:main-3d4677f\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-30T21:59:42Z",
+                "name": "mw-warm-hf-eb54bbba4d6f9fd0-68e73438.18f6270023cf1517",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "72926",
+                "uid": "30221010-444e-48f7-bb11-c02439731a27"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "gpu3",
+            "source": {
+                "component": "kubelet",
+                "host": "gpu3"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-30T21:59:42Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-eb54bbba4d6f9fd0-68e73438",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "72920",
+                "uid": "55bbac60-e253-4300-99f2-a79ad364654c"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-30T21:59:42Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-30T21:59:42Z",
+                "name": "mw-warm-hf-eb54bbba4d6f9fd0-68e73438.18f627002541394d",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "72928",
+                "uid": "5ad1d449-30e9-4052-a5aa-bb9f855b22cc"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "gpu3",
+            "source": {
+                "component": "kubelet",
+                "host": "gpu3"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-30T21:59:42Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{warm}",
+                "kind": "Pod",
+                "name": "mw-warm-hf-eb54bbba4d6f9fd0-68e73438",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "72920",
+                "uid": "55bbac60-e253-4300-99f2-a79ad364654c"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-30T21:59:42Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-30T21:59:42Z",
+                "name": "mw-warm-hf-eb54bbba4d6f9fd0-68e73438.18f627002d0f267c",
+                "namespace": "modelwarm-system-node",
+                "resourceVersion": "72929",
+                "uid": "6eee83e8-1d69-4ac7-a9a8-59bc113c472b"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "gpu3",
+            "source": {
+                "component": "kubelet",
+                "host": "gpu3"
+            },
+            "type": "Normal"
+        }
+    ],
+    "kind": "List",
+    "metadata": {
+        "resourceVersion": ""
+    }
+}

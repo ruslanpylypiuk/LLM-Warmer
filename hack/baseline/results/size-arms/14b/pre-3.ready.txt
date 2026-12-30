@@ -1,0 +1,4 @@
+2026-12-30T23:20:15.179547393Z
+resident: 16 files, 27.52 GiB (100.0% of the bytes)
+2026-12-30T23:20:15.622285023Z
+MemAvailable 364.29 GiB
