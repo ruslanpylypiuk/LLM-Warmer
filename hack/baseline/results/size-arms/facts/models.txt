@@ -1,0 +1,2 @@
+7b: Qwen/Qwen2.5-7B-Instruct at a09a35458c702b33eeacc393d103063234e8bc28, revision hf-c30245698e321974, 15242788168 bytes, fetched in 214 s
+14b: Qwen/Qwen2.5-14B-Instruct at cf98f3b3bbb457ad9e2bb7baf9a0125b6b88caa8, revision hf-eb54bbba4d6f9fd0, 29551669999 bytes, fetched in 298 s

@@ -1,0 +1,6 @@
+LAST                   REASON      MESSAGE
+<nil>                  Scheduled   Successfully assigned mw-size/size-pull to gpu3
+2026-12-30T21:26:26Z   Pulling     Pulling image "docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff"
+2026-12-30T21:29:22Z   Pulled      Successfully pulled image "docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff" in 2m55.553s (2m55.553s including waiting). Image size: 9998304875 bytes.
+2026-12-30T21:29:22Z   Created     Container created
+2026-12-30T21:29:22Z   Started     Container started

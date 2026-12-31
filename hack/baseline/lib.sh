@@ -10,6 +10,34 @@ TOOLS_IMAGE=${TOOLS_IMAGE:-python:3.12-slim}
 die() { echo "$*" >&2; exit 1; }
 on_exit() { :; }
 
+# A cluster behind a port-forward drops a connection now and then. A kubectl that never reached the API server is
+# tried again, for a minute; any other failure is returned as it is. A manifest on stdin is kept for the next try.
+# KUBECTL is the binary's path: on bash 3.2 (macOS), under set -e, a failed `command kubectl` can end the shell despite ||.
+KUBECTL=$(type -P kubectl) || die "no kubectl on the PATH"
+kubectl() {
+  local tmp rc=0 i stdin=""
+  tmp=$(mktemp -d)
+  case " $* " in *" -f - "*) stdin=$tmp/in; cat > "$stdin" ;; esac
+  for i in $(seq 1 12); do
+    rc=0
+    if [ -n "$stdin" ]; then
+      "$KUBECTL" "$@" < "$stdin" 2> "$tmp/err" || rc=$?
+    else
+      "$KUBECTL" "$@" 2> "$tmp/err" || rc=$?
+    fi
+    if [ "$rc" -eq 0 ] || [ "$i" -eq 12 ] ||
+      ! grep -qE 'Unable to connect to the server|TLS handshake timeout|The connection to the server .* was refused' "$tmp/err"; then
+      break
+    fi
+    echo "kubectl retry $i: $(head -1 "$tmp/err")" >&2
+    sleep 5
+  done
+  cat "$tmp/err" >&2
+  rm -f "$tmp/in" "$tmp/err"
+  rmdir "$tmp"
+  return "$rc"
+}
+
 # The caller names the cluster in MW_CONTEXT. A run starts only if that is the current context, and every later
 # kubectl and mwctl reads a copy of the kubeconfig that holds that context alone, so a context switch midway changes
 # nothing.

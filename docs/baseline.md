@@ -1,6 +1,6 @@
 # Phase 0 baseline: where vLLM cold-start time goes
 
-Measured on 14 Dec 2026 (arms a–h), 15 Dec 2026 (arms i and i0, ModelWarm itself) 16 Dec 2026 (arms j and b2) 20 Dec 2026 (arms j3 and b3, the compile cache probe and the two-node test) and 22 Dec 2026 (arms j4, k0 and k, and the image warming probe), using `hack/baseline/run.sh` and `mwctl coldstart`. Rerun with `hack/baseline/run.sh <arm> 5`, then summarize with `hack/baseline/summarize.py`.
+Measured on 14 Dec 2026 (arms a–h), 15 Dec 2026 (arms i and i0, ModelWarm itself), 16 Dec 2026 (arms j and b2), 20 Dec 2026 (arms j3 and b3, the compile cache probe and the two-node test) and 22 Dec 2026 (arms j4, k0 and k, and the image warming probe). 7B and 14B on a faster node were measured on 30 Dec 2026. The runs use the scripts in `hack/baseline` and `mwctl coldstart`. Rerun the first arms with `hack/baseline/run.sh <arm> 5`, then summarize with `hack/baseline/summarize.py`.
 
 ## Setup
 
@@ -257,6 +257,42 @@ A new node was Ready 72 and 101 s sooner than in the control, which is one run. 
 
 Without the 52 s of cleanup, p-2 would have been Ready 107 s after the pull and p-1 136 s after it, so the last mark would still be met in one run of two (inferred).
 
+## A faster GPU node, 7B and 14B (30 Dec)
+
+`SIZE_MODELS="7b 14b" hack/baseline/size-arms.sh run 3`, then `pre 3`, on a spot g6e.12xlarge: 4 L40S with 48 GB each (the pod uses one), 48 vCPU, 384 GiB of RAM and 3.8 TB of instance NVMe. ModelWarm ran from `main` at `3d4677f`. The arms alternate, the page cache is dropped before every run, and every run has the same flags. No run was void. Raw output and the full report are in `results/size-arms/`.
+
+- **Arm c:** the ModelWarm volume with `warm: None`, so the engine reads the weights from the disk.
+- **Arm j:** `warm: OnMount`.
+- **Arms k0 and k:** arm j with the compile cache, first without a tree and then started from it.
+- **Arm pre:** arm j's pod with the weights read wholly into RAM before the pod exists, on the larger model only.
+
+Pod creation to Ready, median of 3 (min–max):
+
+| Model | c | j | k0 | k | pre |
+|---|---|---|---|---|---|
+| Qwen2.5-7B-Instruct, 15.2 GB | 96 s (95–96) | 92 s (90–92) | 94 s (93–94) | **80 s** (80–80) | not run |
+| Qwen2.5-14B-Instruct, 29.6 GB | 112 s (112–112) | 105 s (105–105) | 106 s (105–106) | **93 s** (92–93) | 105 s (104–105) |
+
+| Phase, median | 7B c | 7B j | 7B k | 14B c | 14B j | 14B k |
+|---|---|---|---|---|---|---|
+| runtime-import | 23.7 s | 23.6 s | 23.9 s | 23.3 s | 24.1 s | 23.8 s |
+| engine-init | 17.2 s | 17.2 s | 11.4 s | 21.5 s | 21.6 s | 15.7 s |
+| weight-load | 4.8 s | 1.5 s | 1.5 s | 11.0 s | 2.7 s | 2.7 s |
+| compile | 20.8 s | 20.8 s | 13.6 s | 27.4 s | 27.7 s | 20.2 s |
+| engine-other | 25.7 s | 25.7 s | 25.7 s | 25.8 s | 25.8 s | 25.8 s |
+
+- **Warming the weights saves far less on a fast disk.** Arm j is 4 s ahead of arm c for 7B and 7 s for 14B. On the g5.2xlarge it was 43 s for the same 7B model. `fio` reads this NVMe at 2.6 GB/s, and the g5's at 345 MB/s. How much `warm: OnMount` is worth depends on the disk and the size of the model.
+- **The compile cache saves about the same on both machines.** Arm k is 12 s ahead of arm j for both models, against 15 s on the g5. About 7 s of it is in compile and 6 s in engine-init. On this node it is the larger of the two savings.
+- **The reader wins the race by 40 s or more.** It had read the 7B model about 9 s after the pod was created and the 14B model after about 14 s. The engine asked for its first shard after about 54 s, whatever the model's size. So reading the weights before the pod exists (arm pre) gains nothing here.
+- **What is left is not the weights.** In arm k, runtime-import and engine-other are about 50 s of the 80 s and of the 93 s. The image is on the root volume, which `fio` reads at 130 MB/s, the same as on the g5.
+- **An idle agent did not write its status.** With both models Ready and no pod starting, the node's `NodeCache` had 0 status writes in 10 minutes.
+
+Limits of this run:
+
+- Three runs an arm, on one node, in one session.
+- The resident bytes just after the first shard were not recorded. A change made to the script during the session stopped its sampler on macOS's bash 3.2. It is fixed. At Ready the weights were wholly resident in every run, arm c too, since the engine had read them by then.
+- The very first engine start on the new node took about 4 minutes to its first log line, against about 20 s later. Its run ended when the connection to the cluster dropped, so it is not in the results. First reads of a fresh root volume are the likely reason, not measured.
+
 ## Why the local disk lost to S3
 
 - **The NVMe is slow on this instance.** A direct check with `dd` and the page cache dropped read the NVMe at **354 MB/s**. `fio` with direct I/O and a 32-deep queue confirms it as a device cap: 345 MB/s with 1 job, 328 MB/s with 4. Reading 4 files in parallel gave about the same (0.33 GB/s). Arms c and d hit exactly that limit: 15.2 GB / 45.3 s = 336 MB/s. The loader makes no difference, since arm d loads at the same speed as arm c.
@@ -287,6 +323,6 @@ Settled by arms f, g, and h in [decisions/0001](decisions/0001-warm-the-start-pa
 ## Not measured yet
 
 - **g6 / L4.** No capacity on the day.
-- **Larger models (30B+).** At larger sizes download time grows, while compile and init stay roughly fixed. `hack/baseline/size-arms.sh` measures 7B and 32B on a g7e.4xlarge. It has not run: on 23 Dec AWS had no such instance free in us-east-1a or us-east-1c.
+- **Larger models (30B+).** At larger sizes download time grows, while compile and init stay roughly fixed. 14B is the largest model measured. `hack/baseline/size-arms.sh` can measure 32B on one GPU with more than 65 GB, such as a g7e.4xlarge, which AWS did not have free on 23 and 29 Dec. On several smaller GPUs the script would have to split the model.
 - **Image pull.** The vLLM image (9.3 GiB) pulled from Docker Hub in **301 s** on a fresh node. That is more than any phase above. It happens once per node, but it matters for autoscaling.
 - **Hugging Face with a token.** All runs here were unauthenticated.

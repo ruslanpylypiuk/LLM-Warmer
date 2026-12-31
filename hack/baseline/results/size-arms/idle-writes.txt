@@ -1,0 +1,4 @@
+Idle NodeCache status writes on gpu3, 10 minutes, both ModelCaches Ready, no pod starting or stopping (kubectl get nodecache gpu3 -w)
+  start 2026-12-30T23:21:26.456267Z, 600 s
+  initial 2026-12-30T23:21:26.737180Z rv=79383 freeBytes=3503259648000 residentBytes={'hf-c30245698e321974': 11487622, 'hf-eb54bbba4d6f9fd0': 29551669999}
+  end 2026-12-30T23:31:26.993185Z, status writes: 0

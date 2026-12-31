@@ -1,36 +1,39 @@
 #!/usr/bin/env bash
-# Size arms on gpu3: Qwen2.5 7B and 32B, each in a ModelCache of its own placed on gpu3 alone, in a namespace of their
-# own (mw-size), so that no arm changes mw-bench/qwen or its compile caches. The question is a race: the agent's
-# reader must read the weights before the engine asks for them. Every run records each cold-start phase, when the
-# reader was created, started and finished, when the engine read its first shard and finished loading, and the
-# revision's resident bytes by mincore just after the first shard and at Ready. These arms have no pass marks.
+# Size arms on gpu3: Qwen2.5 7B and 32B, or the models SIZE_MODELS lists of 7b, 14b and 32b (such as "7b 14b"), smallest
+# first. Each has a ModelCache of its own placed on gpu3 alone, in a namespace of their own (mw-size), so that no arm
+# changes mw-bench/qwen or its compile caches. The question is a race: the agent's reader must read the weights before
+# the engine asks for them. Every run records each cold-start phase, when the reader was created, started and
+# finished, when the engine read its first shard and finished loading, and the revision's resident bytes by mincore
+# just after the first shard and at Ready. These arms have no pass marks.
 #   c    the ModelWarm volume with warm: None, so the engine reads the weights from disk
 #   j    warm: OnMount
 #   k0   as in compile-arms.sh: compileCache Capture with the revision's trees deleted first, warm OnMount
 #   k    k0's pod again, started from k0's tree
-#   pre  32B only: arm j with the weights read wholly into RAM before the pod is created
+#   pre  the last model only: arm j with the weights read wholly into RAM before the pod is created
 # Every arm runs run.sh's arm j pod with the same flags. The page cache is dropped before every run. A run is void when
 # the agent's log does not show the arm's warm (a reader of an earlier attempt still ran, say), arm k0 is not captured
 # or arm k does not hit. A void run is kept under -void and runs once more.
 # Usage: MW_CONTEXT=<kubectl context> hack/baseline/size-arms.sh <command>
 #   prepare     the namespace and both caches, Ready on gpu3, and the engine image pulled there
 #   facts       gpu3's CPU, RAM, GPU, driver and disks, and fio on its NVMe and on the disk that holds the images
-#   run [r=3]   facts, then rounds: c, j, k0 and k of 7B, then of 32B. A finished run is kept, so a stopped session
+#   run [r=3]   facts, then rounds: c, j, k0 and k of each model in turn. A finished run is kept, so a stopped session
 #               resumes at the run it stopped in, from that run's start
 #   pre [n=3]   arm pre, after run
 #   report      by model and arm: medians with min and max, the race, and the gains of j over c and of k over j
 #   clean       deletes the arms' pods and the tools pod. teardown also deletes both caches and the namespace
-# Results: hack/baseline/results/size-arms/{facts,7b,32b}/. Needs ModelWarm with compileCache.enabled. REPO_7B and
-# REPO_32B name other repositories, FIO_MB fio's file per job (2048), FIO_JOBS its job counts ("1 4"), FIO_FREE_PCT the
+# Results: hack/baseline/results/size-arms/{facts,7b,14b,32b}/. Needs ModelWarm with compileCache.enabled. REPO_7B,
+# REPO_14B and REPO_32B name other repositories, FIO_MB fio's file per job (2048), FIO_JOBS its job counts ("1 4"), FIO_FREE_PCT the
 # share of each disk that fio must leave free (20).
 set -euo pipefail
 cd "$(dirname "$0")"
 . ./lib.sh
 NS=${SIZE_NS:-mw-size} POOL=${SIZE_POOL:-gpu3} OUT=$RESULTS/size-arms SAMPLER="" VOID=""
 REPO_7B=${REPO_7B:-Qwen/Qwen2.5-7B-Instruct} REPO_32B=${REPO_32B:-Qwen/Qwen2.5-32B-Instruct}
+REPO_14B=${REPO_14B:-Qwen/Qwen2.5-14B-Instruct}
+read -ra MODELS <<<"${SIZE_MODELS:-7b 32b}"
 on_exit() { [ -z "$SAMPLER" ] || kill "$SAMPLER" 2>/dev/null || true; }
 
-repo_of() { case $1 in 7b) echo "$REPO_7B" ;; 32b) echo "$REPO_32B" ;; *) die "no model $1" ;; esac; }
+repo_of() { case $1 in 7b) echo "$REPO_7B" ;; 14b) echo "$REPO_14B" ;; 32b) echo "$REPO_32B" ;; *) die "no model $1" ;; esac; }
 use_model() { # model: CACHE and REV of its cache, which must be Ready on the node
   local phase
   CACHE=size-$1
@@ -59,7 +62,7 @@ apiVersion: v1
 kind: Namespace
 metadata: {name: $NS, labels: {pod-security.kubernetes.io/enforce: privileged}}
 YAML
-  for m in 7b 32b; do
+  for m in "${MODELS[@]}"; do
     kubectl apply -f - >/dev/null <<YAML
 apiVersion: modelwarm.io/v1alpha1
 kind: ModelCache
@@ -93,8 +96,8 @@ YAML
   kubectl -n "$NS" get events --field-selector involvedObject.name=size-pull \
     -o custom-columns=LAST:.lastTimestamp,REASON:.reason,MESSAGE:.message | tee "$OUT/facts/pull.txt" | grep -E 'Pull' || true
   kubectl -n "$NS" delete pod size-pull --wait=false >/dev/null
-  kubectl -n "$NS" wait mc/size-7b mc/size-32b --for=condition=Ready --timeout=60m >/dev/null
-  for m in 7b 32b; do
+  kubectl -n "$NS" wait "${MODELS[@]/#/mc/size-}" --for=condition=Ready --timeout=60m >/dev/null
+  for m in "${MODELS[@]}"; do
     use_model "$m"
     bytes=$(kubectl -n "$NS" get mc "$CACHE" -o jsonpath='{.status.totalBytes}')
     echo "$m: $(repo_of "$m") at $(kubectl -n "$NS" get mc "$CACHE" -o jsonpath='{.status.commit}'), revision $REV, $bytes bytes, fetched in $(kubectl get nc "$NODE" -o jsonpath="{.status.revisions[?(@.name==\"$REV\")].fetchSeconds}") s"
@@ -165,12 +168,12 @@ sample_at_shard() {
   local log
   for _ in $(seq 1 3000); do
     kill -0 "$$" 2>/dev/null || return 0
-    log=$(kubectl -n "$NS" logs "$1" 2>/dev/null || true)
+    log=$("$KUBECTL" -n "$NS" logs "$1" 2>/dev/null || true)
     if grep -q 'checkpoint shards:' <<<"$log"; then
       resident > "$2"
       return
     fi
-    sleep 0.5
+    sleep 1
   done
 }
 
@@ -309,7 +312,7 @@ run() {
   setup
   facts
   for r in $(seq 1 "$rounds"); do
-    for m in 7b 32b; do
+    for m in "${MODELS[@]}"; do
       use_model "$m"
       for a in c j k0 k; do arm "$m" "$a" "$r"; done
     done
@@ -318,11 +321,11 @@ run() {
   report
 }
 pre() {
-  local n=${1:-3} r
+  local n=${1:-3} r m=${MODELS[${#MODELS[@]}-1]}
   setup
   tools_up "$POOL"
-  use_model 32b
-  for r in $(seq 1 "$n"); do arm 32b pre "$r"; done
+  use_model "$m"
+  for r in $(seq 1 "$n"); do arm "$m" pre "$r"; done
   kubectl -n "$NS" delete pod -l app=modelwarm-baseline --wait=false >/dev/null
   report
 }
@@ -348,7 +351,7 @@ cols = [("Ready", lambda r: r["ready_s"]), ("trace total", lambda r: r["total_s"
         ("resident at shard, GiB", gib("resident_at_shard", "gib")), ("resident at shard, %", gib("resident_at_shard", "pct")),
         ("sampled at", gib("resident_at_shard", "from_s")), ("resident at Ready, %", gib("resident_at_ready", "pct"))]
 print("Seconds after the pod's creation (1 s resolution), median (min-max). Log lines carry the runtime's ns.")
-for model in ("7b", "32b"):
+for model in ("7b", "14b", "32b"):
     mr = [r for r in runs if r["model"] == model]
     if not mr:
         continue
