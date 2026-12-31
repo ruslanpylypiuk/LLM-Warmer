@@ -5,7 +5,7 @@
   summary MANIFEST            sizes, file counts and file types per subdirectory, three levels deep
   diff BEFORE AFTER           what AFTER adds or changes, split into what the stale rule ignores and what it does not
   copy SRC DST SYNC           copy SRC to DST with open modes and a sha256 of every file; SYNC is none, file or syncfs
-  capture SRC DST SYNC        copy only the two subtrees the agent captures, vllm/torch_compile_cache and triton
+  capture SRC DST SYNC        copy only the subtrees the agent captures: vllm/torch_compile_cache, vllm/modelinfos and triton
   seed SRC DST                copy SRC into an existing DST (a pod's emptyDir) with open modes, then write DST/.seeded
 """
 import ctypes
@@ -21,7 +21,7 @@ from collections import Counter, defaultdict
 
 # vLLM's 10 hex, the 64 hex of the ahead-of-time directory, Triton's and Inductor's base32 keys, Inductor's 2 character shards.
 HASHY = re.compile(r"^[0-9a-f]{10}$|^[0-9a-f]{64}$|^[A-Za-z2-7]{40,}$|^[a-z0-9]{2}$")
-CAPTURED = ("vllm/torch_compile_cache", "triton")
+CAPTURED = ("vllm/torch_compile_cache", "vllm/modelinfos", "triton")
 
 
 def kind(mode):
@@ -163,7 +163,7 @@ def main():
         files, nbytes, secs = open_copy(args[0], args[1], args[2])
         print("copy sync=%s files=%d bytes=%d seconds=%.3f" % (args[2], files, nbytes, secs))
     elif cmd == "capture":
-        # The agent takes two subtrees of the cache root and nothing else.
+        # The agent takes these subtrees of the cache root and nothing else.
         shutil.rmtree(args[1], ignore_errors=True)
         total = [0, 0, 0.0]
         for sub in CAPTURED:

@@ -58,7 +58,7 @@ The compile reconciler in [internal/controller/compile](../../internal/controlle
 1. The pod's containers become ready. The engine has passed its readiness probe, so it has compiled.
 2. The controller writes a request into `NodeCache.spec.captures` on the pod's node. The request holds the pod's UID and the key.
 3. The agent compares the request with the record it wrote at mount. If the namespace, service account, revision or key differ, it refuses.
-4. The agent walks two subtrees of the volume, `vllm/torch_compile_cache` and `triton`. It copies them into a temporary directory in the node store, syncs every file and directory, renames the directory to its tree name, and writes a marker last. The code is in [internal/agent/compile](../../internal/agent/compile/compile.go).
+4. The agent walks three subtrees of the volume: `vllm/torch_compile_cache`, `vllm/modelinfos`, where vLLM keeps what it learned about the model's class, and `triton`. It copies them into a temporary directory in the node store, syncs every file and directory, renames the directory to its tree name, and writes a marker last. The code is in [internal/agent/compile](../../internal/agent/compile/compile.go).
 5. The agent answers in `NodeCache.status.captures`.
 6. The controller lists the tree in `NodeCache.spec.compileCaches`, then sets the pod's condition to True with the result as its reason. The pod becomes Ready.
 

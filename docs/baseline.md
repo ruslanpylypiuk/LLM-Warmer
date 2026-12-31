@@ -41,7 +41,7 @@ Measured on 14 Dec 2026 (arms a–h), 15 Dec 2026 (arms i and i0, ModelWarm itse
 | runtime-import | 24.7 s | From container start to vLLM's first log line. Python imports torch and vLLM from the image on cold disk. |
 | compile | 22.3 s | torch.compile plus the first profiling run. The compile cache sits inside the container and is lost on every start. |
 | engine-init | 23.5 s | Model setup, KV-cache sizing, and CUDA graph capture. |
-| engine-other | 28.3 s | Time the logs do not break down. Mostly the API server resolving config and tokenizer before the engine starts, plus process startup. |
+| engine-other | 28.3 s | Time that vLLM reports no duration for. [Where it goes](#where-engine-other-goes-31-dec): mostly two more Python processes that import vLLM again. |
 | pod-setup + ready-wait | about 3.5 s | Kubernetes: sandbox, mounts, and the readiness probe. |
 
 Runs repeat within about 1–3 s (spread above), so differences of 10 s or more between arms are real.
@@ -115,7 +115,7 @@ One run per row, two for the kept Qwen3 start, which repeated to 0.02 s. The tot
 | Qwen3-8B (vLLM's own class, ahead-of-time path) | 420 | 29.5 MiB | `triton/`: 393 files, 13.9 MiB. `torch_compile_cache/<hash>/rank_0_0/backbone/`: the same 2 files, and no `inductor_cache`. `torch_compile_cache/torch_aot_compile/<64 hex>/`: `rank_0_0/model`, 9.4 MiB, and `inductor_cache/` with 23 files, 5.6 MiB. `vllm/modelinfos/`: 1 file. |
 
 - **No `vllm_compile_cache.py` and no `transformed_code.py` on either path,** and no `locks/` directory after a cold start.
-- **`vllm/modelinfos/` is outside the two captured subtrees.** It caches the model class's inspection, 1 KB, and every start rewrites it.
+- **`vllm/modelinfos/` is outside the two captured subtrees.** It caches the model class's inspection, 1 KB. Every start here wrote it, because no kept tree held it. The agent captures it [since 31 Dec](#where-engine-other-goes-31-dec).
 - **The engine also writes outside its volumes.** In the image filesystem, each start wrote `/root/.config/vllm/usage_stats.json`, `/tmp/vllm_dist_<id>`, CUDA's `/root/.nv/ComputeCache/.metadata` (8 bytes, no kernels) and an empty `/root/.cache/flashinfer/0.7.6.post1/86/flashinfer_jit.log`. None is compiled code. FlashInfer's directory is under `HOME`, not under `VLLM_CACHE_ROOT`.
 - **Moving the cache root does not change vLLM's hash.** `cc0-qwen-cold` hashed to `4b32bde3a8`, arm j's hash, though arm j kept its caches at other paths.
 
@@ -292,6 +292,31 @@ Limits of this run:
 - Three runs an arm, on one node, in one session.
 - The resident bytes just after the first shard were not recorded. A change made to the script during the session stopped its sampler on macOS's bash 3.2. It is fixed. At Ready the weights were wholly resident in every run, arm c too, since the engine had read them by then.
 - The very first engine start on the new node took about 4 minutes to its first log line, against about 20 s later. Its run ended when the connection to the cluster dropped, so it is not in the results. First reads of a fresh root volume are the likely reason, not measured.
+
+## Where engine-other goes (31 Dec)
+
+`engine-other` is 25 to 30 s of every start, and `mwctl coldstart` does not split it, since vLLM reports no duration for its parts. The log lines around the silent gaps do. `hack/baseline/loggaps.py <log>...` prints them for any saved log. Arm k, 7B, 30 Dec, the same within 0.1 s in all 3 runs:
+
+| Gap | Seconds | What runs |
+|---|---|---|
+| Banner to `Resolved architecture` | 11.2 | vLLM starts a second Python process that imports the model's class, to learn what the class supports |
+| To `Final IR op priority` | 1.5 | Configuration |
+| To the NUMA line | 3.8 | The rest of the API server's setup, not looked into |
+| To the engine core's first line | 6.6 | The engine core process starts and imports vLLM again (inferred from the source) |
+| `init engine` to `Application startup complete` | 1.4 | The HTTP server |
+
+**The first gap is there to fill a cache that no pod kept.** vLLM stores the answer in `$VLLM_CACHE_ROOT/modelinfos/<module>-<class>.json`, 1 KB, and skips the process when it finds the file. ModelWarm left that directory out of its trees. In 27 runs on the g6e.12xlarge the gap was 11.1 to 11.3 s, with a tree and without one.
+
+**With the file, the gap is gone.** `hack/baseline/modelinfos.sh` starts `vllm serve` v0.35.0, the CPU build, on a 4-vCPU VM without a GPU, with Qwen2.5-0.5B's config and no weights. It alternates an empty cache root and a kept one:
+
+| Cache root | Runs | Banner to `Resolved architecture`, median (min–max) |
+|---|---|---|
+| empty | 5 | 12.7 s (12.5–19.4) |
+| kept | 5 | 0.03 s (0.03–0.03) |
+
+vLLM did not write the file again in any of the 5 kept starts. Other work ran on the VM, so its seconds do not carry over to a GPU node. That the step is skipped does. The other gaps did not grow by more than their own spread. `results/modelinfos/gaps.txt` has every run.
+
+The agent now captures `vllm/modelinfos` with the rest of the tree. A start with the compile cache should be about 11 s shorter on the GPU nodes above (inferred). No GPU run has measured it.
 
 ## Why the local disk lost to S3
 
