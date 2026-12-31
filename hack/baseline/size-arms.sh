@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Size arms on gpu3: Qwen2.5 7B and 32B, or the models SIZE_MODELS lists of 7b, 14b and 32b (such as "7b 14b"), smallest
 # first. Each has a ModelCache of its own placed on gpu3 alone, in a namespace of their own (mw-size), so that no arm
-# changes mw-bench/qwen or its compile caches. The question is a race: the agent's reader must read the weights before the engine asks for them. Every run records each cold-start phase, when the
-# reader was created, started and finished, when the engine read its first shard and finished loading, and the
-# revision's resident bytes by mincore just after the first shard and at Ready. These arms have no pass marks.
+# changes mw-bench/qwen or its compile caches. The question is a race: the agent's reader must read the weights before
+# the engine asks for them. Every run records each cold-start phase, when the reader was created, started and
+# finished, when the engine read its first shard and finished loading, and the revision's resident bytes by mincore
+# just after the first shard and at Ready. These arms have no pass marks.
 #   c    the ModelWarm volume with warm: None, so the engine reads the weights from disk
 #   j    warm: OnMount
 #   k0   as in compile-arms.sh: compileCache Capture with the revision's trees deleted first, warm OnMount
@@ -167,7 +168,7 @@ sample_at_shard() {
   local log
   for _ in $(seq 1 3000); do
     kill -0 "$$" 2>/dev/null || return 0
-    log=$(command kubectl -n "$NS" logs "$1" 2>/dev/null || true)
+    log=$("$KUBECTL" -n "$NS" logs "$1" 2>/dev/null || true)
     if grep -q 'checkpoint shards:' <<<"$log"; then
       resident > "$2"
       return
