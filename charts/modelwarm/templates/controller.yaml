@@ -186,5 +186,7 @@ spec:
             {{- end }}
           ports: [{name: health, containerPort: 8081}, {name: metrics, containerPort: 8080}, {name: webhook, containerPort: 9443}]
           {{- include "modelwarm.probes" . | nindent 10 }}
+          # The webhook keeps answering until every node has stopped sending it calls, or a rollout refuses pods.
+          lifecycle: {preStop: {sleep: {seconds: 5}}}
           resources: {{- toYaml .Values.controller.resources | nindent 12 }}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}

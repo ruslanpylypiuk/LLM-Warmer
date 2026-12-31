@@ -181,6 +181,7 @@ Not tested: a real kubelet registering with the taint, the agent fetching on a n
 | Revision leaves the spec while pods mount it, or while a reader warms it | Files stay, the status keeps the revision with `inUse` | Deleted after the last unmount and the reader's end. New mounts are refused |
 | Controller leader loss | Reconciles pause. Webhook keeps serving from the other replica | Lease failover (about 15s) |
 | New controller replica starting, as in a rolling upgrade | It is not Ready, so not in the webhook Service, until its informers have synced: a webhook read before then would wait past the admission timeout | `/readyz` checks the cache sync, and answers within 200 ms |
+| Controller replica stopping, as in a rolling upgrade | It keeps serving the webhook for 5 s, while the nodes take it out of the webhook Service. Without the delay, 26 of 13,175 pod creations in 16 rollouts on kind failed with `failed calling webhook`, and with it 1 of 13,729 | `preStop` sleep in the chart |
 | Both controller replicas down | Annotated pods are rejected (`Fail`). Others are unaffected | PDB, alert on webhook errors |
 | Mirror read fails (403, 5xx, missing object) | That revision is `Failed` on the node, with the error as its message | The agent retries with backoff from 10 s up to 5 min. Other revisions keep fetching |
 | HF 429 or 5xx, mirror on | The mirror Job fails, nodes wait in `Pending` | A new Job after 10 minutes |

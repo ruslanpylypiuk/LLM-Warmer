@@ -395,12 +395,16 @@ args = json.load(sys.stdin)["spec"]["template"]["spec"]["containers"][0]["args"]
 print(*next((i, a.partition("=")[2]) for i, a in enumerate(args) if a.partition("=")[0] == "--" + sys.argv[1]))' "$1"
 }
 
+controller_pods_are() { [ "$(kubectl -n "$system" get pod -l app.kubernetes.io/name=modelwarm-controller -o name | wc -l)" -eq "$1" ]; }
+
 set_controller_arg() { # flag name, value: sets the controller's --name, and waits for the rollout
 	local i
 	read -r i _ < <(controller_arg "$1")
 	kubectl -n "$system" patch deploy modelwarm-controller --type=json \
 		-p "[{\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/args/$i\", \"value\": \"--$1=$2\"}]" >/dev/null
 	kubectl -n "$system" rollout status deploy/modelwarm-controller --timeout=120s >/dev/null
+	# A replica that is stopping can still lead, with its old arguments, until its preStop ends.
+	eventually controller_pods_are "$(kubectl -n "$system" get deploy modelwarm-controller -o jsonpath='{.spec.replicas}')"
 }
 
 set_image_warm() { set_controller_arg image-warm "$1"; } # true or false
