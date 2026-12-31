@@ -297,6 +297,7 @@ var engineFiles = map[string]string{
 	"vllm/torch_compile_cache/4b32bde3a8/rank_0_0/inductor_cache/fxgraph/ab/fxabcdef": "compiled graph",
 	"triton/QWERTY/triton_poi_fused_0.cubin":                                          "cubin",
 	"vllm/modelinfos/Qwen2ForCausalLM.json":                                           "{}",
+	"vllm/dummy_cache/x":                                                              "not captured",
 }
 
 func (e *env) writeVolume(pod string, files map[string]string) {
@@ -392,7 +393,7 @@ func TestCaptureStoresAVolumeThatStartedEmpty(t *testing.T) {
 	}
 	key, _ := compilekey.ParseKey(podKey)
 	name := compilekey.Tree{Namespace: "team-a", ServiceAccount: "default", Revision: "hf-a", Key: key, Node: e.nodeClass(), Manifest: digest}.Name()
-	want := v1alpha1.NodeCaptureStatus{PodUID: "pod-1", Phase: v1alpha1.CaptureDone, NewFiles: 2, Name: name, ManifestDigest: a.ManifestDigest, Files: 2, Bytes: int64(len("compiled graphcubin"))}
+	want := v1alpha1.NodeCaptureStatus{PodUID: "pod-1", Phase: v1alpha1.CaptureDone, NewFiles: 3, Name: name, ManifestDigest: a.ManifestDigest, Files: 3, Bytes: int64(len("compiled graphcubin{}"))}
 	if a != want {
 		t.Errorf("answer = %+v, want %+v", a, want)
 	}
@@ -408,7 +409,7 @@ func TestNewVolumeIsSeededFromTheListedTree(t *testing.T) {
 	e.publish(e.compileReq("team-a", "pod-2"))
 	want := map[string]string{}
 	for p, c := range engineFiles {
-		if !strings.HasPrefix(p, "vllm/modelinfos/") {
+		if !strings.HasPrefix(p, "vllm/dummy_cache/") {
 			want[p] = c
 		}
 	}

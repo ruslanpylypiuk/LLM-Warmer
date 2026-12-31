@@ -32,10 +32,11 @@ import (
 	"github.com/ruslanpylypiuk/LLM-Warmer/internal/manifest"
 )
 
-// Subtrees are the directories of a volume that a tree holds: vLLM's compile cache under VLLM_CACHE_ROOT, and
-// TRITON_CACHE_DIR, as the webhook points vLLM at them (compileEnv in internal/webhook). Nothing in a volume names its
-// engine, so the list is the same for every volume.
-var Subtrees = []string{"vllm/torch_compile_cache", "triton"}
+// Subtrees are the directories of a volume that a tree holds: vLLM's compile cache and its model class inspections
+// under VLLM_CACHE_ROOT, and TRITON_CACHE_DIR, as the webhook points vLLM at them (compileEnv in internal/webhook).
+// Without its inspection file, vLLM starts a second Python process that imports the model's class. Nothing in a volume
+// names its engine, so the list is the same for every volume.
+var Subtrees = []string{"vllm/torch_compile_cache", "vllm/modelinfos", "triton"}
 
 var (
 	// ErrRefused wraps every error that comes from what a pod put in its volume, as against a failure on the node.

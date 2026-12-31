@@ -25,7 +25,8 @@ var volumeFiles = map[string]string{
 	"vllm/torch_compile_cache/4b32bde3a8/rank_0_0/inductor_cache/empty":               "",
 	"triton/QWERTY/triton_poi_fused_0.cubin":                                          "cubin",
 	"triton/QWERTY/__grp__triton_poi_fused_0.json":                                    "{}",
-	"vllm/modelinfos/Qwen2ForCausalLM.json":                                           "not captured",
+	"vllm/modelinfos/Qwen2ForCausalLM.json":                                           "class",
+	"vllm/dummy_cache/x":                                                              "not captured",
 	"other":                                                                           "not captured",
 }
 
@@ -33,7 +34,7 @@ var volumeFiles = map[string]string{
 func captured(files map[string]string) map[string]string {
 	out := map[string]string{}
 	for p, c := range files {
-		if strings.HasPrefix(p, "vllm/torch_compile_cache/") || strings.HasPrefix(p, "triton/") {
+		if strings.HasPrefix(p, "vllm/torch_compile_cache/") || strings.HasPrefix(p, "vllm/modelinfos/") || strings.HasPrefix(p, "triton/") {
 			out[p] = c
 		}
 	}
@@ -131,11 +132,11 @@ func TestCaptureStoresTheSubtreesAsAMarkedTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := captured(volumeFiles)
-	if c.Name != nameOf(c.Manifest) || c.Files != len(want) || c.Bytes != int64(len("graphcompiled graphcubin{}")) {
-		t.Errorf("captured %+v, want %d files of 26 bytes under the name of its digest", c, len(want))
+	if c.Name != nameOf(c.Manifest) || c.Files != len(want) || c.Bytes != int64(len("graphcompiled graphcubin{}class")) {
+		t.Errorf("captured %+v, want %d files of 31 bytes under the name of its digest", c, len(want))
 	}
-	if c.NewFiles != 4 {
-		t.Errorf("newFiles = %d, want 4: empty files and locks do not count", c.NewFiles)
+	if c.NewFiles != 5 {
+		t.Errorf("newFiles = %d, want 5: empty files and locks do not count", c.NewFiles)
 	}
 	trees, err := s.Scan()
 	if err != nil {
@@ -214,7 +215,7 @@ func TestCaptureRefusals(t *testing.T) {
 			}
 		}},
 		{name: "no non-empty file but a lock", files: map[string]string{"triton/a.lock": "held", "triton/empty": "", "vllm/x": "outside"}},
-		{name: "no captured subtree", files: map[string]string{"vllm/modelinfos/m.json": "{}"}},
+		{name: "no captured subtree", files: map[string]string{"vllm/dummy_cache/x": "outside"}},
 		{name: "more files than an entry may list", prepare: func(t *testing.T, v string) {
 			for i := range 4096 {
 				if err := os.WriteFile(filepath.Join(v, "triton", fmt.Sprintf("f%d", i)), nil, 0o644); err != nil {
@@ -439,9 +440,8 @@ func TestNewFilesCountsWhatThePodWroteThatTheSeedDidNotHold(t *testing.T) {
 	// What a start on a good tree writes: a lock, an empty directory, and files beside the captured subtrees.
 	writeFiles(t, dir, map[string]string{
 		"vllm/torch_compile_cache/4b32bde3a8/rank_0_0/inductor_cache/locks/other.lock": "pid",
-		"vllm/modelinfos/Qwen2ForCausalLM.json":                                        "{}",
-		"vllm/dummy_cache/.keep":                                                       "",
-		"triton/QWERTY/empty":                                                          "",
+		"vllm/dummy_cache/.keep": "",
+		"triton/QWERTY/empty":    "",
 	})
 	if n := count(); n != 0 {
 		t.Errorf("a hit counts %d new files, want 0", n)

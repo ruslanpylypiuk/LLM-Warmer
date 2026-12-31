@@ -472,7 +472,7 @@ kubectl patch modelcache <name> --type=merge -p '{"spec":{"rollout":{"maxConcurr
 
 ## 11. The compile cache (opt-in)
 
-vLLM compiles the model's graphs and kernels at every start, 22 s of a 104 s start in the [baseline](baseline.md), and keeping what it compiled took 15 s off a start there. With the compile cache, the first pod of a namespace on a node leaves what it compiled on that node, and later pods of the same image, arguments, service account and GPU start with it ([decision 0003](decisions/0003-compile-cache.md)). It is new in v0.2.0. The operator turns it on for the cluster, and each namespace opts in:
+vLLM compiles the model's graphs and kernels at every start, 22 s of a 104 s start in the [baseline](baseline.md), and keeping what it compiled took 15 s off a start there. With the compile cache, the first pod of a namespace on a node leaves what it compiled on that node, and later pods of the same image, arguments, service account and GPU start with it ([decision 0003](decisions/0003-compile-cache.md)). It is new in v0.2.0. After an upgrade from v0.2.0, the first start from each tree says `Stale` and the next pod captures a new one, because trees now hold one more file. The operator turns it on for the cluster, and each namespace opts in:
 
 ```bash
 helm upgrade modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version <version> \

@@ -254,7 +254,7 @@ func TestReadyPods(t *testing.T) {
 		{"a capture the agent refused", func() Facts {
 			p, tl := ready(modelPod(), with(warmStart, coldstart.PhaseCompile, 40))
 			p = withCondition(p, corev1.PodCondition{Type: v1alpha1.CompileCacheGate, Status: corev1.ConditionTrue, Reason: "Refused",
-				Message: "AgentRefused: refused: no non-empty file other than *.lock under vllm/torch_compile_cache or triton"})
+				Message: "AgentRefused: refused: no non-empty file other than *.lock under vllm/torch_compile_cache or vllm/modelinfos or triton"})
 			return Facts{Pod: p, Timeline: tl, Cache: cache()}
 		}, want{phase: "compile", why: "The controller says: AgentRefused", next: "VLLM_CACHE_ROOT"}},
 
