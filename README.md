@@ -66,6 +66,7 @@ vLLM 0.35.0, Qwen2.5-7B-Instruct (15.2 GB), one g5.2xlarge (A10G 24 GB, local NV
 What this taught us, and what ModelWarm now targets ([decision 0001](docs/decisions/0001-warm-the-start-path.md)):
 
 - On this instance, in-region S3 (1.2 GB/s) beats a cold read from local NVMe (345 MB/s, measured with `fio`). Local disk wins only when the bytes are **already in RAM** before the engine asks, which a warm-on-mount reader pod achieves even from the slow disk. ModelWarm's own warm-on-mount (arm i) matches the hand-built arm h: its reader finishes about 10 s before vLLM reads the first shard. With `warm: None` the same volume takes 147 s, as arm c does.
+- The gain from warming depends on the disk. On a g6e.12xlarge, whose NVMe reads at 2.6 GB/s, warming on mount saved 4 s for this model (96 s to 92 s) and 7 s for Qwen2.5-14B (112 s to 105 s). The compile cache saved 12 s more for both ([30 Dec run](docs/baseline.md#a-faster-gpu-node-7b-and-14b-30-dec)).
 - After the weights, the biggest wins are the **compile cache** (16 s) and **warm image files** (28 s). Both are on the roadmap directly after the MVP.
 
 &nbsp;
