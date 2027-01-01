@@ -1,0 +1,13 @@
+kubectl exec baseline-k-1 (arm k, round 1): the compile cache volume at /var/cache/modelwarm
+/var/cache/modelwarm:
+lost+found
+triton
+vllm
+
+/var/cache/modelwarm/vllm:
+modelinfos
+torch_compile_cache
+vllm-model_executor-models-transformers-TransformersForCausalLM.json
+1
+8.0K	/var/cache/modelwarm/vllm/modelinfos
+4.7M	/var/cache/modelwarm/vllm/torch_compile_cache

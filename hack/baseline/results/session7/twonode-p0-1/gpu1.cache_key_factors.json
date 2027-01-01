@@ -1,0 +1,3587 @@
+{
+  "code": {
+    "files": [
+      {
+        "hash": "47fbf78cedcfa40e278322e8e4c73e8de7291dfac38a5f704af22d9afc82e02d",
+        "path": "/usr/local/lib/python3.14/dist-packages/kernels/_internals/layer/layer.py"
+      },
+      {
+        "hash": "3292cd386761a9e51d7ca7ff21d0872dbb9be485b5eaf101f09bfcd945aaf049",
+        "path": "/usr/local/lib/python3.14/dist-packages/torch/_dynamo/decorators.py"
+      },
+      {
+        "hash": "831c801f08ae31cc0f1bd01f719eb95dd934b2deb6be31a3d147f38d66d39325",
+        "path": "/usr/local/lib/python3.14/dist-packages/torch/_dynamo/polyfills/__init__.py"
+      },
+      {
+        "hash": "a70ce87ca3e664d0a5f6424491080c7f8bf7189d71f63163f60898059168c807",
+        "path": "/usr/local/lib/python3.14/dist-packages/torch/_dynamo/polyfills/builtins.py"
+      },
+      {
+        "hash": "48562099f0602cce1c8e6ff75bd19eb0249ab54193c8c43afd4ec46677efde38",
+        "path": "/usr/local/lib/python3.14/dist-packages/torch/nn/modules/container.py"
+      },
+      {
+        "hash": "faaf427ae10207d9c99e206134574463be48dcce60ac1751a51137dd5c4c8a7d",
+        "path": "/usr/local/lib/python3.14/dist-packages/torch/nn/modules/module.py"
+      },
+      {
+        "hash": "185ae0e0facf42a773418d13f72bcaa6574ecd0002b3fbf3428848e4c0b1d4fb",
+        "path": "/usr/local/lib/python3.14/dist-packages/transformers/configuration_utils.py"
+      },
+      {
+        "hash": "6a3347e9d2fd465eb74e0bf99834f541ed86ff6631e4c1cd035383fc2255fd16",
+        "path": "/usr/local/lib/python3.14/dist-packages/transformers/integrations/heterogeneity/configuration_utils.py"
+      },
+      {
+        "hash": "a48e1ff4748bb96dfb24c5b4d9b98ea1640076e7bd49a8fd26f76660a5d7604f",
+        "path": "/usr/local/lib/python3.14/dist-packages/transformers/masking_utils.py"
+      },
+      {
+        "hash": "c356a970320bd7df68941d798dbe783302dd6541fe6f9b9a706eb5010f8e34f7",
+        "path": "/usr/local/lib/python3.14/dist-packages/transformers/modeling_layers.py"
+      },
+      {
+        "hash": "458d3d9a9223a4e8d8160a4fc710c4c4fa72369757702edffb83217b6ee1d66a",
+        "path": "/usr/local/lib/python3.14/dist-packages/transformers/modeling_rope_utils.py"
+      },
+      {
+        "hash": "e8d0c4303b69c98bee34f587b879f6b90b4f96d7351b39d9bf2d0780c0cc1cc8",
+        "path": "/usr/local/lib/python3.14/dist-packages/transformers/modeling_utils.py"
+      },
+      {
+        "hash": "441cd8a295f7df9ea5c39c13d271656715fa837582bf28a74434ee510f71e1f3",
+        "path": "/usr/local/lib/python3.14/dist-packages/transformers/models/qwen2/modeling_qwen2.py"
+      },
+      {
+        "hash": "f2bbed89a24507fecc72a118d0bd9af04b95694fa53a82f8d6c856bc9a6a1239",
+        "path": "/usr/local/lib/python3.14/dist-packages/transformers/utils/deprecation.py"
+      },
+      {
+        "hash": "7623b0e1b89425524d6e0d08a008eb6af5df3f14aa5710014f5ae0a7b782a494",
+        "path": "/usr/local/lib/python3.14/dist-packages/transformers/utils/generic.py"
+      },
+      {
+        "hash": "9869aa549925a74112bf6fbf4ad1acd72d82bed9bcf8e9c5dbf310b99d73dda1",
+        "path": "/usr/local/lib/python3.14/dist-packages/transformers/utils/import_utils.py"
+      },
+      {
+        "hash": "cabaf45b6b6735b3cceb9c95eb7bc58c1c028901d408b6715ba29f3b63ee6be6",
+        "path": "/usr/local/lib/python3.14/dist-packages/transformers/utils/output_capturing.py"
+      },
+      {
+        "hash": "42a9689f6e5670fba51fddc5e891e1f55078e459ae3cf83ef8cb2712a9ff05e0",
+        "path": "/usr/local/lib/python3.14/dist-packages/vllm/ir/op.py"
+      },
+      {
+        "hash": "8da907211a1685ae6ee5b3d5df5a5585df984bf8558a060988893c4a31be9f64",
+        "path": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/custom_op.py"
+      },
+      {
+        "hash": "3fc6fde7adaa782929a960ff7cea99051eb4ced6ca85cfaa0a876672df83455f",
+        "path": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/activation.py"
+      },
+      {
+        "hash": "cde9399a4ac7aeb4e1d39fa8bffcf188471c435177cc5acdd7e6ed6d7ec10606",
+        "path": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/attention/attention.py"
+      },
+      {
+        "hash": "619b5b4e90413043a356d7b83102e33f0b029090a1d422b94b515b5d57d2727d",
+        "path": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/fusion/fused_act_quant.py"
+      },
+      {
+        "hash": "08771f6f1395509aa0c3362b4225823cccd5e3b860783f60c4e9644b6d09ded7",
+        "path": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/fusion/quant_activation.py"
+      },
+      {
+        "hash": "4ed096495b27e47dcb1c2fd29bd57cc1ad4401b0df2bfeaf290125359636408e",
+        "path": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/layernorm.py"
+      },
+      {
+        "hash": "f520a306d95f906a87dc5e31202e8805cc3d7adc52ec73efee8890d6877e1fd4",
+        "path": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/linear.py"
+      },
+      {
+        "hash": "51132808193fd8f7927eb96c03836aa3112889e2a437e6734cde7b798b0578b7",
+        "path": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/utils.py"
+      },
+      {
+        "hash": "ad88603285a6adda36eaa6bc7de80e8f43a2c364f6391530af0e84214a233621",
+        "path": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/vocab_parallel_embedding.py"
+      },
+      {
+        "hash": "64bcc1e9addc9495f294a5c9faa100b2dc068a9c8d0bdac078a45aad53df605d",
+        "path": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/transformers/__init__.py"
+      },
+      {
+        "hash": "498d47ad6302fd8adf851b7bb3eaa2616b6606a7287329e00a27e4a2452b2510",
+        "path": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/transformers/fusers/glu.py"
+      },
+      {
+        "hash": "4b60b34ad342e8dddb80883b5aaf8a6790bbab5a7d5d4369b381fa7ebb137477",
+        "path": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/transformers/fusers/rms_norm.py"
+      },
+      {
+        "hash": "382a47a39cb778a9283033907810ef769d2b823bc6070fa8d97f4782968bc990",
+        "path": "/usr/local/lib/python3.14/dist-packages/vllm/utils/torch_utils.py"
+      },
+      {
+        "path": "<frozen _collections_abc>"
+      },
+      {
+        "path": "<string>"
+      }
+    ]
+  },
+  "code_hash": "037b533c926c63617f5d5d1438045c4b74e1544ef26c9462a6448a0d57d53b32",
+  "compiler": {
+    "inductor": [
+      [
+        [
+          "device",
+          [
+            [
+              "name",
+              "NVIDIA A10G"
+            ]
+          ]
+        ],
+        [
+          "hash",
+          "4ab98fe3fdecb4d5f4f27a7f851534387e527d3532527bb26c15b7684e3f9db1"
+        ],
+        [
+          "version",
+          [
+            [
+              "cuda",
+              "13.2"
+            ],
+            [
+              "triton",
+              "3.8.058b25352786ff1d04468ce113f1986063da0b78640428046a28c8ede4c9126ac-e7b75e513fb868674fd2adc660c6527e4ad9e74f01120d8e2b1ad243329a0c92-28ff26b7e752df455c410418d72fd0afc5b3bfa952ca4bca95b1cfd5a31a0e2f-23d635e690d670bf61798e1259674b78c0ed5ba222ab6a455f329f27a758fc2d-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855-a39587ad88b66ea78116454125470474c2a5cd783f9d0ab81d607820596004d2-24b908043301e5dfcdbc4cdb17b9b7313e650cdfd4098b2ebfb998af8994be4e-c5d3403b88b5bb728f8ac78c55163198e418430f126c842892c68cb4b6baaa78-3aaa775f592533d06c13c99c23bd117430b1e7c732c2ae64c571d84d01ad2c39-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855-e898d9a654e9e51aecb43b263fe61102f7162375c4275307fd1830d18b814eb8-966a8105ff35077006b103266c3d8d292a56ad096a2d0dd6833027efb4bd1d50-760209b32326dd522fc1c6113cc9304f1f0ea21b32c0be83b03dc9e38ced941c-b4966729f21f0db6f20fa4cb9b2b5402c5735e1424ffba05dbd8f480dedee790-5d15c5bebef8d7aa51b21fd187e5faa95eba4a213254355bc69e0648013599f7-30106ed84518c6ca7aca08e2c0ee188755f512cc0cb2d7da8914cc48c1ad6dcc-adb54e71d0ffc3bdac437fbc97929769fbbe4ebd03e6361c6357f2a24f7c5954-27b2a5d1e8db008bacefe6019f63922bbd65926de90bb1b527ee597477d2f365-a610dc5c215589aab7a784e1c07acef3e16d53ef00f08de793899964956f4e2a-ebad24d351bb79b3068a60627c74372a07cb8cc9532ce106773402ad2515a2b4-0731cda9ecbdd902acab13604efda0f9dbeaf411bc42bdddff8454b69a62f54b-2c66ab6523cc7dcd8bdc3e68b8f8844657d7bd4fd0492774c9819b046b8f7674-f60c2bb2d8eebe1c191f4b8b819844414dd1bce243645635a094f9f92665a58e-08abee21ce6230a873ed0831f70f9570b7ce39969dbf9b2f28ae1a1992ee1cc7-1a7ae2a0c3de32df60ffc18f21a20f8dcf8bf3bc8cb018bb269b540533868829-0d99c1f30bdb86bd718c98bf026ced2a84a878f79630fa9b3fe099ce46e86ebd-113296c74fb8b8dcf67a1b82f71926842eb66d0c77fe2c4f8d0f315715a38fd4-18ba36f0d8827d4807c631a2b92f9615eb56c8aa7f914964a0bb6f2ba69f344d"
+            ]
+          ]
+        ]
+      ],
+      "9f8b344dbe7b3a7ae83ff6e227b477b50e6bd44052be8faebd6a4caa15f9f392",
+      [
+        [
+          "TYPE_CHECKING",
+          false
+        ],
+        [
+          "add_pre_grad_passes",
+          null
+        ],
+        [
+          "aggressive_fusion",
+          false
+        ],
+        [
+          "align_random_eager",
+          false
+        ],
+        [
+          "alignment_asserts",
+          true
+        ],
+        [
+          "allow_buffer_reuse",
+          true
+        ],
+        [
+          "always_keep_tensor_constants",
+          false
+        ],
+        [
+          "annotate_training",
+          false
+        ],
+        [
+          "aot_inductor.allow_stack_allocation",
+          false
+        ],
+        [
+          "aot_inductor.aoti_shim_library",
+          null
+        ],
+        [
+          "aot_inductor.aoti_shim_library_path",
+          null
+        ],
+        [
+          "aot_inductor.autotune_per_kernel_alloc",
+          false
+        ],
+        [
+          "aot_inductor.check_lowerbound",
+          true
+        ],
+        [
+          "aot_inductor.compile_wrapper_opt_level",
+          "O1"
+        ],
+        [
+          "aot_inductor.cross_target_platform",
+          null
+        ],
+        [
+          "aot_inductor.custom_op_libs",
+          null
+        ],
+        [
+          "aot_inductor.custom_ops_to_c_shims",
+          []
+        ],
+        [
+          "aot_inductor.debug_compile",
+          false
+        ],
+        [
+          "aot_inductor.debug_intermediate_value_printer",
+          "0"
+        ],
+        [
+          "aot_inductor.debug_symbols",
+          false
+        ],
+        [
+          "aot_inductor.dump_aoti_minifier",
+          false
+        ],
+        [
+          "aot_inductor.dynamic_linkage",
+          true
+        ],
+        [
+          "aot_inductor.embed_kernel_binary",
+          null
+        ],
+        [
+          "aot_inductor.emit_multi_arch_kernel",
+          null
+        ],
+        [
+          "aot_inductor.enable_frame_pointer",
+          true
+        ],
+        [
+          "aot_inductor.enable_line_tables",
+          true
+        ],
+        [
+          "aot_inductor.enable_lto",
+          false
+        ],
+        [
+          "aot_inductor.filtered_kernel_names",
+          null
+        ],
+        [
+          "aot_inductor.force_mmap_weights",
+          false
+        ],
+        [
+          "aot_inductor.link_libtorch",
+          true
+        ],
+        [
+          "aot_inductor.metadata",
+          []
+        ],
+        [
+          "aot_inductor.model_name_for_generated_files",
+          null
+        ],
+        [
+          "aot_inductor.output_path",
+          ""
+        ],
+        [
+          "aot_inductor.package",
+          false
+        ],
+        [
+          "aot_inductor.package_constants_in_so",
+          true
+        ],
+        [
+          "aot_inductor.package_constants_on_disk_format",
+          null
+        ],
+        [
+          "aot_inductor.package_cpp_only",
+          null
+        ],
+        [
+          "aot_inductor.precompile_headers",
+          true
+        ],
+        [
+          "aot_inductor.presets",
+          []
+        ],
+        [
+          "aot_inductor.raise_error_on_ignored_optimization",
+          true
+        ],
+        [
+          "aot_inductor.repro_level",
+          2
+        ],
+        [
+          "aot_inductor.serialized_in_spec",
+          ""
+        ],
+        [
+          "aot_inductor.serialized_out_spec",
+          ""
+        ],
+        [
+          "aot_inductor.use_consts_asm_build",
+          true
+        ],
+        [
+          "aot_inductor.use_minimal_arrayref_interface",
+          false
+        ],
+        [
+          "aot_inductor.use_runtime_constant_folding",
+          false
+        ],
+        [
+          "aot_inductor.weight_use_caching_allocator",
+          false
+        ],
+        [
+          "aot_inductor_mode.compile_standalone",
+          false
+        ],
+        [
+          "apply_gumbel_max_trick",
+          true
+        ],
+        [
+          "assert_indirect_indexing",
+          true
+        ],
+        [
+          "assume_32bit_indexing",
+          false
+        ],
+        [
+          "assume_aligned_inputs",
+          false
+        ],
+        [
+          "assume_unaligned_fallback_output",
+          false
+        ],
+        [
+          "aten_distributed_optimizations.allow_comms_decompositions",
+          false
+        ],
+        [
+          "aten_distributed_optimizations.bucket_exposed_first",
+          null
+        ],
+        [
+          "aten_distributed_optimizations.bucket_mode",
+          null
+        ],
+        [
+          "aten_distributed_optimizations.bucket_only_internode_comms",
+          false
+        ],
+        [
+          "aten_distributed_optimizations.collective_bucketing",
+          null
+        ],
+        [
+          "aten_distributed_optimizations.collective_estimator",
+          "analytical"
+        ],
+        [
+          "aten_distributed_optimizations.compute_estimator",
+          "benchmark"
+        ],
+        [
+          "aten_distributed_optimizations.compute_overlap_multipler",
+          null
+        ],
+        [
+          "aten_distributed_optimizations.custom_runtime_estimation",
+          null
+        ],
+        [
+          "aten_distributed_optimizations.enable_fusion_regions",
+          true
+        ],
+        [
+          "aten_distributed_optimizations.enable_low_contention_collectives",
+          false
+        ],
+        [
+          "aten_distributed_optimizations.enable_overlap_scheduling",
+          false
+        ],
+        [
+          "aten_distributed_optimizations.enable_simple_overlap",
+          true
+        ],
+        [
+          "aten_distributed_optimizations.insert_overlap_deps",
+          null
+        ],
+        [
+          "aten_distributed_optimizations.log_final_collectives_estimations",
+          false
+        ],
+        [
+          "aten_distributed_optimizations.low_contention_all_gather_ce_multicast",
+          false
+        ],
+        [
+          "aten_distributed_optimizations.low_contention_min_bytes_per_rank",
+          16777216
+        ],
+        [
+          "aten_distributed_optimizations.low_contention_skip_overlap_check",
+          false
+        ],
+        [
+          "aten_distributed_optimizations.max_coll_distance",
+          null
+        ],
+        [
+          "aten_distributed_optimizations.max_compute_pre_fetch",
+          null
+        ],
+        [
+          "aten_distributed_optimizations.max_in_flight_gb",
+          null
+        ],
+        [
+          "aten_distributed_optimizations.max_memory_increase_gb",
+          null
+        ],
+        [
+          "aten_distributed_optimizations.max_memory_increase_ratio",
+          null
+        ],
+        [
+          "aten_distributed_optimizations.overlap_scheduling_autofix_cycles",
+          false
+        ],
+        [
+          "aten_distributed_optimizations.pre_bucketing_fsdp_collectives",
+          true
+        ],
+        [
+          "aten_distributed_optimizations.pre_bucketing_fsdp_collectives_bucket_cap_mb",
+          null
+        ],
+        [
+          "aten_distributed_optimizations.pre_bucketing_fsdp_collectives_max_bucket_cap_mb",
+          500.0
+        ],
+        [
+          "aten_distributed_optimizations.pre_bucketing_fsdp_collectives_min_bucket_cap_mb",
+          10.0
+        ],
+        [
+          "aten_distributed_optimizations.pre_bucketing_fsdp_collectives_saturation_calibration_multiplier",
+          1.0
+        ],
+        [
+          "aten_distributed_optimizations.pre_bucketing_fsdp_collectives_verbose",
+          false
+        ],
+        [
+          "aten_distributed_optimizations.prioritize_bucketing_during_scheduling",
+          true
+        ],
+        [
+          "aten_distributed_optimizations.profile_guided_estimations_profile_path",
+          null
+        ],
+        [
+          "aten_distributed_optimizations.spmd_check",
+          false
+        ],
+        [
+          "aten_distributed_optimizations.spmd_mismatch",
+          "warn"
+        ],
+        [
+          "auto_chunker.amplify_ratio_threshold",
+          8
+        ],
+        [
+          "auto_chunker.enable",
+          false
+        ],
+        [
+          "auto_chunker.num_chunk",
+          null
+        ],
+        [
+          "auto_chunker.output_size_threshold",
+          1048576
+        ],
+        [
+          "autoheuristic_collect.mixed_mm",
+          false
+        ],
+        [
+          "autoheuristic_collect.pad_mm",
+          false
+        ],
+        [
+          "autoheuristic_log_path",
+          "DEFAULT"
+        ],
+        [
+          "autoheuristic_use.mixed_mm",
+          true
+        ],
+        [
+          "autoheuristic_use.pad_mm",
+          null
+        ],
+        [
+          "autotune_cudagraph_benchmarking",
+          false
+        ],
+        [
+          "autotune_fallback_to_aten",
+          false
+        ],
+        [
+          "autotune_in_subproc",
+          false
+        ],
+        [
+          "autotune_lookup_table",
+          []
+        ],
+        [
+          "autotune_multi_device",
+          false
+        ],
+        [
+          "autotune_num_choices_displayed",
+          10
+        ],
+        [
+          "b2b_gemm_pass",
+          false
+        ],
+        [
+          "batch_fusion",
+          true
+        ],
+        [
+          "batch_invariant",
+          false
+        ],
+        [
+          "benchmark_combo_kernel",
+          false
+        ],
+        [
+          "benchmark_epilogue_fusion",
+          true
+        ],
+        [
+          "benchmark_fusion",
+          false
+        ],
+        [
+          "benchmark_harness",
+          true
+        ],
+        [
+          "benchmark_kernel",
+          false
+        ],
+        [
+          "bucket_all_gathers_bucket_mode",
+          "default"
+        ],
+        [
+          "bucket_all_gathers_fx",
+          "none"
+        ],
+        [
+          "bucket_all_gathers_fx_bucket_size_determinator",
+          null
+        ],
+        [
+          "bucket_all_reduces_fx",
+          "none"
+        ],
+        [
+          "bucket_all_reduces_fx_bucket_size_determinator",
+          null
+        ],
+        [
+          "bucket_reduce_scatters_bucket_mode",
+          "default"
+        ],
+        [
+          "bucket_reduce_scatters_fx",
+          "none"
+        ],
+        [
+          "bucket_reduce_scatters_fx_bucket_size_determinator",
+          null
+        ],
+        [
+          "bundle_triton_into_fx_graph_cache",
+          true
+        ],
+        [
+          "bundled_autotune_remote_cache",
+          null
+        ],
+        [
+          "bw_outputs_user_visible",
+          true
+        ],
+        [
+          "cache_sdpa_constraint",
+          false
+        ],
+        [
+          "can_inplace_pad_graph_input",
+          false
+        ],
+        [
+          "check_stack_no_cycles_TESTING_ONLY",
+          false
+        ],
+        [
+          "collective_benchmark_nruns",
+          50
+        ],
+        [
+          "collective_benchmark_timeout",
+          30.0
+        ],
+        [
+          "combo_kernel_allow_mixed_sizes",
+          1
+        ],
+        [
+          "combo_kernel_autotune_grouping",
+          true
+        ],
+        [
+          "combo_kernel_compile_time_autotune",
+          false
+        ],
+        [
+          "combo_kernel_foreach_dynamic_shapes",
+          true
+        ],
+        [
+          "combo_kernel_max_distance",
+          -1
+        ],
+        [
+          "combo_kernel_max_num_args",
+          250
+        ],
+        [
+          "combo_kernel_max_num_nodes",
+          8
+        ],
+        [
+          "combo_kernel_peak_memory_increase_gb",
+          null
+        ],
+        [
+          "combo_kernel_peak_memory_pct_threshold",
+          0.05
+        ],
+        [
+          "combo_kernel_per_subkernel_blocks",
+          false
+        ],
+        [
+          "combo_kernels",
+          false
+        ],
+        [
+          "combo_kernels_autotune",
+          1
+        ],
+        [
+          "combo_kernels_pointwise_only",
+          false
+        ],
+        [
+          "comment_origin",
+          false
+        ],
+        [
+          "compile_worker_wait_timeout",
+          0
+        ],
+        [
+          "compile_worker_watchdog_interval_seconds",
+          60
+        ],
+        [
+          "comprehensive_padding",
+          true
+        ],
+        [
+          "compute_all_bounds",
+          false
+        ],
+        [
+          "constant_and_index_propagation",
+          true
+        ],
+        [
+          "conv_1x1_as_mm",
+          false
+        ],
+        [
+          "coordinate_descent_check_all_directions",
+          false
+        ],
+        [
+          "coordinate_descent_search_radius",
+          1
+        ],
+        [
+          "coordinate_descent_tuning",
+          false
+        ],
+        [
+          "cpp.cxx",
+          [
+            null,
+            "g++"
+          ]
+        ],
+        [
+          "cpp.descriptive_names",
+          "original_aten"
+        ],
+        [
+          "cpp.dynamic_threads",
+          false
+        ],
+        [
+          "cpp.enable_concat_linear",
+          false
+        ],
+        [
+          "cpp.enable_floating_point_contract_flag",
+          "off"
+        ],
+        [
+          "cpp.enable_grouped_gemm_template",
+          false
+        ],
+        [
+          "cpp.enable_kernel_context_guard",
+          false
+        ],
+        [
+          "cpp.enable_kernel_profile",
+          false
+        ],
+        [
+          "cpp.enable_loop_tail_vec",
+          true
+        ],
+        [
+          "cpp.enable_tiling_heuristics",
+          true
+        ],
+        [
+          "cpp.enable_unsafe_math_opt_flag",
+          false
+        ],
+        [
+          "cpp.fallback_scatter_reduce_sum",
+          true
+        ],
+        [
+          "cpp.force_inline_kernel",
+          false
+        ],
+        [
+          "cpp.gemm_cache_blocking",
+          null
+        ],
+        [
+          "cpp.gemm_max_k_slices",
+          1
+        ],
+        [
+          "cpp.gemm_thread_factors",
+          null
+        ],
+        [
+          "cpp.inject_log1p_bug_TESTING_ONLY",
+          null
+        ],
+        [
+          "cpp.inject_relu_bug_TESTING_ONLY",
+          null
+        ],
+        [
+          "cpp.march",
+          null
+        ],
+        [
+          "cpp.max_horizontal_fusion_size",
+          16
+        ],
+        [
+          "cpp.min_chunk_size",
+          512
+        ],
+        [
+          "cpp.no_redundant_loops",
+          true
+        ],
+        [
+          "cpp.simdlen",
+          null
+        ],
+        [
+          "cpp.threads",
+          -1
+        ],
+        [
+          "cpp.use_constexpr_for_int_array",
+          true
+        ],
+        [
+          "cpp.use_decompose_tanh",
+          false
+        ],
+        [
+          "cpp.use_small_dequant_buffer",
+          false
+        ],
+        [
+          "cpp.use_two_step_variance_threshold",
+          1024
+        ],
+        [
+          "cpp.vec_isa_ok",
+          null
+        ],
+        [
+          "cpp.weight_prepack",
+          true
+        ],
+        [
+          "cpp_cache_precompile_headers",
+          true
+        ],
+        [
+          "cpp_wrapper",
+          false
+        ],
+        [
+          "cpp_wrapper_build_separate",
+          false
+        ],
+        [
+          "cpu_backend",
+          "cpp"
+        ],
+        [
+          "cpu_gpu_bw",
+          50.0
+        ],
+        [
+          "cuda.arch",
+          null
+        ],
+        [
+          "cuda.binary_remote_cache_force_write",
+          false
+        ],
+        [
+          "cuda.compile_opt_level",
+          "-O1"
+        ],
+        [
+          "cuda.cuda_cxx",
+          null
+        ],
+        [
+          "cuda.cutlass_backend_min_gemm_size",
+          1
+        ],
+        [
+          "cuda.cutlass_dynamic_cluster_fallback",
+          [
+            2,
+            1,
+            1
+          ]
+        ],
+        [
+          "cuda.cutlass_dynamic_cluster_shape",
+          [
+            2,
+            1,
+            1
+          ]
+        ],
+        [
+          "cuda.cutlass_enabled_ops",
+          "all"
+        ],
+        [
+          "cuda.cutlass_epilogue_fusion_enabled",
+          false
+        ],
+        [
+          "cuda.cutlass_hash_with_compile_cmd",
+          false
+        ],
+        [
+          "cuda.cutlass_instantiation_level",
+          "0"
+        ],
+        [
+          "cuda.cutlass_max_profiling_configs",
+          null
+        ],
+        [
+          "cuda.cutlass_max_profiling_swizzle_options",
+          [
+            1,
+            2,
+            4,
+            8
+          ]
+        ],
+        [
+          "cuda.cutlass_op_allowlist_regex",
+          null
+        ],
+        [
+          "cuda.cutlass_op_denylist_regex",
+          null
+        ],
+        [
+          "cuda.cutlass_prescreening",
+          true
+        ],
+        [
+          "cuda.cutlass_tma_only",
+          false
+        ],
+        [
+          "cuda.enable_caching_codegen",
+          true
+        ],
+        [
+          "cuda.enable_cuda_lto",
+          false
+        ],
+        [
+          "cuda.enable_debug_info",
+          false
+        ],
+        [
+          "cuda.enable_ptxas_info",
+          false
+        ],
+        [
+          "cuda.generate_test_runner",
+          false
+        ],
+        [
+          "cuda.upload_to_binary_remote_cache",
+          false
+        ],
+        [
+          "cuda.use_binary_remote_cache",
+          true
+        ],
+        [
+          "cuda.use_fast_math",
+          false
+        ],
+        [
+          "cuda.version",
+          null
+        ],
+        [
+          "cuda_backend",
+          "triton"
+        ],
+        [
+          "cudagraph_unsafe_unbacked_ops",
+          []
+        ],
+        [
+          "custom_partitioner_fn",
+          null
+        ],
+        [
+          "custom_should_partition_ops",
+          []
+        ],
+        [
+          "cutedsl_enable_autotuning",
+          false
+        ],
+        [
+          "cutlass.binary_remote_cache_force_write",
+          false
+        ],
+        [
+          "cutlass.compile_opt_level",
+          "-O1"
+        ],
+        [
+          "cutlass.cutlass_backend_min_gemm_size",
+          1
+        ],
+        [
+          "cutlass.cutlass_dynamic_cluster_fallback",
+          [
+            2,
+            1,
+            1
+          ]
+        ],
+        [
+          "cutlass.cutlass_dynamic_cluster_shape",
+          [
+            2,
+            1,
+            1
+          ]
+        ],
+        [
+          "cutlass.cutlass_enabled_ops",
+          "all"
+        ],
+        [
+          "cutlass.cutlass_epilogue_fusion_enabled",
+          false
+        ],
+        [
+          "cutlass.cutlass_hash_with_compile_cmd",
+          false
+        ],
+        [
+          "cutlass.cutlass_instantiation_level",
+          "0"
+        ],
+        [
+          "cutlass.cutlass_max_profiling_configs",
+          null
+        ],
+        [
+          "cutlass.cutlass_max_profiling_swizzle_options",
+          [
+            1,
+            2,
+            4,
+            8
+          ]
+        ],
+        [
+          "cutlass.cutlass_op_allowlist_regex",
+          null
+        ],
+        [
+          "cutlass.cutlass_op_denylist_regex",
+          null
+        ],
+        [
+          "cutlass.cutlass_prescreening",
+          true
+        ],
+        [
+          "cutlass.cutlass_tma_only",
+          false
+        ],
+        [
+          "cutlass.enable_caching_codegen",
+          true
+        ],
+        [
+          "cutlass.enable_debug_info",
+          false
+        ],
+        [
+          "cutlass.generate_test_runner",
+          false
+        ],
+        [
+          "cutlass.upload_to_binary_remote_cache",
+          false
+        ],
+        [
+          "cutlass.use_binary_remote_cache",
+          true
+        ],
+        [
+          "cutlass.use_fast_math",
+          false
+        ],
+        [
+          "dce",
+          false
+        ],
+        [
+          "debug",
+          false
+        ],
+        [
+          "debug_fusion",
+          false
+        ],
+        [
+          "debug_index_asserts",
+          false
+        ],
+        [
+          "debug_ir_traceback",
+          false
+        ],
+        [
+          "decompose_mem_bound_mm",
+          false
+        ],
+        [
+          "decompose_shard_dim_alltoall",
+          false
+        ],
+        [
+          "dedup_reduce_scatters",
+          false
+        ],
+        [
+          "delay_realize_cheap_outputs",
+          true
+        ],
+        [
+          "deterministic",
+          false
+        ],
+        [
+          "developer_warnings",
+          false
+        ],
+        [
+          "disable_cpp_codegen",
+          false
+        ],
+        [
+          "disable_padding_cpu",
+          true
+        ],
+        [
+          "disable_progress",
+          true
+        ],
+        [
+          "disabled_passes",
+          ""
+        ],
+        [
+          "distributed_max_autotune_gemm",
+          false
+        ],
+        [
+          "do_not_emit_runtime_assertions",
+          false
+        ],
+        [
+          "dynamic_scale_rblock",
+          true
+        ],
+        [
+          "eager_numerics.disable_ftz",
+          false
+        ],
+        [
+          "eager_numerics.division_rounding",
+          false
+        ],
+        [
+          "eager_numerics.use_pytorch_libdevice",
+          false
+        ],
+        [
+          "efficient_conv_bn_eval_fx_passes",
+          false
+        ],
+        [
+          "emulate_precision_casts",
+          false
+        ],
+        [
+          "emulate_precision_casts_on_saved_tensors",
+          true
+        ],
+        [
+          "enable_auto_functionalized_v2",
+          true
+        ],
+        [
+          "enable_autograd_for_aot",
+          false
+        ],
+        [
+          "enable_caching_generated_triton_templates",
+          true
+        ],
+        [
+          "enable_linear_binary_folding",
+          false
+        ],
+        [
+          "enabled_metric_tables",
+          ""
+        ],
+        [
+          "epilogue_fusion",
+          true
+        ],
+        [
+          "epilogue_fusion_first",
+          false
+        ],
+        [
+          "epilogue_fusion_user_defined_triton_kernel",
+          false
+        ],
+        [
+          "epilogue_fusion_with_atomic_add",
+          false
+        ],
+        [
+          "estimate_op_runtime",
+          "default"
+        ],
+        [
+          "expand_dimension_for_pointwise_nodes",
+          false
+        ],
+        [
+          "external_matmul",
+          []
+        ],
+        [
+          "fallback_by_default",
+          false
+        ],
+        [
+          "fallback_embedding_bag_byte_unpack",
+          false
+        ],
+        [
+          "fallback_random",
+          false
+        ],
+        [
+          "file_lock_timeout",
+          600
+        ],
+        [
+          "force_fuse_int_mm_with_mul",
+          false
+        ],
+        [
+          "force_layout_optimization",
+          false
+        ],
+        [
+          "force_pointwise_cat",
+          false
+        ],
+        [
+          "force_shape_pad",
+          false
+        ],
+        [
+          "freezing",
+          false
+        ],
+        [
+          "freezing_discard_parameters",
+          false
+        ],
+        [
+          "fx_passes_numeric_check",
+          [
+            [
+              "num_iterations",
+              1
+            ],
+            [
+              "pre_grad",
+              false
+            ],
+            [
+              "precision",
+              0.0001
+            ],
+            [
+              "requires_optimizer",
+              true
+            ]
+          ]
+        ],
+        [
+          "fx_wrapper",
+          false
+        ],
+        [
+          "generate_intermediate_hooks",
+          false
+        ],
+        [
+          "global_cache_dir",
+          null
+        ],
+        [
+          "graph_partition",
+          true
+        ],
+        [
+          "group_fusion",
+          false
+        ],
+        [
+          "halide.asserts",
+          false
+        ],
+        [
+          "halide.cpu_target",
+          "host"
+        ],
+        [
+          "halide.debug",
+          false
+        ],
+        [
+          "halide.gpu_target",
+          "host-cuda"
+        ],
+        [
+          "halide.scan_kernels",
+          false
+        ],
+        [
+          "halide.scheduler_cpu",
+          "Adams2019"
+        ],
+        [
+          "halide.scheduler_cuda",
+          "Anderson2021"
+        ],
+        [
+          "implicit_fallbacks",
+          true
+        ],
+        [
+          "incremental_autotune",
+          false
+        ],
+        [
+          "inductor_choices_class",
+          null
+        ],
+        [
+          "inductor_default_autotune_rep",
+          100
+        ],
+        [
+          "inductor_default_autotune_warmup",
+          25
+        ],
+        [
+          "inplace_buffers",
+          true
+        ],
+        [
+          "inplace_padding",
+          true
+        ],
+        [
+          "inter_node_bw",
+          null
+        ],
+        [
+          "intra_node_bw",
+          null
+        ],
+        [
+          "is_nightly_or_source",
+          false
+        ],
+        [
+          "is_predispatch",
+          false
+        ],
+        [
+          "joint_graph_constant_folding",
+          true
+        ],
+        [
+          "keep_addmm_fused_for_half_dtypes",
+          true
+        ],
+        [
+          "keep_output_stride",
+          true
+        ],
+        [
+          "keep_static_cubin_raw",
+          false
+        ],
+        [
+          "kernel_name_max_ops",
+          10
+        ],
+        [
+          "layout_opt_default",
+          "1"
+        ],
+        [
+          "layout_optimization",
+          true
+        ],
+        [
+          "log_tlparse",
+          false
+        ],
+        [
+          "lookup_table.check_src_hash",
+          true
+        ],
+        [
+          "lookup_table.table",
+          null
+        ],
+        [
+          "loop_index_inversion_in_fusion",
+          true
+        ],
+        [
+          "loop_ordering_after_fusion",
+          true
+        ],
+        [
+          "loop_reindexing_after_fusion",
+          true
+        ],
+        [
+          "max_autotune",
+          false
+        ],
+        [
+          "max_autotune_allow_flexible_layouts",
+          false
+        ],
+        [
+          "max_autotune_conv_backends",
+          "ATEN,TRITON"
+        ],
+        [
+          "max_autotune_conv_bwd_input_backends",
+          "ATEN"
+        ],
+        [
+          "max_autotune_conv_bwd_weight_backends",
+          "ATEN"
+        ],
+        [
+          "max_autotune_flex_search_space",
+          "DEFAULT"
+        ],
+        [
+          "max_autotune_gemm",
+          false
+        ],
+        [
+          "max_autotune_gemm_backends",
+          "ATEN,TRITON,CPP"
+        ],
+        [
+          "max_autotune_gemm_search_space",
+          "DEFAULT"
+        ],
+        [
+          "max_autotune_pointwise",
+          false
+        ],
+        [
+          "max_autotune_prune_choices_based_on_shared_mem",
+          false
+        ],
+        [
+          "max_autotune_report_choices_stats",
+          true
+        ],
+        [
+          "max_autotune_subproc_graceful_timeout_seconds",
+          0.0
+        ],
+        [
+          "max_autotune_subproc_result_timeout_seconds",
+          60.0
+        ],
+        [
+          "max_autotune_subproc_terminate_timeout_seconds",
+          0.0
+        ],
+        [
+          "max_complex_pointwise_cat_inputs",
+          8
+        ],
+        [
+          "max_epilogue_benchmarked_choices",
+          1
+        ],
+        [
+          "max_fusion_buffer_group_pairwise_attempts",
+          64
+        ],
+        [
+          "max_fusion_size",
+          64
+        ],
+        [
+          "max_fusion_unique_io_buffers",
+          null
+        ],
+        [
+          "max_pointwise_cat_inputs",
+          8
+        ],
+        [
+          "memory_planning",
+          false
+        ],
+        [
+          "memory_pool",
+          "intermediates"
+        ],
+        [
+          "min_num_split",
+          0
+        ],
+        [
+          "min_overlap_ratio",
+          1.1
+        ],
+        [
+          "mixed_mm_choice",
+          "heuristic"
+        ],
+        [
+          "mtia.disable_welford_reduction",
+          false
+        ],
+        [
+          "multi_kernel_hints",
+          []
+        ],
+        [
+          "nan_asserts",
+          false
+        ],
+        [
+          "non_blocking_remote_cache_write",
+          true
+        ],
+        [
+          "numerics",
+          "default"
+        ],
+        [
+          "nvgemm_max_profiling_configs",
+          10
+        ],
+        [
+          "nvgemm_supplement_configs",
+          false
+        ],
+        [
+          "nvgemm_swap_ab",
+          false
+        ],
+        [
+          "online_softmax",
+          true
+        ],
+        [
+          "optimize_scatter_upon_const_tensor",
+          true
+        ],
+        [
+          "pad_channels_last",
+          false
+        ],
+        [
+          "pad_dynamic_shapes",
+          false
+        ],
+        [
+          "pad_outputs",
+          false
+        ],
+        [
+          "padding_alignment_bytes",
+          128
+        ],
+        [
+          "padding_stride_threshold",
+          1024
+        ],
+        [
+          "partitioned_scatter_enabled",
+          false
+        ],
+        [
+          "partitioned_scatter_force",
+          false
+        ],
+        [
+          "partitioned_scatter_max_partitions",
+          64
+        ],
+        [
+          "partitioned_scatter_min_contention_ratio",
+          4.0
+        ],
+        [
+          "partitioned_scatter_min_index_size",
+          4096
+        ],
+        [
+          "partitioned_scatter_min_partitions",
+          2
+        ],
+        [
+          "partitioned_scatter_non_model_floor_bytes",
+          1500000000
+        ],
+        [
+          "pattern_matcher",
+          true
+        ],
+        [
+          "permute_fusion",
+          false
+        ],
+        [
+          "pick_loop_orders",
+          true
+        ],
+        [
+          "pipeline_max_autotune_gemm",
+          false
+        ],
+        [
+          "post_grad_fusion_options",
+          []
+        ],
+        [
+          "pre_grad_fusion_options",
+          []
+        ],
+        [
+          "precompilation_timeout_seconds",
+          300
+        ],
+        [
+          "profile_bandwidth",
+          false
+        ],
+        [
+          "profile_bandwidth_output",
+          null
+        ],
+        [
+          "profile_bandwidth_regex",
+          ""
+        ],
+        [
+          "profile_bandwidth_with_do_bench_using_profiling",
+          false
+        ],
+        [
+          "profiler_mark_wrapper_call",
+          false
+        ],
+        [
+          "prologue_fusion",
+          true
+        ],
+        [
+          "quiesce_async_compile_pool",
+          true
+        ],
+        [
+          "quiesce_async_compile_time",
+          60
+        ],
+        [
+          "realize_acc_reads_size_threshold",
+          null
+        ],
+        [
+          "realize_acc_reads_threshold",
+          null
+        ],
+        [
+          "realize_cpu_acc_reads_threshold",
+          12
+        ],
+        [
+          "realize_cpu_opcount_threshold",
+          50
+        ],
+        [
+          "realize_opcount_threshold",
+          null
+        ],
+        [
+          "realize_opusers_threshold",
+          5
+        ],
+        [
+          "realize_reads_threshold",
+          4
+        ],
+        [
+          "remote_gemm_autotune_cache",
+          false
+        ],
+        [
+          "remove_pre_grad_passes",
+          null
+        ],
+        [
+          "reorder_for_compute_comm_overlap",
+          false
+        ],
+        [
+          "reorder_for_compute_comm_overlap_passes",
+          []
+        ],
+        [
+          "reorder_for_locality",
+          true
+        ],
+        [
+          "reorder_for_locality_in_training",
+          false
+        ],
+        [
+          "reorder_for_peak_memory",
+          true
+        ],
+        [
+          "reorder_for_peak_memory_debug",
+          false
+        ],
+        [
+          "reorder_prefetch_limit",
+          null
+        ],
+        [
+          "rocm.arch",
+          []
+        ],
+        [
+          "rocm.ck_dir",
+          null
+        ],
+        [
+          "rocm.ck_max_profiling_configs",
+          null
+        ],
+        [
+          "rocm.ck_supported_arch",
+          [
+            "gfx90a",
+            "gfx942",
+            "gfx950"
+          ]
+        ],
+        [
+          "rocm.ck_tile_max_profiling_configs",
+          null
+        ],
+        [
+          "rocm.compile_opt_level",
+          "-O2"
+        ],
+        [
+          "rocm.contiguous_threshold",
+          16
+        ],
+        [
+          "rocm.flush_denormals",
+          true
+        ],
+        [
+          "rocm.generate_test_runner",
+          false
+        ],
+        [
+          "rocm.is_debug",
+          false
+        ],
+        [
+          "rocm.kBatch_sweep",
+          null
+        ],
+        [
+          "rocm.n_max_profiling_configs",
+          null
+        ],
+        [
+          "rocm.origami",
+          true
+        ],
+        [
+          "rocm.origami_topk",
+          6
+        ],
+        [
+          "rocm.print_kernel_resource_usage",
+          false
+        ],
+        [
+          "rocm.rocm_home",
+          null
+        ],
+        [
+          "rocm.save_temps",
+          false
+        ],
+        [
+          "rocm.split_k_threshold",
+          16
+        ],
+        [
+          "rocm.use_fast_math",
+          true
+        ],
+        [
+          "rocm.use_preselected_instances",
+          false
+        ],
+        [
+          "run_jit_post_compile_hook",
+          false
+        ],
+        [
+          "runtime_estimations_mms_benchmark",
+          false
+        ],
+        [
+          "runtime_triton_nan_asserts",
+          false
+        ],
+        [
+          "save_args",
+          false
+        ],
+        [
+          "scalar_asserts",
+          true
+        ],
+        [
+          "score_fusion_memory_threshold",
+          10
+        ],
+        [
+          "search_autotune_cache",
+          false
+        ],
+        [
+          "selective_decompose",
+          false
+        ],
+        [
+          "shape_padding",
+          true
+        ],
+        [
+          "size_asserts",
+          true
+        ],
+        [
+          "size_threshold_for_succ_based_strategy",
+          0
+        ],
+        [
+          "sleep_sec_TESTING_ONLY",
+          null
+        ],
+        [
+          "small_memory_access_threshold",
+          16777216
+        ],
+        [
+          "split_cat_fx_passes",
+          true
+        ],
+        [
+          "split_reductions",
+          true
+        ],
+        [
+          "static_launch_user_defined_triton_kernels",
+          false
+        ],
+        [
+          "static_weight_shapes",
+          true
+        ],
+        [
+          "strict_output_strides",
+          false
+        ],
+        [
+          "strict_signed_zero",
+          false
+        ],
+        [
+          "strict_static_cuda_launcher",
+          false
+        ],
+        [
+          "test_configs.assume_bucketing_reduces_latency",
+          true
+        ],
+        [
+          "test_configs.autotune_choice_desc_regex",
+          null
+        ],
+        [
+          "test_configs.autotune_choice_name_regex",
+          null
+        ],
+        [
+          "test_configs.bisect_keep_custom_backend_for_inductor",
+          false
+        ],
+        [
+          "test_configs.bisect_pre_grad_graph",
+          false
+        ],
+        [
+          "test_configs.distort_benchmarking_result",
+          ""
+        ],
+        [
+          "test_configs.force_custom_op_decomposition",
+          null
+        ],
+        [
+          "test_configs.force_extern_kernel_in_multi_template",
+          false
+        ],
+        [
+          "test_configs.force_filter_reduction_configs",
+          false
+        ],
+        [
+          "test_configs.force_no_impl_grouping",
+          false
+        ],
+        [
+          "test_configs.graphsafe_rng_func_ignores_fallback_random",
+          false
+        ],
+        [
+          "test_configs.max_flex_configs",
+          null
+        ],
+        [
+          "test_configs.max_mm_configs",
+          null
+        ],
+        [
+          "test_configs.runtime_triton_dtype_assert",
+          false
+        ],
+        [
+          "test_configs.runtime_triton_shape_assert",
+          false
+        ],
+        [
+          "test_configs.static_cpp_dtype_assert",
+          false
+        ],
+        [
+          "test_configs.track_memory_lifecycle",
+          null
+        ],
+        [
+          "test_configs.use_libtorch",
+          false
+        ],
+        [
+          "torchinductor_worker_logpath",
+          ""
+        ],
+        [
+          "tpu_backend",
+          "pallas"
+        ],
+        [
+          "triton.autotune_at_compile_time",
+          null
+        ],
+        [
+          "triton.autotune_cublasLt",
+          true
+        ],
+        [
+          "triton.autotune_pointwise",
+          true
+        ],
+        [
+          "triton.autotune_with_sample_inputs",
+          false
+        ],
+        [
+          "triton.coalesce_tiling_analysis",
+          true
+        ],
+        [
+          "triton.codegen_upcast_to_fp32",
+          true
+        ],
+        [
+          "triton.cooperative_reductions",
+          false
+        ],
+        [
+          "triton.cudagraph_capture_sizes",
+          null
+        ],
+        [
+          "triton.cudagraph_dynamic_shape_warn_limit",
+          8
+        ],
+        [
+          "triton.cudagraph_min_partition_size",
+          0
+        ],
+        [
+          "triton.cudagraph_or_error",
+          false
+        ],
+        [
+          "triton.cudagraph_partition_memory_budget",
+          1.1
+        ],
+        [
+          "triton.cudagraph_skip_dynamic_graphs",
+          false
+        ],
+        [
+          "triton.cudagraph_support_input_mutation",
+          true
+        ],
+        [
+          "triton.cudagraph_trees",
+          true
+        ],
+        [
+          "triton.cudagraph_trees_generation_cloning",
+          null
+        ],
+        [
+          "triton.cudagraph_trees_history_recording",
+          false
+        ],
+        [
+          "triton.cudagraph_trees_objgraph",
+          false
+        ],
+        [
+          "triton.cudagraph_unexpected_rerecord_limit",
+          128
+        ],
+        [
+          "triton.cudagraphs",
+          false
+        ],
+        [
+          "triton.debug_dump_kernel_inputs",
+          []
+        ],
+        [
+          "triton.debug_sync_graph",
+          false
+        ],
+        [
+          "triton.debug_sync_kernel",
+          false
+        ],
+        [
+          "triton.decompose_k_threshold",
+          32
+        ],
+        [
+          "triton.decompose_sort_ops",
+          false
+        ],
+        [
+          "triton.dense_indexing",
+          false
+        ],
+        [
+          "triton.descriptive_names",
+          "original_aten"
+        ],
+        [
+          "triton.disallow_failing_autotune_kernels_TESTING_ONLY",
+          false
+        ],
+        [
+          "triton.divisible_by_16",
+          true
+        ],
+        [
+          "triton.dynamic_disable_pipelining",
+          true
+        ],
+        [
+          "triton.emit_pointer_range_32",
+          true
+        ],
+        [
+          "triton.enable_host_side_tma",
+          false
+        ],
+        [
+          "triton.enable_pdl",
+          false
+        ],
+        [
+          "triton.enable_persistent_tma_matmul",
+          false
+        ],
+        [
+          "triton.enable_template_autows",
+          false
+        ],
+        [
+          "triton.enable_template_tma_store",
+          false
+        ],
+        [
+          "triton.enable_tma_load_for_template_epilogue",
+          false
+        ],
+        [
+          "triton.fast_path_cudagraph_asserts",
+          false
+        ],
+        [
+          "triton.force_cooperative_reductions",
+          false
+        ],
+        [
+          "triton.force_cudagraph_sync",
+          false
+        ],
+        [
+          "triton.force_cudagraphs_warmup",
+          false
+        ],
+        [
+          "triton.inject_relu_bug_TESTING_ONLY",
+          null
+        ],
+        [
+          "triton.max_kernel_dump_occurrences",
+          3
+        ],
+        [
+          "triton.max_tiles",
+          null
+        ],
+        [
+          "triton.min_split_scan_rblock",
+          256
+        ],
+        [
+          "triton.mix_order_reduction",
+          true
+        ],
+        [
+          "triton.mix_order_reduction_allow_multi_stages",
+          true
+        ],
+        [
+          "triton.mix_order_reduction_autotune_split_size",
+          false
+        ],
+        [
+          "triton.mix_order_reduction_initial_xblock",
+          1
+        ],
+        [
+          "triton.mix_order_reduction_max_reads",
+          10
+        ],
+        [
+          "triton.mix_order_reduction_non_strict_mode",
+          false
+        ],
+        [
+          "triton.mix_order_reduction_split_size",
+          null
+        ],
+        [
+          "triton.multi_kernel",
+          0
+        ],
+        [
+          "triton.native_matmul",
+          false
+        ],
+        [
+          "triton.nested_reduction",
+          false
+        ],
+        [
+          "triton.num_decompose_k_splits",
+          10
+        ],
+        [
+          "triton.persistent_reductions",
+          true
+        ],
+        [
+          "triton.prefer_nd_tiling",
+          false
+        ],
+        [
+          "triton.proton_group_by_sm",
+          true
+        ],
+        [
+          "triton.proton_output_dir",
+          null
+        ],
+        [
+          "triton.proton_per_cta_occupancy",
+          true
+        ],
+        [
+          "triton.proton_profiling",
+          false
+        ],
+        [
+          "triton.proton_split_invocations",
+          true
+        ],
+        [
+          "triton.reorder_for_reducing_graph_partitions",
+          true
+        ],
+        [
+          "triton.skip_cudagraph_warmup",
+          false
+        ],
+        [
+          "triton.skip_l1_cache",
+          false
+        ],
+        [
+          "triton.slow_path_cudagraph_asserts",
+          true
+        ],
+        [
+          "triton.spill_threshold",
+          16
+        ],
+        [
+          "triton.store_cubin",
+          false
+        ],
+        [
+          "triton.tile_reductions",
+          false
+        ],
+        [
+          "triton.tiling_prevents_pointwise_fusion",
+          true
+        ],
+        [
+          "triton.tiling_prevents_reduction_fusion",
+          true
+        ],
+        [
+          "triton.tlx_mode",
+          null
+        ],
+        [
+          "triton.transpose_discontiguous_tensor_descriptor",
+          true
+        ],
+        [
+          "triton.unique_kernel_names",
+          true
+        ],
+        [
+          "triton.unique_user_kernel_names",
+          false
+        ],
+        [
+          "triton.use_block_ptr",
+          false
+        ],
+        [
+          "triton.use_tensor_descriptor",
+          false
+        ],
+        [
+          "triton.use_two_step_variance_min_numel",
+          1024
+        ],
+        [
+          "triton.use_two_step_variance_threshold",
+          32768
+        ],
+        [
+          "triton_disable_device_detection",
+          false
+        ],
+        [
+          "triton_kernel_default_layout_constraint",
+          "needs_fixed_stride_order"
+        ],
+        [
+          "unbacked_symint_fallback",
+          8192
+        ],
+        [
+          "unroll_reductions_threshold",
+          8
+        ],
+        [
+          "unsafe_ignore_unsupported_triton_autotune_args",
+          false
+        ],
+        [
+          "unsafe_marked_cacheable_functions",
+          []
+        ],
+        [
+          "unsafe_skip_cache_dynamic_shape_guards",
+          false
+        ],
+        [
+          "use_dce",
+          true
+        ],
+        [
+          "use_experimental_benchmarker",
+          true
+        ],
+        [
+          "use_fast_math",
+          false
+        ],
+        [
+          "use_fast_triton_launcher",
+          true
+        ],
+        [
+          "use_joint_graph_passes",
+          true
+        ],
+        [
+          "use_launch_metadata_schema",
+          true
+        ],
+        [
+          "use_mixed_mm",
+          true
+        ],
+        [
+          "use_post_grad_passes",
+          true
+        ],
+        [
+          "use_pre_grad_passes",
+          true
+        ],
+        [
+          "use_static_cuda_launcher",
+          true
+        ],
+        [
+          "use_torch_profiler_benchmarker",
+          false
+        ],
+        [
+          "verbose_progress",
+          false
+        ],
+        [
+          "warn_mix_layout",
+          false
+        ],
+        [
+          "worker_log_path",
+          null
+        ],
+        [
+          "worker_suppress_logging",
+          true
+        ],
+        [
+          "wrap_inductor_compiled_regions",
+          false
+        ],
+        [
+          "write_are_deterministic_algorithms_enabled",
+          true
+        ],
+        [
+          "xpu.arch",
+          null
+        ],
+        [
+          "xpu.binary_remote_cache_force_write",
+          false
+        ],
+        [
+          "xpu.compile_opt_level",
+          "-O1"
+        ],
+        [
+          "xpu.cutlass_backend_min_gemm_size",
+          1
+        ],
+        [
+          "xpu.cutlass_dynamic_cluster_fallback",
+          [
+            2,
+            1,
+            1
+          ]
+        ],
+        [
+          "xpu.cutlass_dynamic_cluster_shape",
+          [
+            2,
+            1,
+            1
+          ]
+        ],
+        [
+          "xpu.cutlass_enabled_ops",
+          "all"
+        ],
+        [
+          "xpu.cutlass_epilogue_fusion_enabled",
+          false
+        ],
+        [
+          "xpu.cutlass_hash_with_compile_cmd",
+          false
+        ],
+        [
+          "xpu.cutlass_instantiation_level",
+          "0"
+        ],
+        [
+          "xpu.cutlass_max_profiling_configs",
+          null
+        ],
+        [
+          "xpu.cutlass_max_profiling_swizzle_options",
+          [
+            1,
+            2,
+            4,
+            8
+          ]
+        ],
+        [
+          "xpu.cutlass_op_allowlist_regex",
+          null
+        ],
+        [
+          "xpu.cutlass_op_denylist_regex",
+          null
+        ],
+        [
+          "xpu.cutlass_prescreening",
+          true
+        ],
+        [
+          "xpu.cutlass_tma_only",
+          false
+        ],
+        [
+          "xpu.enable_caching_codegen",
+          true
+        ],
+        [
+          "xpu.enable_debug_info",
+          false
+        ],
+        [
+          "xpu.generate_test_runner",
+          false
+        ],
+        [
+          "xpu.oneapi_root",
+          null
+        ],
+        [
+          "xpu.upload_to_binary_remote_cache",
+          false
+        ],
+        [
+          "xpu.use_binary_remote_cache",
+          true
+        ],
+        [
+          "xpu.use_fast_math",
+          false
+        ],
+        [
+          "xpu.version",
+          null
+        ],
+        [
+          "xpu_backend",
+          "triton"
+        ]
+      ],
+      [
+        [
+          "TYPE_CHECKING",
+          false
+        ],
+        [
+          "activation_memory_budget",
+          1.0
+        ],
+        [
+          "activation_memory_budget_runtime_estimator",
+          "flops"
+        ],
+        [
+          "activation_memory_budget_solver",
+          "dp"
+        ],
+        [
+          "activation_offload_cpu_gpu_bw",
+          50.0
+        ],
+        [
+          "activation_offload_separate_stream",
+          false
+        ],
+        [
+          "activation_offload_sink_wait",
+          false
+        ],
+        [
+          "activation_reload_prefetch",
+          false
+        ],
+        [
+          "aggressive_recomputation",
+          false
+        ],
+        [
+          "autograd_cache_allow_custom_autograd_functions",
+          false
+        ],
+        [
+          "autograd_cache_normalize_inputs",
+          true
+        ],
+        [
+          "backward_pass_autocast",
+          "same_as_forward"
+        ],
+        [
+          "ban_recompute_long_fusible_chains",
+          true
+        ],
+        [
+          "ban_recompute_materialized_backward",
+          true
+        ],
+        [
+          "ban_recompute_not_in_allowlist",
+          true
+        ],
+        [
+          "ban_recompute_reductions",
+          true
+        ],
+        [
+          "ban_recompute_used_far_apart",
+          true
+        ],
+        [
+          "bundled_autograd_cache",
+          false
+        ],
+        [
+          "bypass_autograd_cache_key",
+          false
+        ],
+        [
+          "check_custom_op_aliasing",
+          true
+        ],
+        [
+          "cse",
+          true
+        ],
+        [
+          "custom_op_default_layout_constraint",
+          "needs_exact_strides"
+        ],
+        [
+          "debug_assert",
+          false
+        ],
+        [
+          "debug_partitioner",
+          false
+        ],
+        [
+          "decompose_custom_triton_ops",
+          true
+        ],
+        [
+          "disable_guess_zero_tangent_for_mutated_input_subclass",
+          false
+        ],
+        [
+          "donated_buffer",
+          true
+        ],
+        [
+          "enable_activation_offloading",
+          false
+        ],
+        [
+          "enable_autograd_cache",
+          true
+        ],
+        [
+          "enable_complex_wrapper",
+          false
+        ],
+        [
+          "enable_remote_autograd_cache",
+          null
+        ],
+        [
+          "error_on_custom_op_aliasing",
+          false
+        ],
+        [
+          "fake_tensor_allow_meta",
+          true
+        ],
+        [
+          "fake_tensor_allow_unsafe_data_ptr_access",
+          true
+        ],
+        [
+          "fake_tensor_crossref",
+          false
+        ],
+        [
+          "fake_tensor_prefer_device_type",
+          null
+        ],
+        [
+          "fake_tensor_propagate_real_tensors",
+          false
+        ],
+        [
+          "force_autograd_cache",
+          false
+        ],
+        [
+          "force_non_lazy_backward_lowering",
+          false
+        ],
+        [
+          "functionalize_rng_ops",
+          false
+        ],
+        [
+          "generate_fake_kernels_from_real_mismatches",
+          false
+        ],
+        [
+          "graphsafe_rng_functionalization",
+          true
+        ],
+        [
+          "guess_tangent_strides_as_outputs",
+          true
+        ],
+        [
+          "is_non_builtin_to_include",
+          false
+        ],
+        [
+          "joint_custom_pass",
+          null
+        ],
+        [
+          "max_dist_from_bw",
+          1000
+        ],
+        [
+          "memory_budget_pareto_dir",
+          null
+        ],
+        [
+          "recompute_views",
+          false
+        ],
+        [
+          "remat_using_tags_for_fwd_loss_bwd_graph",
+          true
+        ],
+        [
+          "saved_tensors_hooks_filtering_mode",
+          "donated"
+        ],
+        [
+          "selective_decompose",
+          false
+        ],
+        [
+          "static_weight_shapes",
+          true
+        ],
+        [
+          "strict_autograd_cache",
+          false
+        ],
+        [
+          "torch_compile_graph_format",
+          "svg"
+        ],
+        [
+          "treat_parameters_as_free_to_save",
+          true
+        ],
+        [
+          "unlift_effect_tokens",
+          false
+        ],
+        [
+          "unsafe_allow_optimization_of_collectives",
+          false
+        ],
+        [
+          "unsafe_treat_script_objects_as_zero_size",
+          false
+        ],
+        [
+          "view_replay_for_aliased_outputs",
+          true
+        ],
+        [
+          "visualize_memory_budget_pareto",
+          false
+        ]
+      ]
+    ]
+  },
+  "compiler_hash": "a15aaacfd00c155c1d80b8cdd650d853830913f9862804b8583bf8a7ee69041d",
+  "config": {
+    "attention": {
+      "backend": null,
+      "backend_per_kind": [],
+      "disable_flashinfer_q_quantization": false,
+      "flash_attn_max_num_splits_for_cuda_graph": 32,
+      "flash_attn_version": null,
+      "flex_attn_block_m": null,
+      "flex_attn_block_n": null,
+      "flex_attn_kv_block_size": null,
+      "flex_attn_q_block_size": null,
+      "hisparse_config": null,
+      "indexer_decode_cp": false,
+      "indexer_kv_dtype": "auto",
+      "indexer_logits_dtype": "auto",
+      "indexer_sparse_logits": null,
+      "minimax_m3_indexer_cp": false,
+      "minimax_m3_msa_decode_backend": "cutlass",
+      "mla_prefill_backend": null,
+      "sparse_mla_force_mqa": false,
+      "sparse_mla_prefill_workspace_factor": 5,
+      "sparse_mla_shard_q": true,
+      "sparse_mla_shard_q_min_tokens": 1024,
+      "sparse_mla_shard_q_mode": "default",
+      "tokenspeed_mla_min_split_kv": 1,
+      "tq_max_kv_splits_for_cuda_graph": 32,
+      "trtllm_ragged_backend": "trtllm-gen",
+      "use_non_causal": false,
+      "use_prefill_query_quantization": false,
+      "use_trtllm_attention": null
+    },
+    "aux_output": {
+      "enable_return_routed_experts": false
+    },
+    "cache": {
+      "block_size": 64,
+      "cache_dtype": "auto",
+      "kv_cache_dtype_skip_layers": [],
+      "kv_cache_layout": "LBNHC",
+      "kv_offloading_backend": "native",
+      "kv_offloading_size": null,
+      "mamba_block_size": null,
+      "mamba_cache_dtype": "auto",
+      "mamba_ssm_cache_dtype": "auto",
+      "replayssm_buffer_len": 16,
+      "sliding_window": null,
+      "use_kda_recoverssm": false,
+      "use_replayssm": false
+    },
+    "compilation": {
+      "backend": "inductor",
+      "compile_cache_save_format": "binary",
+      "compile_mm_encoder": false,
+      "compile_ranges_endpoints": [
+        2048
+      ],
+      "compile_sizes": [],
+      "cudagraph_capture_sizes": [
+        1,
+        2,
+        4,
+        8,
+        16,
+        24,
+        32,
+        40,
+        48,
+        56,
+        64,
+        72,
+        80,
+        88,
+        96,
+        104,
+        112,
+        120,
+        128,
+        136,
+        144,
+        152,
+        160,
+        168,
+        176,
+        184,
+        192,
+        200,
+        208,
+        216,
+        224,
+        232,
+        240,
+        248,
+        256,
+        272,
+        288,
+        304,
+        320,
+        336,
+        352,
+        368,
+        384,
+        400,
+        416,
+        432,
+        448,
+        464,
+        480,
+        496,
+        512
+      ],
+      "cudagraph_decoder_replay": true,
+      "cudagraph_mm_encoder": false,
+      "cudagraph_mode": [
+        "vllm.config.compilation.CUDAGraphMode",
+        [
+          2,
+          1
+        ]
+      ],
+      "cudagraph_num_of_warmups": 1,
+      "cudagraph_specialize_lora": true,
+      "custom_ops": [
+        "none"
+      ],
+      "decode_cudagraph_capture_request_sizes": [
+        1,
+        2,
+        4,
+        8,
+        16,
+        24,
+        32,
+        40,
+        48,
+        56,
+        64,
+        72,
+        80,
+        88,
+        96,
+        104,
+        112,
+        120,
+        128,
+        136,
+        144,
+        152,
+        160,
+        168,
+        176,
+        184,
+        192,
+        200,
+        208,
+        216,
+        224,
+        232,
+        240,
+        248,
+        256
+      ],
+      "decoder_replay_cudagraph_capture_sizes": [],
+      "decoder_replay_trim_threshold": 768,
+      "dynamic_shapes_config": {
+        "assume_32_bit_indexing": false,
+        "evaluate_guards": false,
+        "type": "backed"
+      },
+      "encoder_cudagraph_max_frames_per_batch": null,
+      "encoder_cudagraph_max_token_budget": 5120,
+      "encoder_cudagraph_max_vision_items_per_batch": 0,
+      "encoder_cudagraph_token_budgets": [],
+      "fast_moe_cold_start": false,
+      "inductor_compile_config": [
+        [
+          "benchmark_combo_kernel",
+          true
+        ],
+        [
+          "combo_kernels",
+          true
+        ],
+        [
+          "enable_auto_functionalized_v2",
+          false
+        ]
+      ],
+      "inductor_passes": [],
+      "ir_enable_torch_wrap": true,
+      "max_cudagraph_capture_size": 512,
+      "max_decode_cudagraph_capture_requests": 256,
+      "max_decode_cudagraph_capture_tokens": null,
+      "max_prefill_cudagraph_capture_tokens": 512,
+      "mode": 3,
+      "pass_config": {
+        "eliminate_noops": true,
+        "enable_qk_norm_rope_fusion": false,
+        "fi_allreduce_fusion_max_size_mb": null,
+        "fuse_act_padding": false,
+        "fuse_act_quant": false,
+        "fuse_allreduce_rms": false,
+        "fuse_attn_quant": false,
+        "fuse_mla_dual_rms_norm": null,
+        "fuse_norm_quant": false,
+        "fuse_qk_norm_rope_kvcache": false,
+        "fuse_rope_kvcache": null,
+        "fuse_rope_kvcache_cat_mla": false,
+        "rope_kvcache_fusion_max_token_num": 256
+      },
+      "prefill_cudagraph_capture_token_sizes": [
+        1,
+        2,
+        4,
+        8,
+        16,
+        24,
+        32,
+        40,
+        48,
+        56,
+        64,
+        72,
+        80,
+        88,
+        96,
+        104,
+        112,
+        120,
+        128,
+        136,
+        144,
+        152,
+        160,
+        168,
+        176,
+        184,
+        192,
+        200,
+        208,
+        216,
+        224,
+        232,
+        240,
+        248,
+        256,
+        272,
+        288,
+        304,
+        320,
+        336,
+        352,
+        368,
+        384,
+        400,
+        416,
+        432,
+        448,
+        464,
+        480,
+        496,
+        512
+      ],
+      "splitting_ops": [
+        "vllm::unified_attention_with_output",
+        "vllm::unified_mla_attention_with_output",
+        "vllm::mamba_mixer2",
+        "vllm::short_conv",
+        "vllm::zaya_cca",
+        "vllm::qwen4_exp_ple_short_conv",
+        "vllm::qwen4_exp_qsa_with_output",
+        "vllm::qwen4_exp_qsa_prepare_with_output",
+        "vllm::linear_attention",
+        "vllm::qwen_gdn_attention_core",
+        "vllm::qwen_gdn_attention_core_fused_norm_packed",
+        "vllm::qwen_gdn_attention_core_fused_norm_rocm",
+        "vllm::gdn_attention_core_xpu",
+        "vllm::olmo_hybrid_gdn_full_forward",
+        "vllm::nemotron_shortcut_gdp",
+        "vllm::nemotron_shortcut_sdsa_indexer",
+        "vllm::sparse_attn_indexer",
+        "vllm::rocm_aiter_sparse_attn_indexer",
+        "vllm::deepseek_v4_attention",
+        "vllm::hpc_rope_norm_forward",
+        "vllm::step5_csa_attention",
+        "vllm::unified_kv_cache_update",
+        "vllm::unified_mla_kv_cache_update"
+      ],
+      "static_all_moe_layers": [],
+      "use_breakable_cudagraph": false,
+      "use_inductor_graph_partition": false
+    },
+    "device": {},
+    "ec_transfer": {},
+    "engram": {},
+    "kernel": {
+      "b12x_moe_uncompressed_scales": false,
+      "flashinfer_sparse_mla_kernel": "auto",
+      "ir_op_priority": {
+        "_impls": {
+          "fused_add_rms_norm": {
+            "native": "b7621f663a97caf6908507b6cbe03adf23d0001a441d44af2b24c1ad0fc8bf57"
+          },
+          "gelu_and_mul_sparse": {
+            "native": "68a99983e8c24da224f0869899e888ebcc343b078b070aae2c5f3749872abe98",
+            "triton": "6c63e9a6f3245cd4f7dcb2d8c483a55c607d31ebb5b5f4973a5df475081b4ae9"
+          },
+          "rms_norm": {
+            "native": "b7621f663a97caf6908507b6cbe03adf23d0001a441d44af2b24c1ad0fc8bf57"
+          },
+          "rotary_embedding": {
+            "native": "8ea9bc153f192f32f3a217bdb65639da6e0837f7cde54c4b42db50deef18796c"
+          },
+          "rotary_embedding_query_only": {
+            "native": "8ea9bc153f192f32f3a217bdb65639da6e0837f7cde54c4b42db50deef18796c"
+          }
+        },
+        "fused_add_rms_norm": [
+          "native"
+        ],
+        "gelu_and_mul_sparse": [
+          "triton",
+          "native"
+        ],
+        "rms_norm": [
+          "native"
+        ],
+        "rotary_embedding": [
+          "native"
+        ],
+        "rotary_embedding_query_only": [
+          "native"
+        ]
+      },
+      "linear_backend": "auto",
+      "moe_backend": "auto",
+      "monokernel": false,
+      "rdna_hybrid_w4a16_prefill_dequant": "disable",
+      "sparse_indexer_topk_backend": "auto",
+      "step5_attention_backend": "native"
+    },
+    "kv_transfer": {},
+    "load": {},
+    "lora": {},
+    "model": {
+      "code_revision": null,
+      "disable_sliding_window": false,
+      "dtype": "torch.bfloat16",
+      "enable_cumem_allocator": false,
+      "enable_nccl_comm_suspend": false,
+      "enable_prompt_embeds": false,
+      "enable_sleep_mode": false,
+      "generation_config": "auto",
+      "hf_config": "{\n  \"architectures\": [\n    \"Qwen2ForCausalLM\"\n  ],\n  \"attention_dropout\": 0.0,\n  \"bos_token_id\": 151643,\n  \"dtype\": \"bfloat16\",\n  \"eos_token_id\": 151645,\n  \"hidden_act\": \"silu\",\n  \"hidden_size\": 3584,\n  \"initializer_range\": 0.02,\n  \"intermediate_size\": 18944,\n  \"layer_types\": [\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\"\n  ],\n  \"max_position_embeddings\": 32768,\n  \"max_window_layers\": 28,\n  \"model_type\": \"qwen2\",\n  \"num_attention_heads\": 28,\n  \"num_hidden_layers\": 28,\n  \"num_key_value_heads\": 4,\n  \"pad_token_id\": null,\n  \"rms_norm_eps\": 1e-06,\n  \"rope_parameters\": {\n    \"rope_theta\": 1000000.0,\n    \"rope_type\": \"default\"\n  },\n  \"sliding_window\": null,\n  \"tie_word_embeddings\": false,\n  \"transformers_version\": \"5.25.1\",\n  \"use_cache\": true,\n  \"use_sliding_window\": false,\n  \"vocab_size\": 152064\n}\n",
+      "hf_text_config": "{\n  \"architectures\": [\n    \"Qwen2ForCausalLM\"\n  ],\n  \"attention_dropout\": 0.0,\n  \"bos_token_id\": 151643,\n  \"dtype\": \"bfloat16\",\n  \"eos_token_id\": 151645,\n  \"hidden_act\": \"silu\",\n  \"hidden_size\": 3584,\n  \"initializer_range\": 0.02,\n  \"intermediate_size\": 18944,\n  \"layer_types\": [\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\",\n    \"full_attention\"\n  ],\n  \"max_position_embeddings\": 32768,\n  \"max_window_layers\": 28,\n  \"model_type\": \"qwen2\",\n  \"num_attention_heads\": 28,\n  \"num_hidden_layers\": 28,\n  \"num_key_value_heads\": 4,\n  \"pad_token_id\": null,\n  \"rms_norm_eps\": 1e-06,\n  \"rope_parameters\": {\n    \"rope_theta\": 1000000.0,\n    \"rope_type\": \"default\"\n  },\n  \"sliding_window\": null,\n  \"tie_word_embeddings\": false,\n  \"transformers_version\": \"5.25.1\",\n  \"use_cache\": true,\n  \"use_sliding_window\": false,\n  \"vocab_size\": 152064\n}\n",
+      "is_submodel_config": false,
+      "max_logprobs": 20,
+      "max_model_len": 8192,
+      "model": "/models/qwen",
+      "model_class_overrides": [],
+      "model_impl": "auto",
+      "model_weights": "",
+      "override_generation_config": [],
+      "quantization": null,
+      "quantization_config": null,
+      "revision": null,
+      "runner": "auto",
+      "sleep_mode_backend": "cumem",
+      "sleep_mode_offload_cudagraph": false,
+      "sleep_preserve_parameter_names": [],
+      "trust_remote_code": false,
+      "word_embeddings_untied_by_checkpoint": false
+    },
+    "observability": {},
+    "offload": {
+      "offload_backend": "auto",
+      "prefetch": [
+        "vllm.config.offload.PrefetchOffloadConfig",
+        [
+          [
+            "offload_group_size",
+            0
+          ],
+          [
+            "offload_num_in_group",
+            1
+          ],
+          [
+            "offload_params",
+            []
+          ],
+          [
+            "offload_prefetch_step",
+            1
+          ]
+        ]
+      ],
+      "uva": [
+        "vllm.config.offload.UVAOffloadConfig",
+        [
+          [
+            "cpu_offload_gb",
+            0.0
+          ],
+          [
+            "cpu_offload_params",
+            []
+          ]
+        ]
+      ]
+    },
+    "parallel": {
+      "_allow_auto_resolve_cp_interleave_size": true,
+      "all2all_backend": "allgather_reducescatter",
+      "cp_kv_cache_interleave_size": 1,
+      "data_parallel_size": 1,
+      "dbo_decode_token_threshold": 32,
+      "dbo_prefill_token_threshold": 512,
+      "dbo_schedule": "dispatch-combine-overlap",
+      "dcp_comm_backend": "ag_rs",
+      "dcp_kv_cache_interleave_size": 1,
+      "dcp_q_replicate": false,
+      "decode_context_parallel_size": 1,
+      "disable_nccl_for_dp_synchronization": true,
+      "dp_sync_interval": 16,
+      "elastic_ep_max_dp_size": 1,
+      "enable_batch_sharded_sampling": false,
+      "enable_dbo": false,
+      "enable_elastic_ep": false,
+      "enable_ep_weight_filter": false,
+      "enable_eplb": false,
+      "enable_expert_parallel": false,
+      "enable_fault_tolerance": false,
+      "enable_hc_sp": false,
+      "eplb_config": [
+        "vllm.config.parallel.EPLBConfig",
+        [
+          [
+            "communicator",
+            null
+          ],
+          [
+            "draft_num_redundant_experts",
+            null
+          ],
+          [
+            "enable_migration_batching",
+            false
+          ],
+          [
+            "log_balancedness",
+            false
+          ],
+          [
+            "log_balancedness_interval",
+            1
+          ],
+          [
+            "num_redundant_experts",
+            0
+          ],
+          [
+            "policy",
+            null
+          ],
+          [
+            "step_interval",
+            3000
+          ],
+          [
+            "use_async",
+            true
+          ],
+          [
+            "window_size",
+            1000
+          ]
+        ]
+      ],
+      "expert_placement_strategy": "linear",
+      "fault_tolerance_config": {},
+      "is_moe_model": false,
+      "mori_ep_v2": null,
+      "pipeline_parallel_size": 1,
+      "prefill_context_parallel_size": 1,
+      "tensor_parallel_size": 1,
+      "ubatch_size": 0,
+      "world_size": 1
+    },
+    "profiler": {},
+    "scheduler": {
+      "async_scheduling_depth": 2,
+      "cache_aware_admission_threshold": 0.5,
+      "cache_aware_admission_window": 0,
+      "max_async_kv_loads_per_step": null,
+      "max_num_batched_tokens": 2048,
+      "max_num_seqs": 256
+    },
+    "speculative": {},
+    "structured_outputs": {},
+    "version": "0.35.0"
+  },
+  "config_hash": "eee86e2554edf166ead83923846fc92c02f8ca5386a8d249eb6b8808362afdb4",
+  "env": {
+    "CMAKE_BUILD_TYPE": null,
+    "CUDA_HOME": "/usr/local/cuda",
+    "MOONCAKE_PREFERRED_SEGMENT": null,
+    "MOONCAKE_REQUESTER_LOCAL_HOSTNAME": null,
+    "NVCC_THREADS": null,
+    "RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES": null,
+    "RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES": null,
+    "RAY_EXPERIMENTAL_NOSET_HABANA_VISIBLE_MODULES": null,
+    "RAY_EXPERIMENTAL_NOSET_HIP_VISIBLE_DEVICES": null,
+    "RAY_EXPERIMENTAL_NOSET_NEURON_RT_VISIBLE_CORES": null,
+    "RAY_EXPERIMENTAL_NOSET_ONEAPI_DEVICE_SELECTOR": null,
+    "RAY_EXPERIMENTAL_NOSET_RBLN_RT_VISIBLE_DEVICES": null,
+    "RAY_EXPERIMENTAL_NOSET_ROCR_VISIBLE_DEVICES": null,
+    "RAY_EXPERIMENTAL_NOSET_TPU_VISIBLE_CHIPS": null,
+    "VERBOSE": false,
+    "VLLM_ADAPTIVE_VERIFICATION_PROFILE_CONTEXT_LEN": 8192,
+    "VLLM_ALLOW_CHUNKED_LOCAL_ATTN_WITH_HYBRID_KV_CACHE": true,
+    "VLLM_ALLOW_INSECURE_SERIALIZATION": false,
+    "VLLM_ALLOW_LONG_MAX_MODEL_LEN": false,
+    "VLLM_ALLOW_RUNTIME_LORA_UPDATING": false,
+    "VLLM_ALLREDUCE_USE_FLASHINFER": true,
+    "VLLM_ALLREDUCE_USE_FLASHINFER_PCIE_IPC": false,
+    "VLLM_ALLREDUCE_USE_SYMM_MEM": true,
+    "VLLM_B12X_MOE_FP4_FORCE_A16": false,
+    "VLLM_BATCH_INVARIANT": false,
+    "VLLM_BEAM_ALWAYS_CONSTRAIN_OUTPUT": true,
+    "VLLM_BLOCKSCALE_FP8_GEMM_FLASHINFER": true,
+    "VLLM_BUILD_COMMIT": "e16080dbffc222034c85eb8cc0bcce00a2ef0463",
+    "VLLM_BUILD_PIPELINE": "019d130e-464e-4ff7-b84b-492992c0c06b",
+    "VLLM_BUILD_URL": "https://buildkite.com/vllm/release-v2/builds/12635",
+    "VLLM_CHAT_TEMPLATE_RENDER_TIMEOUT": 30.0,
+    "VLLM_COHERE2_ATTN_MOE_DUAL_STREAM_TOKEN_THRESHOLD": 256,
+    "VLLM_COMPILE_CACHE_SAVE_FORMAT": "binary",
+    "VLLM_COMPILE_ON_ONE_RANK": false,
+    "VLLM_COMPUTE_NANS_IN_LOGITS": false,
+    "VLLM_CONFIDENTIAL_COMPUTE": null,
+    "VLLM_CONFIGURE_LOGGING": true,
+    "VLLM_CPU_ATTN_SPLIT_KV": true,
+    "VLLM_CPU_CI_ENV": false,
+    "VLLM_CPU_INT4_W4A8": true,
+    "VLLM_CPU_NUM_OF_RESERVED_CPU": null,
+    "VLLM_CPU_OMP_THREADS_BIND": "auto",
+    "VLLM_CUDART_SO_PATH": null,
+    "VLLM_CUSTOM_SCOPES_FOR_PROFILING": false,
+    "VLLM_DBO_COMM_SMS": 20,
+    "VLLM_DCP_Q_REPLICATE": false,
+    "VLLM_DEBUG_MFU_METRICS": false,
+    "VLLM_DEBUG_WORKSPACE": false,
+    "VLLM_DEEPEPLL_NVFP4_DISPATCH": false,
+    "VLLM_DEEPEP_BUFFER_SIZE_MB": 1024,
+    "VLLM_DEEPEP_HIGH_THROUGHPUT_FORCE_INTRA_NODE": false,
+    "VLLM_DEEPEP_LOW_LATENCY_USE_MNNVL": false,
+    "VLLM_DEEPEP_V2_ALLOW_HYBRID_MODE": true,
+    "VLLM_DEEPEP_V2_ALLOW_MULTIPLE_REDUCTION": false,
+    "VLLM_DEEPEP_V2_PREFER_OVERLAP": false,
+    "VLLM_DEEP_GEMM_WARMUP": "relax",
+    "VLLM_DISABLED_KERNELS": [],
+    "VLLM_DISABLE_COMPILE_CACHE": false,
+    "VLLM_DISABLE_DSV4_MEGAMOE_SHARED_EXPERT_FUSION": false,
+    "VLLM_DISABLE_LOG_LOGO": false,
+    "VLLM_DISABLE_PYNCCL": false,
+    "VLLM_DISABLE_REQUEST_ID_RANDOMIZATION": false,
+    "VLLM_DISABLE_SHARED_EXPERTS_STREAM": false,
+    "VLLM_DISTRIBUTED_USE_SPLIT_GROUP": false,
+    "VLLM_DOCKER_BUILD_CONTEXT": false,
+    "VLLM_DP_RANK": 0,
+    "VLLM_DP_RANK_LOCAL": 0,
+    "VLLM_DP_SIZE": 1,
+    "VLLM_EC_SIDE_CHANNEL_HOST": "",
+    "VLLM_EC_SIDE_CHANNEL_PORT": 0,
+    "VLLM_ELASTIC_EP_DRAIN_REQUESTS": false,
+    "VLLM_ENABLE_COHERE_API": false,
+    "VLLM_ENABLE_CUDAGRAPH_GC": false,
+    "VLLM_ENABLE_FLA_PACKED_RECURRENT_DECODE": true,
+    "VLLM_ENABLE_GEMM_RS": false,
+    "VLLM_ENABLE_HPC_OPS": false,
+    "VLLM_ENABLE_INDUCTOR_COORDINATE_DESCENT_TUNING": true,
+    "VLLM_ENABLE_INDUCTOR_MAX_AUTOTUNE": true,
+    "VLLM_ENABLE_RESPONSES_API_STORE": false,
+    "VLLM_ENFORCE_STRICT_TOOL_CALLING": true,
+    "VLLM_ENGINE_READY_TIMEOUT_S": 600,
+    "VLLM_FASTSAFETENSORS_QUEUE_SIZE": 0,
+    "VLLM_FLASHINFER_ALLREDUCE_BACKEND": "auto",
+    "VLLM_FLASHINFER_CUTEDSL_MOE_LOCALIZE_FREE_FULL_WEIGHTS": false,
+    "VLLM_FLASHINFER_CUTEDSL_MOE_LOCALIZE_MEMSET_OVERLAP": true,
+    "VLLM_FLASHINFER_MOE_A2A_LOW_PRECISION_COMBINE": false,
+    "VLLM_FLASHINFER_WORKSPACE_BUFFER_SIZE": 413138944,
+    "VLLM_FLOAT32_MATMUL_PRECISION": "highest",
+    "VLLM_FP8_MOE_REQUANT": "none",
+    "VLLM_FP8_MOE_REQUANT_ACT": "a8w4",
+    "VLLM_GC_DEBUG": "",
+    "VLLM_GDN_DECODE_KERNEL": "cuda",
+    "VLLM_GPT_OSS_HARMONY_SYSTEM_INSTRUCTIONS": false,
+    "VLLM_GPT_OSS_SYSTEM_TOOL_MCP_LABELS": [],
+    "VLLM_GPU_NIC_PCIE_MAPPING": "",
+    "VLLM_GPU_SYNC_CHECK": null,
+    "VLLM_HAS_FLASHINFER_CUBIN": false,
+    "VLLM_HUMMING_INPUT_QUANT_CONFIG": null,
+    "VLLM_HUMMING_MOE_GEMM_TYPE": null,
+    "VLLM_HUMMING_ONLINE_QUANT_CONFIG": null,
+    "VLLM_HUMMING_USE_F16_ACCUM": false,
+    "VLLM_IMAGE_TAG": "vllm/vllm-openai:v0.35.0",
+    "VLLM_KIMI_K3_AUX_ATTN_RES_STREAM": false,
+    "VLLM_KIMI_K3_GEMM_AR": true,
+    "VLLM_KIMI_K3_SHARD_SP_SHARED_EXPERT": false,
+    "VLLM_KV_CACHE_LAYOUT": null,
+    "VLLM_KV_EVENTS_USE_INT_BLOCK_HASHES": true,
+    "VLLM_KV_OFFLOAD_MAX_BATCH_DESCRIPTORS": 0,
+    "VLLM_LOG_BATCHSIZE_INTERVAL": -1.0,
+    "VLLM_LOG_MODEL_INSPECTION": false,
+    "VLLM_LOOPBACK_IP": "",
+    "VLLM_LORA_DISABLE_PDL": false,
+    "VLLM_LORA_ENABLE_DUAL_STREAM": false,
+    "VLLM_LORA_RESOLVER_CACHE_DIR": null,
+    "VLLM_LORA_RESOLVER_HF_REPO_LIST": null,
+    "VLLM_MAIN_CUDA_VERSION": "13.2",
+    "VLLM_MARLIN_USE_ATOMIC_ADD": false,
+    "VLLM_MAX_BAD_WORDS_TOTAL_TOKENS": 1024,
+    "VLLM_MAX_COMPLETION_PROMPTS": 1024,
+    "VLLM_MAX_NUM_BAD_WORDS": 128,
+    "VLLM_MAX_N_SEQUENCES": 16384,
+    "VLLM_MAX_STOP_STRINGS": 4,
+    "VLLM_MAX_STOP_TOKEN_IDS": 128,
+    "VLLM_MAX_TOKENS_PER_EXPERT_FP4_MOE": 163840,
+    "VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS": true,
+    "VLLM_MLA_DISABLE": false,
+    "VLLM_MOE_LOCALIZE_BACKFILL": false,
+    "VLLM_MOE_ROUTING_SIMULATION_STRATEGY": "",
+    "VLLM_MOE_SKIP_PADDING": true,
+    "VLLM_MOE_USE_DEEP_GEMM": true,
+    "VLLM_MOONCAKE_ABORT_REQUEST_TIMEOUT": 480,
+    "VLLM_MOONCAKE_BOOTSTRAP_PORT": 8998,
+    "VLLM_MOONCAKE_CONNECTOR_TIMEOUT": 30.0,
+    "VLLM_MOONCAKE_DISK_STAGING_USABLE_RATIO": 0.9,
+    "VLLM_MOONCAKE_LOAD_RECV_THREADS": 1,
+    "VLLM_MOONCAKE_STORE_SELECTIVE_LEASE": false,
+    "VLLM_MOONCAKE_STORE_TIER_LOG": false,
+    "VLLM_MORI_DISPATCH_INTER_KERNEL_SWITCH_THRESHOLD": 256,
+    "VLLM_MORI_EP_V2": null,
+    "VLLM_MQ_MAX_CHUNK_BYTES_MB": 16,
+    "VLLM_MSGPACK_ZERO_COPY_THRESHOLD": 256,
+    "VLLM_MULTI_STREAM_GEMM_TOKEN_THRESHOLD": 1024,
+    "VLLM_MXFP4_EMULATION_DEQUANT_AT_LOAD": false,
+    "VLLM_MXFP8_EMULATION_DEQUANT_AT_LOAD": true,
+    "VLLM_NCCL_INCLUDE_PATH": null,
+    "VLLM_NCCL_SO_PATH": null,
+    "VLLM_NIC_SELECTION_VARS": "",
+    "VLLM_NIXL_SIDE_CHANNEL_PORT": 5600,
+    "VLLM_NVTX_SCOPES_FOR_PROFILING": false,
+    "VLLM_P2P_HANDSHAKE_TIMEOUT_S": 30,
+    "VLLM_P2P_IDLE_TIMEOUT_S": 300,
+    "VLLM_P2P_MAX_PEERS": 128,
+    "VLLM_P2P_SIDE_CHANNEL_HOST": "localhost",
+    "VLLM_P2P_SIDE_CHANNEL_PORT": 5710,
+    "VLLM_P2P_TRANSFER_STALL_TIMEOUT_S": 20.0,
+    "VLLM_PATTERN_MATCH_DEBUG": null,
+    "VLLM_PLUGINS": null,
+    "VLLM_PP_LAYER_PARTITION": null,
+    "VLLM_PROCESS_NAME_PREFIX": "VLLM",
+    "VLLM_RAISE_ON_LOGIT_NANS": false,
+    "VLLM_RAY_DP_PACK_STRATEGY": "strict",
+    "VLLM_RAY_DP_PLACEMENT_NODE_IPS": "",
+    "VLLM_RAY_EXTRA_ENV_VARS_TO_COPY": "",
+    "VLLM_RAY_EXTRA_ENV_VAR_PREFIXES_TO_COPY": "",
+    "VLLM_RAY_PER_WORKER_GPUS": 1.0,
+    "VLLM_REGEX_COMPILATION_TIMEOUT_S": 5,
+    "VLLM_REPLICATE_EMBED": false,
+    "VLLM_RESIDUAL_SP_MIN_TOKENS": 1024,
+    "VLLM_ROCM_AITER_FLYDSL_SPARSE_MLA_MIN_TOKENS": 160,
+    "VLLM_ROCM_AITER_MLA_ASM_PADDING": "auto",
+    "VLLM_ROCM_AITER_MOE_DISPATCH_POLICY": 0,
+    "VLLM_ROCM_FP8_MFMA_PAGE_ATTN": false,
+    "VLLM_ROCM_FP8_PADDING": true,
+    "VLLM_ROCM_MOE_PADDING": true,
+    "VLLM_ROCM_MUSE_MOE_ONLINE_QUANT": "",
+    "VLLM_ROCM_MUSE_MOE_REDUCE_DTYPE": "fp32",
+    "VLLM_ROCM_MUSE_SP_MIN_TOKENS": 1024,
+    "VLLM_ROCM_PARALLEL_INDEX_TOPK": false,
+    "VLLM_ROCM_QUICK_REDUCE_CAST_BF16_TO_FP16": true,
+    "VLLM_ROCM_QUICK_REDUCE_MAX_SIZE_BYTES_MB": null,
+    "VLLM_ROCM_QUICK_REDUCE_MIN_SIZE_BYTES_MB": null,
+    "VLLM_ROCM_QUICK_REDUCE_QUANTIZATION": "NONE",
+    "VLLM_ROCM_QUICK_REDUCE_QUANTIZATION_MIN_SIZE_KB": null,
+    "VLLM_ROCM_SHUFFLE_KV_CACHE_LAYOUT": false,
+    "VLLM_ROCM_SLEEP_MEM_CHUNK_SIZE": 256,
+    "VLLM_ROCM_USE_AITER": false,
+    "VLLM_ROCM_USE_AITER_CUSTOM_AR": true,
+    "VLLM_ROCM_USE_AITER_FLYDSL_SPARSE_MLA": false,
+    "VLLM_ROCM_USE_AITER_FP4BMM": false,
+    "VLLM_ROCM_USE_AITER_FP8BMM": false,
+    "VLLM_ROCM_USE_AITER_FUSION_SHARED_EXPERTS": false,
+    "VLLM_ROCM_USE_AITER_LINEAR": true,
+    "VLLM_ROCM_USE_AITER_LINEAR_HIPBMM": false,
+    "VLLM_ROCM_USE_AITER_MHA": true,
+    "VLLM_ROCM_USE_AITER_MLA": true,
+    "VLLM_ROCM_USE_AITER_MOE": true,
+    "VLLM_ROCM_USE_AITER_MOE_A4W4_DSV4": null,
+    "VLLM_ROCM_USE_AITER_MOE_SITUV2": "auto",
+    "VLLM_ROCM_USE_AITER_RMSNORM": true,
+    "VLLM_ROCM_USE_AITER_TRITON_GEMM": true,
+    "VLLM_ROCM_USE_AITER_TRITON_ROPE": false,
+    "VLLM_ROCM_USE_AITER_TRITON_SPARSE_MLA": false,
+    "VLLM_ROCM_USE_AITER_UNIFIED_ATTENTION": false,
+    "VLLM_ROCM_USE_SKINNY_GEMM": true,
+    "VLLM_SHARED_EXPERTS_STREAM_TOKEN_THRESHOLD": 256,
+    "VLLM_SKINNY_GEMM_MAX_WEIGHT_BYTES": 0,
+    "VLLM_SKIP_P2P_CHECK": true,
+    "VLLM_SPARSE_INDEXER_MAX_DECODE_LOGITS_MB": 2048,
+    "VLLM_SPARSE_INDEXER_MAX_LOGITS_MB": 512,
+    "VLLM_SSM_CONV_STATE_LAYOUT": null,
+    "VLLM_STEP5_SHARD_SP_SHARED_EXPERT": false,
+    "VLLM_STRICT_QUANT_SCHEME": false,
+    "VLLM_SYSTEM_START_DATE": null,
+    "VLLM_TARGET_DEVICE": "cuda",
+    "VLLM_TOOL_JSON_ERROR_AUTOMATIC_RETRY": false,
+    "VLLM_TOOL_PARSE_REGEX_TIMEOUT_SECONDS": 1,
+    "VLLM_TPU_USING_PATHWAYS": false,
+    "VLLM_TRACE_FUNCTION": 0,
+    "VLLM_TRITON_FORCE_FIRST_CONFIG": false,
+    "VLLM_TRITON_USE_TD": null,
+    "VLLM_USAGE_SOURCE": "production-docker-image",
+    "VLLM_USE_AOT_COMPILE": true,
+    "VLLM_USE_BREAKABLE_CUDAGRAPH": false,
+    "VLLM_USE_BYTECODE_HOOK": true,
+    "VLLM_USE_DEEP_GEMM": true,
+    "VLLM_USE_DEEP_GEMM_E8M0": true,
+    "VLLM_USE_DEEP_GEMM_TMA_ALIGNED_SCALES": true,
+    "VLLM_USE_DIRECT_DCP_A2A": null,
+    "VLLM_USE_DIRECT_DCP_KV_GATHER": null,
+    "VLLM_USE_DIRECT_DCP_Q_GATHER": null,
+    "VLLM_USE_EXPERIMENTAL_PARSER_CONTEXT": false,
+    "VLLM_USE_FASTOKENS": false,
+    "VLLM_USE_FLASHINFER_MOE_INT4": false,
+    "VLLM_USE_FLASHINFER_SAMPLER": true,
+    "VLLM_USE_FUSED_MOE_GROUPED_TOPK": true,
+    "VLLM_USE_FUSED_MQA_TOPK": true,
+    "VLLM_USE_HW_AGNOSTIC": false,
+    "VLLM_USE_LAYERNAME": true,
+    "VLLM_USE_LOCALITY_DOMAINS": false,
+    "VLLM_USE_MEGA_AOT_ARTIFACT": true,
+    "VLLM_USE_NCCL_SYMM_MEM": false,
+    "VLLM_USE_OINK_OPS": false,
+    "VLLM_USE_SIMPLE_KV_OFFLOAD": false,
+    "VLLM_USE_SPINLOOP_EXT": false,
+    "VLLM_USE_STANDALONE_COMPILE": true,
+    "VLLM_USE_TRITON_AWQ": false,
+    "VLLM_V1_USE_OUTLINES_CACHE": false,
+    "VLLM_WEIGHT_OFFLOADING_DISABLE_PIN_MEMORY": false,
+    "VLLM_WEIGHT_OFFLOADING_DISABLE_UVA": false,
+    "VLLM_WSL2_ENABLE_PIN_MEMORY": false,
+    "VLLM_XGRAMMAR_CACHE_MB": 512,
+    "VLLM_XLA_CHECK_RECOMPILATION": false,
+    "VLLM_XLA_USE_SPMD": false,
+    "VLLM_XPU_INC_WNA16_BACKEND": "auto",
+    "VLLM_XPU_PP_MICROBATCH": true,
+    "VLLM_XPU_SUPPORT_FP8_QUERY": null,
+    "VLLM_XPU_USE_SAMPLER_KERNEL": true
+  }
+}

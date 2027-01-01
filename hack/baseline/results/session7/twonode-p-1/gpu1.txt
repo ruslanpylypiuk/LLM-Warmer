@@ -1,0 +1,17 @@
+pod mw-bench/twonode-f677c8bf6-4vn5w on gpu1, container vllm
+created 2027-01-02T00:12:49+02:00, ready 2027-01-02T00:14:34+02:00, total 1m45s
+
+PHASE           DURATION  SHARE  SOURCE
+scheduling      0s        0.0%   condition PodScheduled
+image-pull      0s        0.0%   event Pulled: image already present
+init            0s        0.0%   initContainerStatuses
+pod-setup       2s        1.9%   remainder until container start
+runtime-import  25.06s    23.9%  vllm log: first log line
+engine-init     2.75s     2.6%   vllm log: initializing model
+weight-load     1.75s     1.7%   vllm log: loading weights, model loading
+compile         21.97s    20.9%  vllm log: torch.compile
+engine-init     20.58s    19.6%  vllm log: cuda graphs, init engine
+engine-other    28.8s     27.4%  remainder until last engine marker
+ready-wait      2.08s     2.0%   until condition Ready
+
+Kubernetes timestamps have 1 s resolution; image pull and engine phases come from finer-grained messages.

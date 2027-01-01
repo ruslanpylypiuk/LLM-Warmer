@@ -1,0 +1,407 @@
+2027-01-01T22:13:16.061885375Z (APIServer pid=1) INFO 01-01 22:13:16 [startup.py:38] 
+2027-01-01T22:13:16.061928146Z (APIServer pid=1) INFO 01-01 22:13:16 [startup.py:38]        █     █     █▄   ▄█
+2027-01-01T22:13:16.061931637Z (APIServer pid=1) INFO 01-01 22:13:16 [startup.py:38]  ▄▄ ▄█ █     █     █ ▀▄▀ █  version 0.35.0
+2027-01-01T22:13:16.061933477Z (APIServer pid=1) INFO 01-01 22:13:16 [startup.py:38]   █▄█▀ █     █     █     █  model   /models/qwen
+2027-01-01T22:13:16.061935667Z (APIServer pid=1) INFO 01-01 22:13:16 [startup.py:38]    ▀▀  ▀▀▀▀▀ ▀▀▀▀▀ ▀     ▀
+2027-01-01T22:13:16.061937477Z (APIServer pid=1) INFO 01-01 22:13:16 [startup.py:38] 
+2027-01-01T22:13:16.068497421Z (APIServer pid=1) INFO 01-01 22:13:16 [startup.py:96] non-default args: {'model_tag': '/models/qwen', 'model': '/models/qwen', 'max_model_len': 8192, 'served_model_name': ['qwen'], 'gpu_memory_utilization': 0.9}
+2027-01-01T22:13:28.336309242Z (APIServer pid=1) INFO 01-01 22:13:28 [model.py:788] Resolved architecture: Qwen2ForCausalLM
+2027-01-01T22:13:28.336671787Z (APIServer pid=1) INFO 01-01 22:13:28 [model.py:2434] Using max model len 8192
+2027-01-01T22:13:29.957064344Z (APIServer pid=1) INFO 01-01 22:13:29 [kernel.py:601] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'], gelu_and_mul_sparse=['triton', 'native'], rotary_embedding=['native'], rotary_embedding_query_only=['native'])
+2027-01-01T22:13:34.908473264Z (APIServer pid=1) INFO 01-01 22:13:34 [numa_utils.py:575] Automatic NUMA binding unavailable on this host; starting unbound. Enable debug logging for the skip reason.
+2027-01-01T22:13:42.108022932Z (EngineCore pid=110) INFO 01-01 22:13:42 [core.py:156] Initializing a V1 LLM engine (v0.35.0) with config: model='/models/qwen', speculative_config=None, tokenizer='/models/qwen', skip_tokenizer_init=False, tokenizer_mode=auto, revision=None, tokenizer_revision=None, trust_remote_code=False, dtype=torch.bfloat16, max_seq_len=8192, download_dir=None, load_format=auto, tensor_parallel_size=1, pipeline_parallel_size=1, data_parallel_size=1, decode_context_parallel_size=1, dcp_comm_backend=ag_rs, disable_custom_all_reduce=False, quantization=None, quantization_config=None, enforce_eager=False, aux_output_config=AuxOutputConfig(enable_return_routed_experts=False, max_bytes=None), kv_cache_dtype=auto, device_config=cuda, structured_outputs_config=StructuredOutputsConfig(backend='auto', disable_any_whitespace=False, disable_additional_properties=False, reasoning_parser='', reasoning_parser_plugin='', enable_in_reasoning=False), observability_config=ObservabilityConfig(show_hidden_metrics_for_version=None, otlp_traces_endpoint=None, collect_detailed_traces=None, per_request_spec_decode_metrics='none', kv_cache_metrics=False, kv_cache_metrics_sample=0.01, custom_histogram_buckets=None, cudagraph_metrics=False, enable_layerwise_nvtx_tracing=False, enable_mfu_metrics=False, enable_mm_processor_stats=False, enable_logging_iteration_details=False, jit_monitor_mode='warn', jit_monitor_verbose=False), seed=0, served_model_name=qwen, enable_prefix_caching=True, enable_chunked_prefill=True, pooler_config=None, compilation_config={'mode': <CompilationMode.VLLM_COMPILE: 3>, 'debug_dump_path': None, 'cache_dir': '', 'compile_cache_save_format': 'binary', 'backend': 'inductor', 'custom_ops': ['none'], 'ir_enable_torch_wrap': True, 'splitting_ops': ['vllm::unified_attention_with_output', 'vllm::unified_mla_attention_with_output', 'vllm::mamba_mixer2', 'vllm::short_conv', 'vllm::zaya_cca', 'vllm::qwen4_exp_ple_short_conv', 'vllm::qwen4_exp_qsa_with_output', 'vllm::qwen4_exp_qsa_prepare_with_output', 'vllm::linear_attention', 'vllm::qwen_gdn_attention_core', 'vllm::qwen_gdn_attention_core_fused_norm_packed', 'vllm::qwen_gdn_attention_core_fused_norm_rocm', 'vllm::gdn_attention_core_xpu', 'vllm::olmo_hybrid_gdn_full_forward', 'vllm::nemotron_shortcut_gdp', 'vllm::nemotron_shortcut_sdsa_indexer', 'vllm::sparse_attn_indexer', 'vllm::rocm_aiter_sparse_attn_indexer', 'vllm::deepseek_v4_attention', 'vllm::hpc_rope_norm_forward', 'vllm::step5_csa_attention', 'vllm::unified_kv_cache_update', 'vllm::unified_mla_kv_cache_update'], 'compile_mm_encoder': False, 'cudagraph_mm_encoder': False, 'encoder_cudagraph_token_budgets': [], 'encoder_cudagraph_max_token_budget': 5120, 'encoder_cudagraph_max_vision_items_per_batch': 0, 'encoder_cudagraph_max_frames_per_batch': None, 'cudagraph_decoder_replay': True, 'decoder_replay_cudagraph_capture_sizes': [], 'decoder_replay_trim_threshold': 768, 'compile_sizes': [], 'compile_ranges_endpoints': [2048], 'inductor_compile_config': {'enable_auto_functionalized_v2': False, 'combo_kernels': True, 'benchmark_combo_kernel': True}, 'inductor_passes': {}, 'cudagraph_mode': <CUDAGraphMode.FULL_AND_PIECEWISE: (2, 1)>, 'use_breakable_cudagraph': False, 'cudagraph_num_of_warmups': 1, 'cudagraph_capture_sizes': [1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 256, 272, 288, 304, 320, 336, 352, 368, 384, 400, 416, 432, 448, 464, 480, 496, 512], 'prefill_cudagraph_capture_token_sizes': [1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 256, 272, 288, 304, 320, 336, 352, 368, 384, 400, 416, 432, 448, 464, 480, 496, 512], 'max_prefill_cudagraph_capture_tokens': 512, 'decode_cudagraph_capture_request_sizes': [1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 256], 'max_decode_cudagraph_capture_requests': 256, 'max_decode_cudagraph_capture_tokens': None, 'cudagraph_copy_inputs': False, 'cudagraph_specialize_lora': True, 'use_inductor_graph_partition': False, 'pass_config': {'fuse_norm_quant': False, 'fuse_act_quant': False, 'fuse_attn_quant': False, 'fuse_allreduce_rms': False, 'enable_qk_norm_rope_fusion': False, 'fuse_rope_kvcache_cat_mla': False, 'fuse_act_padding': False, 'fuse_qk_norm_rope_kvcache': False}, 'max_cudagraph_capture_size': 512, 'dynamic_shapes_config': {'type': <DynamicShapesType.BACKED: 'backed'>, 'evaluate_guards': False, 'assume_32_bit_indexing': False}, 'local_cache_dir': None, 'fast_moe_cold_start': False, 'static_all_moe_layers': []}, kernel_config=KernelConfig(ir_op_priority=IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'], gelu_and_mul_sparse=['triton', 'native'], rotary_embedding=['native'], rotary_embedding_query_only=['native']), enable_flashinfer_autotune=True, enable_flashinfer_mm_encoder_autotune=False, enable_rocm_segmented_attn_autotune=False, enable_rocm_aiter_gemm_warmup=False, enable_cutedsl_warmup=True, enable_jit_warmup=True, monokernel=False, moe_backend='auto', step5_attention_backend='native', sparse_indexer_topk_backend='auto', flashinfer_sparse_mla_kernel='auto', linear_backend='auto', linear_backend_per_quant=None, rdna_hybrid_w4a16_prefill_dequant='disable', b12x_moe_uncompressed_scales=False)
+2027-01-01T22:13:43.971452890Z (EngineCore pid=110) INFO 01-01 22:13:43 [parallel_state.py:1981] world_size=1 rank=0 local_rank=0 distributed_init_method=file:///tmp/vllm_dist_58f97beb412741ce9a38cafff240c7e9 backend=nccl
+2027-01-01T22:13:44.062560588Z (EngineCore pid=110) INFO 01-01 22:13:44 [parallel_state.py:2461] rank 0 in world size 1 is assigned as DP rank 0, PP rank 0, PCP rank 0, TP rank 0, ETP rank 0, EP rank N/A, EPLB rank N/A
+2027-01-01T22:13:44.810764949Z (EngineCore pid=110) INFO 01-01 22:13:44 [cuda.py:240] NVIDIA Confidential Computing not detected via NVML
+2027-01-01T22:13:44.840144532Z (EngineCore pid=110) INFO 01-01 22:13:44 [model_runner.py:421] Loading model from scratch...
+2027-01-01T22:13:45.201487660Z (EngineCore pid=110) INFO 01-01 22:13:45 [base.py:189] Using Transformers modeling backend.
+2027-01-01T22:13:47.374760263Z (EngineCore pid=110) INFO 01-01 22:13:47 [base.py:789] Fused: q_proj + k_proj + v_proj (self_attn: Qwen2Attention) -> qkv_proj (QKVParallelLinear)
+2027-01-01T22:13:47.374792075Z (EngineCore pid=110) INFO 01-01 22:13:47 [base.py:789] Found: self_attn (Qwen2Attention) -> attention interface
+2027-01-01T22:13:47.376788761Z (EngineCore pid=110) INFO 01-01 22:13:47 [base.py:789] Fused: gate_proj + up_proj (mlp: Qwen2MLP) -> gate_up_proj (MergedColumnParallelLinear)
+2027-01-01T22:13:47.377092034Z (EngineCore pid=110) INFO 01-01 22:13:47 [base.py:789] Fused: input_layernorm (Qwen2RMSNorm) -> RMSNorm (CustomOp)
+2027-01-01T22:13:47.377321424Z (EngineCore pid=110) INFO 01-01 22:13:47 [base.py:789] Fused: post_attention_layernorm (Qwen2RMSNorm) -> RMSNorm (CustomOp)
+2027-01-01T22:13:47.423201102Z (EngineCore pid=110) INFO 01-01 22:13:47 [base.py:789] Fused: norm (Qwen2RMSNorm) -> RMSNorm (CustomOp)
+2027-01-01T22:13:47.492833680Z (EngineCore pid=110) INFO 01-01 22:13:47 [flash_attn.py:1201] Using FlashAttention version 2
+2027-01-01T22:13:47.595081910Z (EngineCore pid=110) INFO 01-01 22:13:47 [base_loader.py:149] Initializing model took 2.754140 seconds
+2027-01-01T22:13:47.598769700Z (EngineCore pid=110) INFO 01-01 22:13:47 [weight_utils.py:1090] Filesystem type for checkpoints: EXT4. Checkpoint size: 14.19 GiB. Available RAM: 27.00 GiB.
+2027-01-01T22:13:47.598779841Z (EngineCore pid=110) INFO 01-01 22:13:47 [weight_utils.py:1113] Auto-prefetch is disabled because the filesystem (EXT4) is not a recognized network FS (NFS/Lustre). If you want to force prefetching, start vLLM with --safetensors-load-strategy=prefetch.
+2027-01-01T22:13:47.599412018Z Loading safetensors checkpoint shards:   0% Completed | 0/4 [00:00<?, ?it/s]
+2027-01-01T22:13:47.944917320Z Loading safetensors checkpoint shards:  25% Completed | 1/4 [00:00<00:01,  2.90it/s]
+2027-01-01T22:13:48.305428142Z Loading safetensors checkpoint shards:  50% Completed | 2/4 [00:00<00:00,  2.82it/s]
+2027-01-01T22:13:48.699650414Z Loading safetensors checkpoint shards:  75% Completed | 3/4 [00:01<00:00,  2.68it/s]
+2027-01-01T22:13:49.021494451Z Loading safetensors checkpoint shards: 100% Completed | 4/4 [00:01<00:00,  2.84it/s]
+2027-01-01T22:13:49.021516002Z Loading safetensors checkpoint shards: 100% Completed | 4/4 [00:01<00:00,  2.81it/s]
+2027-01-01T22:13:49.021517842Z 
+2027-01-01T22:13:49.037510315Z (EngineCore pid=110) INFO 01-01 22:13:49 [default_loader.py:572] Loading weights took 1.44 seconds
+2027-01-01T22:13:49.204082063Z (EngineCore pid=110) INFO 01-01 22:13:49 [utils.py:415] Backends selected for TransformersForCausalLM (/models/qwen):
+2027-01-01T22:13:49.204099863Z (EngineCore pid=110) INFO 01-01 22:13:49 [utils.py:415]   layer     | count | backend                  | modules
+2027-01-01T22:13:49.204102193Z (EngineCore pid=110) INFO 01-01 22:13:49 [utils.py:415]   attention |    28 | FLASH_ATTN               | model.layers.[0-27].self_attn.attn
+2027-01-01T22:13:49.204104444Z (EngineCore pid=110) INFO 01-01 22:13:49 [utils.py:415]   linear    |   114 | unquantized [w=bfloat16] | model.embed_tokens, model.layers.[0-27].self_attn.{o_proj,qkv_proj}, model.layers.[0-27].mlp.{down_proj,gate_up_proj}, lm_head
+2027-01-01T22:13:49.345752311Z (EngineCore pid=110) INFO 01-01 22:13:49 [model_runner.py:461] Model loading took 14.28 GiB memory and 4.505878 seconds
+2027-01-01T22:13:49.373903581Z (EngineCore pid=110) INFO 01-01 22:13:49 [topk_topp_sampler.py:119] Using FlashInfer for top-p & top-k sampling.
+2027-01-01T22:13:49.374110410Z (EngineCore pid=110) INFO 01-01 22:13:49 [torch_utils.py:302] Reducing Torch threads from 4 to 1 for serving. Set OMP_NUM_THREADS in the external environment to override.
+2027-01-01T22:13:49.385753625Z (EngineCore pid=110) INFO 01-01 22:13:49 [utils.py:428] Using LBNHC KV cache layout.
+2027-01-01T22:13:49.504000119Z (EngineCore pid=110) INFO 01-01 22:13:49 [monitor.py:40] [backbone] Starting torch.compile
+2027-01-01T22:14:02.639838713Z (EngineCore pid=110) INFO 01-01 22:14:02 [backends.py:1065] [backbone] Using cache directory: /var/cache/cc0/vllm/torch_compile_cache/4b32bde3a8/rank_0_0/backbone for vLLM's torch.compile
+2027-01-01T22:14:02.643706591Z (EngineCore pid=110) INFO 01-01 22:14:02 [backends.py:1122] [backbone] Dynamo bytecode transform time: 13.14 s
+2027-01-01T22:14:10.603800655Z (EngineCore pid=110) INFO 01-01 22:14:10 [backends.py:378] [backbone] Compiling a graph for compile range (1, 2048) takes 7.87 s
+2027-01-01T22:14:11.474799081Z (EngineCore pid=110) INFO 01-01 22:14:11 [monitor.py:62] [backbone] torch.compile and initial profiling/warmup run together took 21.97 s in total
+2027-01-01T22:14:14.422182369Z (EngineCore pid=110) INFO 01-01 22:14:14 [gpu_worker.py:866] Available KV cache memory: 4.37 GiB
+2027-01-01T22:14:14.461574038Z (EngineCore pid=110) INFO 01-01 22:14:14 [kernel_warmup.py:298] JIT kernel warmup starting.
+2027-01-01T22:14:14.461592169Z (EngineCore pid=110) INFO 01-01 22:14:14 [kernel_warmup.py:308] JIT kernel warmup finished in 0.00s.
+2027-01-01T22:14:22.311153853Z Capturing CUDA graphs (PIECEWISE):   0%|          | 0/51 [00:00<?, ?it/s]Capturing CUDA graphs (PIECEWISE):   2%|▏         | 1/51 [00:00<00:10,  4.98it/s]Capturing CUDA graphs (PIECEWISE):   4%|▍         | 2/51 [00:00<00:09,  5.17it/s]Capturing CUDA graphs (PIECEWISE):   6%|▌         | 3/51 [00:00<00:09,  5.24it/s]Capturing CUDA graphs (PIECEWISE):   8%|▊         | 4/51 [00:00<00:08,  5.28it/s]Capturing CUDA graphs (PIECEWISE):  10%|▉         | 5/51 [00:00<00:08,  5.31it/s]Capturing CUDA graphs (PIECEWISE):  12%|█▏        | 6/51 [00:01<00:08,  5.32it/s]Capturing CUDA graphs (PIECEWISE):  14%|█▎        | 7/51 [00:01<00:08,  5.33it/s]Capturing CUDA graphs (PIECEWISE):  16%|█▌        | 8/51 [00:01<00:08,  5.34it/s]Capturing CUDA graphs (PIECEWISE):  18%|█▊        | 9/51 [00:01<00:07,  5.48it/s]Capturing CUDA graphs (PIECEWISE):  20%|█▉        | 10/51 [00:01<00:07,  5.59it/s]Capturing CUDA graphs (PIECEWISE):  22%|██▏       | 11/51 [00:02<00:07,  5.66it/s]Capturing CUDA graphs (PIECEWISE):  24%|██▎       | 12/51 [00:02<00:06,  5.72it/s]Capturing CUDA graphs (PIECEWISE):  25%|██▌       | 13/51 [00:02<00:06,  5.77it/s]Capturing CUDA graphs (PIECEWISE):  27%|██▋       | 14/51 [00:02<00:06,  5.81it/s]Capturing CUDA graphs (PIECEWISE):  29%|██▉       | 15/51 [00:02<00:06,  5.84it/s]Capturing CUDA graphs (PIECEWISE):  31%|███▏      | 16/51 [00:02<00:05,  5.86it/s]Capturing CUDA graphs (PIECEWISE):  33%|███▎      | 17/51 [00:02<00:05,  6.64it/s]Capturing CUDA graphs (PIECEWISE):  35%|███▌      | 18/51 [00:03<00:04,  7.32it/s]Capturing CUDA graphs (PIECEWISE):  37%|███▋      | 19/51 [00:03<00:04,  7.90it/s]Capturing CUDA graphs (PIECEWISE):  39%|███▉      | 20/51 [00:03<00:03,  8.33it/s]Capturing CUDA graphs (PIECEWISE):  41%|████      | 21/51 [00:03<00:03,  8.71it/s]Capturing CUDA graphs (PIECEWISE):  43%|████▎     | 22/51 [00:03<00:03,  8.99it/s]Capturing CUDA graphs (PIECEWISE):  45%|████▌     | 23/51 [00:03<00:03,  9.18it/s]Capturing CUDA graphs (PIECEWISE):  47%|████▋     | 24/51 [00:03<00:02,  9.32it/s]Capturing CUDA graphs (PIECEWISE):  51%|█████     | 26/51 [00:03<00:02, 10.14it/s]Capturing CUDA graphs (PIECEWISE):  55%|█████▍    | 28/51 [00:04<00:02, 10.84it/s]Capturing CUDA graphs (PIECEWISE):  59%|█████▉    | 30/51 [00:04<00:01, 11.32it/s]Capturing CUDA graphs (PIECEWISE):  63%|██████▎   | 32/51 [00:04<00:01, 11.54it/s]Capturing CUDA graphs (PIECEWISE):  67%|██████▋   | 34/51 [00:04<00:01, 12.37it/s]Capturing CUDA graphs (PIECEWISE):  71%|███████   | 36/51 [00:04<00:01, 12.99it/s]Capturing CUDA graphs (PIECEWISE):  75%|███████▍  | 38/51 [00:04<00:00, 13.53it/s]Capturing CUDA graphs (PIECEWISE):  78%|███████▊  | 40/51 [00:04<00:00, 13.81it/s]Capturing CUDA graphs (PIECEWISE):  82%|████████▏ | 42/51 [00:05<00:00, 14.32it/s]Capturing CUDA graphs (PIECEWISE):  86%|████████▋ | 44/51 [00:05<00:00, 14.87it/s]Capturing CUDA graphs (PIECEWISE):  90%|█████████ | 46/51 [00:05<00:00, 15.38it/s]Capturing CUDA graphs (PIECEWISE):  94%|█████████▍| 48/51 [00:05<00:00, 15.63it/s]Capturing CUDA graphs (PIECEWISE):  98%|█████████▊| 50/51 [00:05<00:00, 15.79it/s]Capturing CUDA graphs (PIECEWISE): 100%|██████████| 51/51 [00:05<00:00,  9.11it/s]
+2027-01-01T22:14:24.524478366Z Capturing CUDA graphs (FULL):   0%|          | 0/35 [00:00<?, ?it/s]Capturing CUDA graphs (FULL):   6%|▌         | 2/35 [00:00<00:02, 11.01it/s]Capturing CUDA graphs (FULL):  11%|█▏        | 4/35 [00:00<00:02, 11.10it/s]Capturing CUDA graphs (FULL):  17%|█▋        | 6/35 [00:00<00:02, 11.18it/s]Capturing CUDA graphs (FULL):  23%|██▎       | 8/35 [00:00<00:02, 11.17it/s]Capturing CUDA graphs (FULL):  29%|██▊       | 10/35 [00:00<00:02, 11.88it/s]Capturing CUDA graphs (FULL):  34%|███▍      | 12/35 [00:01<00:01, 12.72it/s]Capturing CUDA graphs (FULL):  40%|████      | 14/35 [00:01<00:01, 13.39it/s]Capturing CUDA graphs (FULL):  46%|████▌     | 16/35 [00:01<00:01, 13.81it/s]Capturing CUDA graphs (FULL):  51%|█████▏    | 18/35 [00:01<00:01, 15.04it/s]Capturing CUDA graphs (FULL):  57%|█████▋    | 20/35 [00:01<00:00, 16.04it/s]Capturing CUDA graphs (FULL):  63%|██████▎   | 22/35 [00:01<00:00, 16.93it/s]Capturing CUDA graphs (FULL):  69%|██████▊   | 24/35 [00:01<00:00, 17.37it/s]Capturing CUDA graphs (FULL):  77%|███████▋  | 27/35 [00:01<00:00, 18.57it/s]Capturing CUDA graphs (FULL):  86%|████████▌ | 30/35 [00:01<00:00, 19.31it/s]Capturing CUDA graphs (FULL):  94%|█████████▍| 33/35 [00:02<00:00, 20.07it/s]Capturing CUDA graphs (FULL): 100%|██████████| 35/35 [00:02<00:00, 15.82it/s]
+2027-01-01T22:14:24.951445962Z (EngineCore pid=110) INFO 01-01 22:14:24 [model_runner.py:1247] Graph capturing finished in 8 secs, took 0.46 GiB
+2027-01-01T22:14:24.951481734Z (EngineCore pid=110) INFO 01-01 22:14:24 [gpu_worker.py:1237] Free memory on device (21.75/22.08 GiB) on startup. Desired GPU memory utilization is (0.9, 19.87 GiB). Actual usage is 14.46 GiB for consumed memory (weights + non-torch), 1.04 GiB for peak activation, and 0.46 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=4042521293` (3.76 GiB) to fit into requested memory, or `--kv-cache-memory=6060748288` (5.64 GiB) to fully utilize gpu memory. Current kv cache memory in use is 4.37 GiB.
+2027-01-01T22:14:31.453694458Z (EngineCore pid=110) INFO 01-01 22:14:31 [jit_monitor.py:87] Kernel JIT monitor activated; monitored JIT compilations during inference will use mode=warn.
+2027-01-01T22:14:31.908870493Z (EngineCore pid=110) INFO 01-01 22:14:31 [extensible_kv_cache.py:710] Memory after warmup: 6.73 GiB free, 0.05 GiB committed to the KV cache, 1.04 GiB kept for transient activations (1.04 GiB allocated at peak, 0.57 GiB of torch reservation growth); 1120 KV cache blocks (3.83 GiB) fit within the requested 19.87 GiB. Torch may reserve up to 17.06 GiB.
+2027-01-01T22:14:31.910427381Z (EngineCore pid=110) INFO 01-01 22:14:31 [kv_cache_utils.py:1218] GPU KV cache size: 71,680 tokens, Maximum concurrency for 8,192 tokens per request: 8.75x
+2027-01-01T22:14:31.920197066Z (EngineCore pid=110) INFO 01-01 22:14:31 [extensible_kv_cache.py:546] Extended KV cache to 1120 blocks (3.83 GiB).
+2027-01-01T22:14:31.922058888Z (EngineCore pid=110) INFO 01-01 22:14:31 [core.py:445] init engine (profile, create kv cache, warmup model) took 42.55 s (compilation: 21.97 s)
+2027-01-01T22:14:32.337753372Z (EngineCore pid=110) INFO 01-01 22:14:32 [kernel.py:601] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'], gelu_and_mul_sparse=['triton', 'native'], rotary_embedding=['native'], rotary_embedding_query_only=['native'])
+2027-01-01T22:14:32.369986727Z (APIServer pid=1) INFO 01-01 22:14:32 [entry.py:135] Supported tasks: ['generate']
+2027-01-01T22:14:32.641113732Z (APIServer pid=1) INFO 01-01 22:14:32 [factories.py:109] Scale-out endpoints are disabled. Restart vllm serve with --enable-scale-out to enable them.
+2027-01-01T22:14:33.004494137Z (APIServer pid=1) INFO 01-01 22:14:33 [hf.py:762] Detected the chat template content format to be 'string'. You can set `--chat-template-content-format` to override this.
+2027-01-01T22:14:33.024269428Z (APIServer pid=1) WARNING 01-01 22:14:33 [model.py:2156] Default vLLM sampling parameters have been overridden by the model's `generation_config.json`: `{'repetition_penalty': 1.05, 'temperature': 0.7, 'top_k': 20, 'top_p': 0.8}`. If this is not intended, please relaunch vLLM instance with `--generation-config vllm`.
+2027-01-01T22:14:33.067677260Z (APIServer pid=1) INFO 01-01 22:14:33 [entry.py:139] Starting vLLM server on http://0.0.0.0:8000
+2027-01-01T22:14:33.067709371Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:189] Available routes are:
+2027-01-01T22:14:33.067777644Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /openapi.json, Methods: HEAD, GET
+2027-01-01T22:14:33.067822746Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /docs, Methods: HEAD, GET
+2027-01-01T22:14:33.067874149Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /docs/oauth2-redirect, Methods: HEAD, GET
+2027-01-01T22:14:33.067903570Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /redoc, Methods: HEAD, GET
+2027-01-01T22:14:33.067948152Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /load, Methods: GET
+2027-01-01T22:14:33.068008015Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /version, Methods: GET
+2027-01-01T22:14:33.068097728Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /kv_event_sources, Methods: GET
+2027-01-01T22:14:33.068109799Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /health, Methods: GET
+2027-01-01T22:14:33.068178362Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /health_generate, Methods: GET
+2027-01-01T22:14:33.068233174Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /metrics, Methods: GET
+2027-01-01T22:14:33.068295367Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /tokenize, Methods: POST
+2027-01-01T22:14:33.068304987Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /detokenize, Methods: POST
+2027-01-01T22:14:33.068377341Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /v1/models, Methods: GET
+2027-01-01T22:14:33.068411122Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /v1/systemone, Methods: POST
+2027-01-01T22:14:33.068478865Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /v1/decisions, Methods: POST
+2027-01-01T22:14:33.068511696Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /ping, Methods: GET
+2027-01-01T22:14:33.068560529Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /ping, Methods: POST
+2027-01-01T22:14:33.068594060Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /invocations, Methods: POST
+2027-01-01T22:14:33.068668333Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /v1/chat/completions, Methods: POST
+2027-01-01T22:14:33.068671053Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /v1/chat/completions/batch, Methods: POST
+2027-01-01T22:14:33.068736396Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /v1/responses, Methods: POST
+2027-01-01T22:14:33.068780768Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /v1/responses/{response_id}, Methods: GET
+2027-01-01T22:14:33.068824810Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /v1/responses/{response_id}/cancel, Methods: POST
+2027-01-01T22:14:33.068885843Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /v1/completions, Methods: POST
+2027-01-01T22:14:33.068897043Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /v1/messages, Methods: POST
+2027-01-01T22:14:33.068978547Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /v1/messages/count_tokens, Methods: POST
+2027-01-01T22:14:33.068982487Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /generative_scoring, Methods: POST
+2027-01-01T22:14:33.069078991Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /scale_elastic_ep, Methods: POST
+2027-01-01T22:14:33.069087612Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /is_scaling_elastic_ep, Methods: POST
+2027-01-01T22:14:33.069165315Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /v1/chat/completions/render, Methods: POST (disabled)
+2027-01-01T22:14:33.069169125Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /v1/messages/render, Methods: POST (disabled)
+2027-01-01T22:14:33.069219367Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /v1/completions/render, Methods: POST (disabled)
+2027-01-01T22:14:33.069278530Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /v1/responses/render, Methods: POST (disabled)
+2027-01-01T22:14:33.069318422Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /v1/chat/completions/derender, Methods: POST (disabled)
+2027-01-01T22:14:33.069364944Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /v1/completions/derender, Methods: POST (disabled)
+2027-01-01T22:14:33.069407245Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /inference/v1/generate, Methods: POST (disabled)
+2027-01-01T22:14:33.069458848Z (APIServer pid=1) INFO 01-01 22:14:33 [launcher.py:199] Route: /inference/v1/abort_requests, Methods: POST (disabled)
+2027-01-01T22:14:33.123544255Z INFO:     Started server process [1]
+2027-01-01T22:14:33.123560055Z INFO:     Waiting for application startup.
+2027-01-01T22:14:33.486151996Z INFO:     Application startup complete.
+2027-01-01T22:14:34.265689956Z INFO:     POD-IP-REDACTED:46584 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:35.263573730Z INFO:     POD-IP-REDACTED:46598 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:36.264322370Z INFO:     POD-IP-REDACTED:46612 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:37.263424048Z INFO:     POD-IP-REDACTED:46628 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:38.264335104Z INFO:     POD-IP-REDACTED:46630 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:39.264509599Z INFO:     POD-IP-REDACTED:46634 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:40.263783514Z INFO:     POD-IP-REDACTED:46638 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:41.264185009Z INFO:     POD-IP-REDACTED:46652 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:42.264010668Z INFO:     POD-IP-REDACTED:46662 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:43.263534364Z INFO:     POD-IP-REDACTED:46666 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:44.263723359Z INFO:     POD-IP-REDACTED:55364 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:45.263479955Z INFO:     POD-IP-REDACTED:55372 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:46.263851289Z INFO:     POD-IP-REDACTED:55376 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:47.263468343Z INFO:     POD-IP-REDACTED:55392 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:48.263431246Z INFO:     POD-IP-REDACTED:55404 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:49.264521048Z INFO:     POD-IP-REDACTED:55408 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:50.264129045Z INFO:     POD-IP-REDACTED:55410 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:51.263853827Z INFO:     POD-IP-REDACTED:55412 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:52.263998318Z INFO:     POD-IP-REDACTED:55426 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:53.264622819Z INFO:     POD-IP-REDACTED:55440 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:54.263821269Z INFO:     POD-IP-REDACTED:41410 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:55.264378558Z INFO:     POD-IP-REDACTED:41424 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:56.263598298Z INFO:     POD-IP-REDACTED:41438 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:57.263654155Z INFO:     POD-IP-REDACTED:41442 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:58.264473865Z INFO:     POD-IP-REDACTED:41456 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:14:59.263482866Z INFO:     POD-IP-REDACTED:41466 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:00.264231183Z INFO:     POD-IP-REDACTED:41470 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:01.263873682Z INFO:     POD-IP-REDACTED:41486 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:02.263624205Z INFO:     POD-IP-REDACTED:41496 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:03.263873878Z INFO:     POD-IP-REDACTED:41510 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:04.264573584Z INFO:     POD-IP-REDACTED:51498 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:05.263633558Z INFO:     POD-IP-REDACTED:51500 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:06.263536829Z INFO:     POD-IP-REDACTED:51502 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:07.264113660Z INFO:     POD-IP-REDACTED:51510 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:08.264435379Z INFO:     POD-IP-REDACTED:51516 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:09.263656431Z INFO:     POD-IP-REDACTED:51518 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:10.263912427Z INFO:     POD-IP-REDACTED:51528 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:11.264159253Z INFO:     POD-IP-REDACTED:51530 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:12.264110646Z INFO:     POD-IP-REDACTED:51536 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:13.263588359Z INFO:     POD-IP-REDACTED:51552 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:14.264162589Z INFO:     POD-IP-REDACTED:56406 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:15.263442633Z INFO:     POD-IP-REDACTED:56408 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:16.263960021Z INFO:     POD-IP-REDACTED:56418 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:17.264334233Z INFO:     POD-IP-REDACTED:56432 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:18.264126869Z INFO:     POD-IP-REDACTED:56438 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:19.263436306Z INFO:     POD-IP-REDACTED:56444 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:20.263419550Z INFO:     POD-IP-REDACTED:56450 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:21.263801764Z INFO:     POD-IP-REDACTED:56462 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:22.264162517Z INFO:     POD-IP-REDACTED:56474 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:23.264422535Z INFO:     POD-IP-REDACTED:56486 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:24.263656973Z INFO:     POD-IP-REDACTED:48810 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:25.263603315Z INFO:     POD-IP-REDACTED:48818 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:26.263637161Z INFO:     POD-IP-REDACTED:48824 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:27.264310024Z INFO:     POD-IP-REDACTED:48832 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:28.263859459Z INFO:     POD-IP-REDACTED:48846 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:29.263630943Z INFO:     POD-IP-REDACTED:48858 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:30.263812505Z INFO:     POD-IP-REDACTED:48866 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:31.264336992Z INFO:     POD-IP-REDACTED:48876 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:32.263714859Z INFO:     POD-IP-REDACTED:48882 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:33.263562486Z INFO:     POD-IP-REDACTED:48888 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:34.264247890Z INFO:     POD-IP-REDACTED:54162 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:35.263555437Z INFO:     POD-IP-REDACTED:54168 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:36.264062220Z INFO:     POD-IP-REDACTED:54170 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:37.263355100Z INFO:     POD-IP-REDACTED:54174 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:38.264448468Z INFO:     POD-IP-REDACTED:54188 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:39.263859113Z INFO:     POD-IP-REDACTED:54204 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:40.264268142Z INFO:     POD-IP-REDACTED:54206 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:41.263942959Z INFO:     POD-IP-REDACTED:54222 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:42.263566593Z INFO:     POD-IP-REDACTED:54232 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:43.264363869Z INFO:     POD-IP-REDACTED:54242 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:44.264475204Z INFO:     POD-IP-REDACTED:44080 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:45.264277546Z INFO:     POD-IP-REDACTED:44084 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:46.264400892Z INFO:     POD-IP-REDACTED:44090 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:47.263660021Z INFO:     POD-IP-REDACTED:44096 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:48.263801728Z INFO:     POD-IP-REDACTED:44104 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:49.263827390Z INFO:     POD-IP-REDACTED:44108 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:50.263707795Z INFO:     POD-IP-REDACTED:44120 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:51.263802560Z INFO:     POD-IP-REDACTED:44134 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:52.264222694Z INFO:     POD-IP-REDACTED:44146 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:53.263708697Z INFO:     POD-IP-REDACTED:44162 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:54.263769595Z INFO:     POD-IP-REDACTED:43452 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:55.264180167Z INFO:     POD-IP-REDACTED:43464 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:56.264051257Z INFO:     POD-IP-REDACTED:43472 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:57.264167228Z INFO:     POD-IP-REDACTED:43482 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:58.263526315Z INFO:     POD-IP-REDACTED:43486 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:15:59.263876475Z INFO:     POD-IP-REDACTED:43494 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:00.264008486Z INFO:     POD-IP-REDACTED:43502 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:01.263755941Z INFO:     POD-IP-REDACTED:43514 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:02.263657912Z INFO:     POD-IP-REDACTED:43524 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:03.263694248Z INFO:     POD-IP-REDACTED:43528 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:04.263655932Z INFO:     POD-IP-REDACTED:45776 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:05.264146868Z INFO:     POD-IP-REDACTED:45786 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:06.264264379Z INFO:     POD-IP-REDACTED:45788 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:07.263791383Z INFO:     POD-IP-REDACTED:45804 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:08.264346341Z INFO:     POD-IP-REDACTED:45810 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:09.264476369Z INFO:     POD-IP-REDACTED:45820 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:10.263824223Z INFO:     POD-IP-REDACTED:45828 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:11.264159440Z INFO:     POD-IP-REDACTED:45830 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:12.263698543Z INFO:     POD-IP-REDACTED:45844 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:13.264287001Z INFO:     POD-IP-REDACTED:45850 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:14.263754690Z INFO:     POD-IP-REDACTED:51490 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:15.264249244Z INFO:     POD-IP-REDACTED:51506 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:16.264393133Z INFO:     POD-IP-REDACTED:51518 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:17.263728097Z INFO:     POD-IP-REDACTED:51532 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:18.263712058Z INFO:     POD-IP-REDACTED:51538 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:19.263706061Z INFO:     POD-IP-REDACTED:51540 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:20.263607889Z INFO:     POD-IP-REDACTED:51546 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:21.263439144Z INFO:     POD-IP-REDACTED:51556 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:22.263460367Z INFO:     POD-IP-REDACTED:51564 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:23.263599676Z INFO:     POD-IP-REDACTED:51566 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:24.263740826Z INFO:     POD-IP-REDACTED:54086 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:25.264300595Z INFO:     POD-IP-REDACTED:54098 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:26.264089880Z INFO:     POD-IP-REDACTED:54110 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:27.263501269Z INFO:     POD-IP-REDACTED:54120 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:28.263823087Z INFO:     POD-IP-REDACTED:54130 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:29.263516168Z INFO:     POD-IP-REDACTED:54146 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:30.263777274Z INFO:     POD-IP-REDACTED:54156 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:31.264342863Z INFO:     POD-IP-REDACTED:54158 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:32.263651417Z INFO:     POD-IP-REDACTED:54172 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:33.263840210Z INFO:     POD-IP-REDACTED:54176 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:34.264506413Z INFO:     POD-IP-REDACTED:51760 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:35.263544295Z INFO:     POD-IP-REDACTED:51766 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:36.264226330Z INFO:     POD-IP-REDACTED:51774 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:37.263753374Z INFO:     POD-IP-REDACTED:51786 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:38.263446985Z INFO:     POD-IP-REDACTED:51798 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:39.263797434Z INFO:     POD-IP-REDACTED:51812 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:40.263720046Z INFO:     POD-IP-REDACTED:51822 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:41.263585070Z INFO:     POD-IP-REDACTED:51826 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:42.263737545Z INFO:     POD-IP-REDACTED:51834 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:43.263630960Z INFO:     POD-IP-REDACTED:51842 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:44.263830248Z INFO:     POD-IP-REDACTED:42478 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:45.264329679Z INFO:     POD-IP-REDACTED:42486 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:46.264241614Z INFO:     POD-IP-REDACTED:42500 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:47.263647018Z INFO:     POD-IP-REDACTED:42512 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:48.263562874Z INFO:     POD-IP-REDACTED:42518 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:49.263832265Z INFO:     POD-IP-REDACTED:42532 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:50.263572763Z INFO:     POD-IP-REDACTED:42542 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:51.264233401Z INFO:     POD-IP-REDACTED:42546 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:52.263598573Z INFO:     POD-IP-REDACTED:42556 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:53.263863974Z INFO:     POD-IP-REDACTED:42558 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:54.264431517Z INFO:     POD-IP-REDACTED:51576 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:55.264124277Z INFO:     POD-IP-REDACTED:51578 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:56.263771200Z INFO:     POD-IP-REDACTED:51590 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:57.263546768Z INFO:     POD-IP-REDACTED:51592 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:58.263483433Z INFO:     POD-IP-REDACTED:51602 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:16:59.263393247Z INFO:     POD-IP-REDACTED:51618 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:00.263857575Z INFO:     POD-IP-REDACTED:51632 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:01.263875124Z INFO:     POD-IP-REDACTED:51648 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:02.263587090Z INFO:     POD-IP-REDACTED:51658 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:03.263507904Z INFO:     POD-IP-REDACTED:51672 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:04.264357859Z INFO:     POD-IP-REDACTED:46180 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:05.264287724Z INFO:     POD-IP-REDACTED:46188 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:06.264436489Z INFO:     POD-IP-REDACTED:46196 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:07.263830940Z INFO:     POD-IP-REDACTED:46202 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:08.263478163Z INFO:     POD-IP-REDACTED:46204 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:09.263564975Z INFO:     POD-IP-REDACTED:46218 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:10.263569963Z INFO:     POD-IP-REDACTED:46228 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:11.263899175Z INFO:     POD-IP-REDACTED:46234 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:12.263609111Z INFO:     POD-IP-REDACTED:46242 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:13.263643522Z INFO:     POD-IP-REDACTED:46246 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:14.264185915Z INFO:     POD-IP-REDACTED:56560 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:15.264292899Z INFO:     POD-IP-REDACTED:56572 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:16.263713083Z INFO:     POD-IP-REDACTED:56586 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:17.264126620Z INFO:     POD-IP-REDACTED:56592 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:18.263803076Z INFO:     POD-IP-REDACTED:56606 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:19.263593556Z INFO:     POD-IP-REDACTED:56610 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:20.264332058Z INFO:     POD-IP-REDACTED:56614 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:21.264188561Z INFO:     POD-IP-REDACTED:56620 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:22.263699979Z INFO:     POD-IP-REDACTED:56630 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:23.263856775Z INFO:     POD-IP-REDACTED:56644 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:24.264428829Z INFO:     POD-IP-REDACTED:47184 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:25.264244761Z INFO:     POD-IP-REDACTED:47190 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:26.263465526Z INFO:     POD-IP-REDACTED:47198 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:27.263763948Z INFO:     POD-IP-REDACTED:47206 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:28.263704376Z INFO:     POD-IP-REDACTED:47214 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:29.264118817Z INFO:     POD-IP-REDACTED:47226 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:30.264241616Z INFO:     POD-IP-REDACTED:47242 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:31.263721606Z INFO:     POD-IP-REDACTED:47248 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:32.263482299Z INFO:     POD-IP-REDACTED:47258 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:33.264504517Z INFO:     POD-IP-REDACTED:47264 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:34.264362394Z INFO:     POD-IP-REDACTED:47304 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:35.264119187Z INFO:     POD-IP-REDACTED:47308 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:36.263532875Z INFO:     POD-IP-REDACTED:47324 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:37.264190277Z INFO:     POD-IP-REDACTED:47328 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:38.263687048Z INFO:     POD-IP-REDACTED:47340 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:39.263785895Z INFO:     POD-IP-REDACTED:47354 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:40.263655103Z INFO:     POD-IP-REDACTED:47362 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:41.264135637Z INFO:     POD-IP-REDACTED:47368 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:42.263823907Z INFO:     POD-IP-REDACTED:47372 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:43.264083571Z INFO:     POD-IP-REDACTED:47384 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:44.263619806Z INFO:     POD-IP-REDACTED:57832 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:45.263734223Z INFO:     POD-IP-REDACTED:57846 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:46.264026768Z INFO:     POD-IP-REDACTED:57854 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:47.263523788Z INFO:     POD-IP-REDACTED:57864 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:48.264104956Z INFO:     POD-IP-REDACTED:57870 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:49.264439293Z INFO:     POD-IP-REDACTED:57884 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:50.264493708Z INFO:     POD-IP-REDACTED:57892 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:51.264468349Z INFO:     POD-IP-REDACTED:57902 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:52.263955809Z INFO:     POD-IP-REDACTED:57904 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:53.263764113Z INFO:     POD-IP-REDACTED:57908 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:54.264057858Z INFO:     POD-IP-REDACTED:50786 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:55.263525257Z INFO:     POD-IP-REDACTED:50800 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:56.264307884Z INFO:     POD-IP-REDACTED:50814 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:57.264018114Z INFO:     POD-IP-REDACTED:50826 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:58.263429700Z INFO:     POD-IP-REDACTED:50838 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:17:59.263677914Z INFO:     POD-IP-REDACTED:50846 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:00.263522688Z INFO:     POD-IP-REDACTED:50854 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:01.263875269Z INFO:     POD-IP-REDACTED:50862 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:02.263480628Z INFO:     POD-IP-REDACTED:50878 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:03.263652792Z INFO:     POD-IP-REDACTED:50888 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:04.264529066Z INFO:     POD-IP-REDACTED:55678 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:05.263408854Z INFO:     POD-IP-REDACTED:55694 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:06.264476186Z INFO:     POD-IP-REDACTED:55696 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:07.264277314Z INFO:     POD-IP-REDACTED:55710 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:08.263483376Z INFO:     POD-IP-REDACTED:55724 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:09.263707931Z INFO:     POD-IP-REDACTED:55740 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:10.264398178Z INFO:     POD-IP-REDACTED:55754 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:11.264517439Z INFO:     POD-IP-REDACTED:55756 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:12.264393930Z INFO:     POD-IP-REDACTED:55764 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:13.264452449Z INFO:     POD-IP-REDACTED:55768 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:14.264525178Z INFO:     POD-IP-REDACTED:45060 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:15.264177739Z INFO:     POD-IP-REDACTED:45066 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:16.263648182Z INFO:     POD-IP-REDACTED:45082 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:17.264252399Z INFO:     POD-IP-REDACTED:45092 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:18.263807662Z INFO:     POD-IP-REDACTED:45098 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:19.263519921Z INFO:     POD-IP-REDACTED:45114 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:20.263591177Z INFO:     POD-IP-REDACTED:45124 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:21.264466947Z INFO:     POD-IP-REDACTED:45126 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:22.263834812Z INFO:     POD-IP-REDACTED:45138 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:23.264397198Z INFO:     POD-IP-REDACTED:45142 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:24.263966702Z INFO:     POD-IP-REDACTED:48052 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:25.263406430Z INFO:     POD-IP-REDACTED:48068 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:26.264103712Z INFO:     POD-IP-REDACTED:48070 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:27.263628614Z INFO:     POD-IP-REDACTED:48078 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:28.264347167Z INFO:     POD-IP-REDACTED:48086 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:29.264218084Z INFO:     POD-IP-REDACTED:48102 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:30.264171704Z INFO:     POD-IP-REDACTED:48112 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:31.263785699Z INFO:     POD-IP-REDACTED:48122 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:32.264284353Z INFO:     POD-IP-REDACTED:48132 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:33.263941893Z INFO:     POD-IP-REDACTED:48140 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:34.263714424Z INFO:     POD-IP-REDACTED:33472 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:35.263680153Z INFO:     POD-IP-REDACTED:33480 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:36.263762597Z INFO:     POD-IP-REDACTED:33484 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:37.263828050Z INFO:     POD-IP-REDACTED:33490 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:38.264065191Z INFO:     POD-IP-REDACTED:33498 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:39.264045991Z INFO:     POD-IP-REDACTED:33508 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:40.263713007Z INFO:     POD-IP-REDACTED:33512 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:41.263548851Z INFO:     POD-IP-REDACTED:33528 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:42.264290583Z INFO:     POD-IP-REDACTED:33536 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:43.264213991Z INFO:     POD-IP-REDACTED:33552 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:44.264609818Z INFO:     POD-IP-REDACTED:60460 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:45.264245193Z INFO:     POD-IP-REDACTED:60462 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:46.264118618Z INFO:     POD-IP-REDACTED:60478 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:47.264324728Z INFO:     POD-IP-REDACTED:60492 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:48.263732923Z INFO:     POD-IP-REDACTED:60504 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:49.264068533Z INFO:     POD-IP-REDACTED:60514 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:50.263748510Z INFO:     POD-IP-REDACTED:60530 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:51.263446627Z INFO:     POD-IP-REDACTED:60544 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:52.263416116Z INFO:     POD-IP-REDACTED:60546 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:53.264322155Z INFO:     POD-IP-REDACTED:60556 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:54.263910118Z INFO:     POD-IP-REDACTED:38134 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:55.264173599Z INFO:     POD-IP-REDACTED:38136 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:56.264109827Z INFO:     POD-IP-REDACTED:38150 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:57.263536103Z INFO:     POD-IP-REDACTED:38164 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:58.264123178Z INFO:     POD-IP-REDACTED:38174 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:18:59.263424188Z INFO:     POD-IP-REDACTED:38188 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:00.263513273Z INFO:     POD-IP-REDACTED:38192 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:01.264499846Z INFO:     POD-IP-REDACTED:38198 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:02.263473751Z INFO:     POD-IP-REDACTED:38204 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:03.263874539Z INFO:     POD-IP-REDACTED:38216 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:04.263566026Z INFO:     POD-IP-REDACTED:55706 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:05.264114863Z INFO:     POD-IP-REDACTED:55722 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:06.264076369Z INFO:     POD-IP-REDACTED:55734 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:07.263615566Z INFO:     POD-IP-REDACTED:55736 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:08.264239580Z INFO:     POD-IP-REDACTED:55750 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:09.263650762Z INFO:     POD-IP-REDACTED:55766 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:10.263984834Z INFO:     POD-IP-REDACTED:55776 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:11.264209921Z INFO:     POD-IP-REDACTED:55790 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:12.263903525Z INFO:     POD-IP-REDACTED:55798 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:13.264300530Z INFO:     POD-IP-REDACTED:55806 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:14.264586830Z INFO:     POD-IP-REDACTED:48754 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:15.263730800Z INFO:     POD-IP-REDACTED:48760 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:16.263576760Z INFO:     POD-IP-REDACTED:48762 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:17.263490274Z INFO:     POD-IP-REDACTED:48770 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:18.264353419Z INFO:     POD-IP-REDACTED:48784 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:19.263567142Z INFO:     POD-IP-REDACTED:48798 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:20.263687284Z INFO:     POD-IP-REDACTED:48800 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:21.263537785Z INFO:     POD-IP-REDACTED:48816 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:22.264211187Z INFO:     POD-IP-REDACTED:48820 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:23.263656419Z INFO:     POD-IP-REDACTED:48832 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:24.264024990Z INFO:     POD-IP-REDACTED:34530 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:25.264220154Z INFO:     POD-IP-REDACTED:34546 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:26.263445826Z INFO:     POD-IP-REDACTED:34556 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:27.264104780Z INFO:     POD-IP-REDACTED:34564 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:28.263491920Z INFO:     POD-IP-REDACTED:34580 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:29.264329031Z INFO:     POD-IP-REDACTED:34586 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:30.263853696Z INFO:     POD-IP-REDACTED:34602 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:31.263754468Z INFO:     POD-IP-REDACTED:34604 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:32.263445080Z INFO:     POD-IP-REDACTED:34608 - "GET /health HTTP/1.1" 200 OK
+2027-01-01T22:19:33.264236080Z INFO:     POD-IP-REDACTED:34614 - "GET /health HTTP/1.1" 200 OK

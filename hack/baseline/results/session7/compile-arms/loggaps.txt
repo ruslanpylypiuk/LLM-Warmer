@@ -1,0 +1,10 @@
+log                                    inspect    config  frontend     spawn    engine     serve
+results/session7/k0-1.log                12.26      1.61      4.97      7.17     49.86      1.56
+results/session7/k0-2.log                12.17      1.64      5.03      7.20     49.61      1.57
+results/session7/k0-3.log                12.18      1.62      4.97      7.22     50.14      1.56
+results/session7/k-1.log                  0.04      1.62      5.04      7.29     34.90      1.55
+results/session7/k-2.log                  0.04      1.63      5.02      7.31     34.92      1.54
+results/session7/k-3.log                  0.04      1.63      4.98      7.22     34.98      1.57
+results/session7/j4-1.log                12.18      1.64      5.00      7.26     49.93      1.56
+results/session7/j4-2.log                12.21      1.63      4.96      7.21     49.98      1.56
+results/session7/j4-3.log                12.23      1.65      5.07      7.31     50.14      1.56

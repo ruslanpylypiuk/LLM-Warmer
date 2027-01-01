@@ -1,0 +1,16 @@
+removed 1 image(s) of docker.io/vllm/vllm-openai; the other 7 image(s) remain
+22:12:47 start: gpu2 revisions [], the cache's images ["docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff"], engine image docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff
+22:12:48 gpu2 labelled modelwarm-test/twonode=true and tainted modelwarm.io/warming:NoSchedule in one patch
+22:12:49 deployment twonode created, 2 replicas
+22:12:51 gpu2 Fetching, images Pulling , taint NoSchedule, ready label on [gpu1 gpu3], pods twonode-f677c8bf6-46bs4@:Pending/ twonode-f677c8bf6-4vn5w@gpu1:Pending/False 
+22:12:55 gpu2 Fetching, images Pulling , taint NoSchedule, ready label on [gpu1 gpu3], pods twonode-f677c8bf6-46bs4@:Pending/ twonode-f677c8bf6-4vn5w@gpu1:Running/False 
+22:14:35 gpu2 Fetching, images Pulling , taint NoSchedule, ready label on [gpu1 gpu3], pods twonode-f677c8bf6-46bs4@:Pending/ twonode-f677c8bf6-4vn5w@gpu1:Running/True 
+22:15:11 gpu2 Ready, images Pulling , taint NoSchedule, ready label on [gpu1 gpu2 gpu3], pods twonode-f677c8bf6-46bs4@:Pending/ twonode-f677c8bf6-4vn5w@gpu1:Running/True 
+22:17:10 gpu2 Ready, images Present , taint none, ready label on [gpu1 gpu2 gpu3], pods twonode-f677c8bf6-46bs4@gpu2:Running/False twonode-f677c8bf6-4vn5w@gpu1:Running/True 
+22:19:24 gpu2 Ready, images Present , taint none, ready label on [gpu1 gpu2 gpu3], pods twonode-f677c8bf6-46bs4@gpu2:Running/True twonode-f677c8bf6-4vn5w@gpu1:Running/True 
+twonode-f677c8bf6-46bs4: 0/4 nodes are available: 1 Insufficient cpu, 1 Insufficient memory, 1 Insufficient nvidia.com/gpu, 1 node(s) didn't match Pod's node affinity/selector, 2 node(s) had untolerated taint(s). preemption: 0/4 nodes are available: 1 No preemption victims found for incoming pod, 3 Preemption is not helpful for scheduling.
+2027-01-01T22:15:09.670357793Z 2027/01/01 22:15:09 INFO set ready labels controller=placement namespace="" name=placement reconcileID=922594f0-e9f9-47a5-a509-3e9eaf74c1bf node=gpu2 labels=[rev.modelwarm.io/hf-c30245698e321974]
+2027-01-01T22:17:06.440093415Z 2027/01/01 22:17:06 INFO removed warming taint controller=placement namespace="" name=placement reconcileID=f75ed98b-96b6-41ff-be90-78cb309b63ee node=gpu2
+gpu2: torch_compile_cache/4b32bde3a8 
+gpu1: torch_compile_cache/4b32bde3a8 
+cache_key_factors.json: 2006 leaves, 0 differ between the replicas on gpu1 and gpu2
