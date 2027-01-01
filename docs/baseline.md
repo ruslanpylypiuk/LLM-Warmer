@@ -255,7 +255,30 @@ A new node was Ready 72 and 101 s sooner than in the control, which is one run. 
 - **The weights reader has no margin.** In p-1 the engine asked for its first shard 41 s after the pod was scheduled, about 8 s before the reader ended, and the weight load took 50.3 s. In p-2 it asked after 47 s, about 1 s after the reader ended, and the load took 15.4 s. With the weights in RAM it takes 1.7 s. When the reader ended, 12.2 and 13.9 GB were resident, not all 15.24 GB.
 - **A fresh pull leaves the image's files warm.** `runtime-import` took 9.9 s in both runs, against 25.4 s from a cold disk. IW0 expected this and had not timed it.
 
-Without the 52 s of cleanup, p-2 would have been Ready 107 s after the pull and p-1 136 s after it, so the last mark would still be met in one run of two (inferred).
+Without the 52 s of cleanup, p-2 would have been Ready 107 s after the pull and p-1 136 s after it, so the last mark would still be met in one run of two (inferred). The rerun below did not meet it in either run.
+
+### The rerun with the taint fix (1 Jan)
+
+The same runs on the same two nodes, from `main` at `98a19d6`. There an image is `Present` once the pull reader's container has started, so the taint no longer waits for containerd's cleanup. Raw output is in `results/session7/twonode-p*`.
+
+| Event, seconds after the start | p-1 | p-2 | control |
+|---|---|---|---|
+| The fetch ends | 142 | 263 | 137 |
+| The pull ends (the kubelet's `Pulled` Event) | 258 | 263 | 414, after the mount |
+| The taint goes | 259 | 265 | 137 |
+| The replica is Ready | **396** | **400** | **572** |
+
+| Mark | p-1 | p-2 | Result |
+|---|---|---|---|
+| The replica's `image-pull` phase is 0 s | 0 s | 0 s | met |
+| The taint goes within 5 s of the later of the fetch's end and the pull's end | 1.4 s | 1.2 s | met |
+| The replica is Ready within 110 s of that | 138 s | 137 s | **missed** |
+
+- **The fix works.** The taint went 1.4 and 1.2 s after the later of the two, against 55 s before. A new node was Ready 176 and 172 s sooner than in the control, which is one run.
+- **The pod's own start got no faster.** From scheduled to Ready it took 137 and 136 s, against 136 and 107 s on 23 Dec. The same start takes 105 s on gpu1, where the image is not fresh and the weights are read in time.
+- **The engine starts slowly right after a pull.** The time to the first log line was 15.3 and 22.5 s, against 9.9 s in both runs of 23 Dec, and the inspection of the model's class took 24.9 and 30.9 s, against 10.2 and 12.0 s. The control started 4 s after its pull and needed 53.6 s to its first log line, and its inspection, after that, took the usual 11.5 s. On 23 Dec the taint held the pod back for the first 55 s. A root disk that is still writing the unpacked image would explain it, which was not measured.
+- **The weights were read in time and did not all stay in RAM.** The reader ended 17 and 28 s before the engine asked for its first shard, but 10.8 and 12.3 GB of 15.24 GB were resident when it ended. The weight load took 27.7 and 14.3 s, against 1.7 s from RAM. What pushed them out was not measured.
+- **p-2's fetch was slow:** 58 MB/s from Hugging Face, against 108 to 116 MB/s in the other runs. The fetch and the pull then ended together, so p-2 waited for the fetch as much as for the pull.
 
 ## A faster GPU node, 7B and 14B (30 Dec)
 
@@ -316,7 +339,17 @@ Limits of this run:
 
 vLLM did not write the file again in any of the 5 kept starts. Other work ran on the VM, so its seconds do not carry over to a GPU node. That the step is skipped does. The other gaps did not grow by more than their own spread. `results/modelinfos/gaps.txt` has every run.
 
-The agent now captures `vllm/modelinfos` with the rest of the tree. A start with the compile cache should be about 11 s shorter on the GPU nodes above (inferred). No GPU run has measured it.
+The agent now captures `vllm/modelinfos` with the rest of the tree.
+
+**On a GPU it takes 12 s off a start (1 Jan).** `compile-arms.sh run 3` on gpu1, a g5.2xlarge, Qwen2.5-7B, from `main` at `98a19d6`, against the same arms on the same node on 22 Dec. Seconds from the pod's creation to Ready, median (min–max):
+
+| Arm | 22 Dec, 5 runs, without the file | 1 Jan, 3 runs, with it |
+|---|---|---|
+| j, no compile cache | 105 (104–141) | 105 (104–106) |
+| k0, captured | 106 (105–107) | 106 (105–106) |
+| k, started from the tree | 90 (89–92) | **78 (78–79)** |
+
+In arm k the inspection fell from 12.2–12.3 s to 0.04 s, and the other gaps did not change. Arms j and k0 still pay for it, since they start empty. The compile cache is now worth 27 s of a 105 s start on this node. Every arm k run was a hit. Raw output is in `results/session7/`, and the gaps in `results/session7/compile-arms/loggaps.txt`. The gain on the g6e.12xlarge is not measured.
 
 ## Why the local disk lost to S3
 

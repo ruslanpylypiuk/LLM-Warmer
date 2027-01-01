@@ -1,0 +1,60 @@
+{
+ "arm": "j4",
+ "pod": "baseline-j-2",
+ "image": "docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff",
+ "created": "2027-01-01T22:46:13Z",
+ "conditions": [
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2027-01-01T22:46:13Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "PodReadyToStartContainers"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2027-01-01T22:46:13Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "Initialized"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2027-01-01T22:47:57Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "Ready"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2027-01-01T22:47:57Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "ContainersReady"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2027-01-01T22:46:13Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "PodScheduled"
+  }
+ ],
+ "readinessGates": [],
+ "compileVolume": null,
+ "coldstart": {
+  "totalSeconds": 104,
+  "phaseSeconds": {
+   "compile": 22.2,
+   "engine-init": 23.39,
+   "engine-other": 28.667,
+   "image-pull": 0,
+   "init": 0,
+   "pod-setup": 2,
+   "ready-wait": 1.318,
+   "runtime-import": 24.694,
+   "scheduling": 0,
+   "weight-load": 1.73
+  }
+ }
+}

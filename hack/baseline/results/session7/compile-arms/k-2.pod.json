@@ -1,0 +1,79 @@
+{
+ "arm": "k",
+ "pod": "baseline-k-2",
+ "image": "docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff",
+ "created": "2027-01-01T22:50:10Z",
+ "conditions": [
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2027-01-01T22:51:28Z",
+   "message": "started from tree cc-9df31a1da20fb43436be3e5097e8b455",
+   "reason": "Hit",
+   "status": "True",
+   "type": "modelwarm.io/compile-cache"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2027-01-01T22:50:11Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "PodReadyToStartContainers"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2027-01-01T22:50:10Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "Initialized"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2027-01-01T22:51:28Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "Ready"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2027-01-01T22:51:28Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "ContainersReady"
+  },
+  {
+   "lastProbeTime": null,
+   "lastTransitionTime": "2027-01-01T22:50:10Z",
+   "observedGeneration": 1,
+   "status": "True",
+   "type": "PodScheduled"
+  }
+ ],
+ "readinessGates": [
+  {
+   "conditionType": "modelwarm.io/compile-cache"
+  }
+ ],
+ "compileVolume": {
+  "compileKey": "sha256:c7349108b100648edf71ff5736e2f10a139dfdea18fdf0dd1812d6ff31dab73d",
+  "revision": "hf-c30245698e321974"
+ },
+ "coldstart": {
+  "totalSeconds": 78,
+  "phaseSeconds": {
+   "compile": 14.45,
+   "engine-init": 15.954,
+   "engine-other": 16.746,
+   "image-pull": 0,
+   "init": 0,
+   "pod-setup": 3,
+   "ready-wait": 1.624,
+   "runtime-import": 24.47,
+   "scheduling": 0,
+   "weight-load": 1.756
+  },
+  "compileCache": {
+   "result": "hit",
+   "message": "started from tree cc-9df31a1da20fb43436be3e5097e8b455"
+  }
+ }
+}

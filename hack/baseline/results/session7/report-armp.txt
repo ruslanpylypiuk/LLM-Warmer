@@ -1,0 +1,17 @@
+== twonode-p-1
+after the start (2027-01-01T22:12:47), in seconds: fetch end 142.412 s (agent log), pull end 259.432 s (agent log, image pulled), kubelet Pulled 258.000 s (1 s) '7d9ff" in 4m15.828s (4m15.828s including waiting). Image size: 9998304875 bytes.', taint removed 259.440 s (controller log), replica created 2.000 s, scheduled 259.000 s, Ready 396.000 s (1 s)
+the gpu2 replica: total 394 s, image-pull 0.0 s (event Pulled: image already present), node gpu2
+PASS  the replica's image-pull phase is 0 s: 0.0 s, event Pulled: image already present
+PASS  gpu2 lost the taint 1.440 s after the later of the fetch's end and the pull's end (the pull's end, by the kubelet's Pulled Event), 0 to 5 s
+FAIL  the replica was Ready 138 s after it, 110 s or less (Ready to the second)
+== twonode-p-2
+after the start (2027-01-01T22:19:57), in seconds: fetch end 263.482 s (agent log), pull end 264.661 s (agent log, image pulled), kubelet Pulled 263.000 s (1 s) '7d9ff" in 4m20.739s (4m20.739s including waiting). Image size: 9998304875 bytes.', taint removed 264.668 s (controller log), replica created 3.000 s, scheduled 264.000 s, Ready 400.000 s (1 s)
+the gpu2 replica: total 397 s, image-pull 0.0 s (event Pulled: image already present), node gpu2
+PASS  the replica's image-pull phase is 0 s: 0.0 s, event Pulled: image already present
+PASS  gpu2 lost the taint 1.186 s after the later of the fetch's end and the pull's end (the fetch's end), 0 to 5 s
+FAIL  the replica was Ready 137 s after it, 110 s or less (Ready to the second)
+== twonode-p0-1
+after the start (2027-01-01T22:27:12), in seconds: fetch end 137.010 s (agent log), pull end none (agent log, image pulled), kubelet Pulled none (1 s), taint removed 137.273 s (controller log), replica created 2.000 s, scheduled 137.000 s, Ready 572.000 s (1 s)
+the gpu2 replica: total 570 s, image-pull 276.3 s (event Pulled: 4m36.339s), node gpu2
+the control: the taint went 0.3 s after the fetch's end, the replica was Ready 435 s after it
+restored: mw-bench/qwen on gpu1 alone, its images null, no test label or taint
