@@ -472,7 +472,7 @@ kubectl patch modelcache <name> --type=merge -p '{"spec":{"rollout":{"maxConcurr
 
 ## 11. The compile cache (opt-in)
 
-vLLM compiles the model's graphs and kernels at every start, 22 s of a 104 s start in the [baseline](baseline.md), and keeping what it compiled took 15 s off a start there. With the compile cache, the first pod of a namespace on a node leaves what it compiled on that node, and later pods of the same image, arguments, service account and GPU start with it ([decision 0003](decisions/0003-compile-cache.md)). It is new in v0.2.0. After an upgrade from v0.2.0, the first start from each tree says `Stale` and the next pod captures a new one, because trees now hold one more file. The operator turns it on for the cluster, and each namespace opts in:
+vLLM compiles the model's graphs and kernels at every start, 22 s of a 104 s start in the [baseline](baseline.md), and keeping what it compiled took 27 s off a start there. With the compile cache, the first pod of a namespace on a node leaves what it compiled on that node, and later pods of the same image, arguments, service account and GPU start with it ([decision 0003](decisions/0003-compile-cache.md)). It is new in v0.2.0. After an upgrade from v0.2.0, the first start from each tree says `Stale` and the next pod captures a new one, because trees now hold one more file. The operator turns it on for the cluster, and each namespace opts in:
 
 ```bash
 helm upgrade modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version <version> \
@@ -494,7 +494,7 @@ kubectl -n team-a get "$pod" -o jsonpath='{.status.conditions[?(@.type=="modelwa
 
 ## 12. Image warming (opt-in)
 
-A new node pulls the engine image only once it has the model, which took 251 s for vLLM on the playground after a 126 s fetch ([decision 0004](decisions/0004-image-warming.md)). With image warming, each node pulls the images its caches list while it fetches the model, and keeps the warming taint until the pull ends. It is off by default. On the playground a new node was Ready after 454 and 425 s with it, against 526 s without ([baseline](baseline.md#the-image-pull-on-a-new-node-arm-p-23-dec)). It needs Kubernetes 1.35 or later, where `image` volumes are on by default, and containerd 2.1 or later on the nodes. The chart refuses to render it on an older cluster. The operator turns it on for the cluster, and each cache lists its pods' images, pinned by digest:
+A new node pulls the engine image only once it has the model, which took 251 s for vLLM on the playground after a 126 s fetch ([decision 0004](decisions/0004-image-warming.md)). With image warming, each node pulls the images its caches list while it fetches the model, and keeps the warming taint until the pull ends. It is off by default. On the playground a new node was Ready after 396 and 400 s with it, against 572 s without ([baseline](baseline.md#the-rerun-with-the-taint-fix-1-jan)). It needs Kubernetes 1.35 or later, where `image` volumes are on by default, and containerd 2.1 or later on the nodes. The chart refuses to render it on an older cluster. The operator turns it on for the cluster, and each cache lists its pods' images, pinned by digest:
 
 ```bash
 helm upgrade modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version <version> \
