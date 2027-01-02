@@ -249,7 +249,7 @@ Times are seconds after the start of the run, when gpu2 gets its label and its t
 
 A new node was Ready 72 and 101 s sooner than in the control, which is one run. Two of the three marks are missed, for two separate reasons.
 
-- **The taint waited for a container that had already ended.** The pull reader ran for 0.4 s and ended at 263 s. containerd then needed 51.9 s in p-1 and 52.4 s in p-2 to clean up the ended container: its calls to delete the task timed out and were retried. The kubelet reported the end only after that, and the agent and the controller acted on the report within 2 s. gpu2's containerd log and journal show this (`results/twonode-journal-gpu2/extract.txt`). They do not show what blocked the cleanup. There is no kernel, I/O or hung-task message in either gap. The write-back of the unpacked image to the root volume is a guess.
+- **The taint waited for a container that had already ended.** The pull reader ran for 0.4 s and ended at 263 s. containerd then needed 51.9 s in p-1 and 52.4 s in p-2 to clean up the ended container: its calls to delete the task timed out and were retried. The kubelet reported the end only after that, and the agent and the controller acted on the report within 2 s. gpu2's containerd log and journal show this (`results/twonode-journal-gpu2/extract.txt`). They do not show what blocked the cleanup. There is no kernel, I/O or hung-task message in either gap. The write-back of the unpacked image to the root volume is the likely cause ([2 Jan](#the-root-disk-sets-the-pace-2-jan)).
 - **The API knew earlier that the image was there.** The kubelet had reported the reader as running at 263 s, and a container starts only once its image volume is mounted. An agent that takes a started reader as the end of the pull would not wait for the cleanup.
 - **The weights were not in RAM when the pod mounted them.** 0.37 and 0.39 GB of 15.24 GB were resident at the mount. The pull is not the reason: in the control, which mounted 0.4 s after the fetch and before any pull, it was 0.42 GB. A fetch does not leave the weights in RAM, so the read at mount starts from the disk.
 - **The weights reader has no margin.** In p-1 the engine asked for its first shard 41 s after the pod was scheduled, about 8 s before the reader ended, and the weight load took 50.3 s. In p-2 it asked after 47 s, about 1 s after the reader ended, and the load took 15.4 s. With the weights in RAM it takes 1.7 s. When the reader ended, 12.2 and 13.9 GB were resident, not all 15.24 GB.
@@ -276,9 +276,28 @@ The same runs on the same two nodes, from `main` at `98a19d6`. There an image is
 
 - **The fix works.** The taint went 1.4 and 1.2 s after the later of the two, against 55 s before. A new node was Ready 176 and 172 s sooner than in the control, which is one run.
 - **The pod's own start got no faster.** From scheduled to Ready it took 137 and 136 s, against 136 and 107 s on 23 Dec. The same start takes 105 s on gpu1, where the image is not fresh and the weights are read in time.
-- **The engine starts slowly right after a pull.** The time to the first log line was 15.3 and 22.5 s, against 9.9 s in both runs of 23 Dec, and the inspection of the model's class took 24.9 and 30.9 s, against 10.2 and 12.0 s. The control started 4 s after its pull and needed 53.6 s to its first log line, and its inspection, after that, took the usual 11.5 s. On 23 Dec the taint held the pod back for the first 55 s. A root disk that is still writing the unpacked image would explain it, which was not measured.
+- **The engine starts slowly right after a pull.** The time to the first log line was 15.3 and 22.5 s, against 9.9 s in both runs of 23 Dec, and the inspection of the model's class took 24.9 and 30.9 s, against 10.2 and 12.0 s. The control started 4 s after its pull and needed 53.6 s to its first log line, and its inspection, after that, took the usual 11.5 s. On 23 Dec the taint held the pod back for the first 55 s. A root disk that is still writing the unpacked image would explain it ([below](#the-root-disk-sets-the-pace-2-jan)).
 - **The weights were read in time and did not all stay in RAM.** The reader ended 17 and 28 s before the engine asked for its first shard, but 10.8 and 12.3 GB of 15.24 GB were resident when it ended. The weight load took 27.7 and 14.3 s, against 1.7 s from RAM. What pushed them out was not measured.
 - **p-2's fetch was slow:** 58 MB/s from Hugging Face, against 108 to 116 MB/s in the other runs. The fetch and the pull then ended together, so p-2 waited for the fetch as much as for the pull.
+
+### The root disk sets the pace (2 Jan)
+
+No new GPU run. This reads the runs above again, with one test on a VM.
+
+- **The pull is as long as its writes.** containerd writes the packed image, 10.0 GB, and the unpacked one, 25.8 GB, to the root volume. On 23 Dec the pull and the blocked cleanup after it took 314 s together. 35.8 GB in that time is 114 MB/s, and `fio` reads that volume at 132 MB/s. The write rate itself was not recorded.
+- **Unmounting a container's filesystem waits for those writes.** The kernel syncs the whole disk under an overlay when the overlay is unmounted, and containerd unmounts it to clean up a container. `hack/baseline/overlaysync.sh` shows this with 800 MB written beside an overlay, 5 rounds each, on Linux 7.0:
+
+| State of the 800 MB at the unmount | Unmount, median (min–max) |
+|---|---|
+| in RAM, still to be written to the overlay's disk | 4.87 s (4.43–4.96) |
+| the same, written out before | 0.02 s (0.01–0.04) |
+| in RAM, still to be written to another disk | 0.02 s (0.02–0.05) |
+
+- **That accounts for the 52 s of 23 Dec.** At 132 MB/s it is 6.9 GB still in RAM when the pull ended. Linux lets writers keep about 20% of available memory unwritten by default, 6 GB or so on this 32 GB node (inferred, not read on the node).
+- **The taint fix moved the wait, in part.** The pod now starts while the disk is still writing, and its imports read the image from that disk. This fits the slow first log line and the slow inspection. Disk activity was not recorded during those starts.
+- **The weights that left RAM are not explained by this.** The image's 35.8 GB and the model's 15.24 GB do not fit in 32 GB together, so the kernel had to drop some of them (inferred).
+
+So the 110 s mark is a limit of this node's root volume more than of ModelWarm (inferred). Images on a faster disk should shorten the pull and the start after it. That is not measured. A gp3 volume has 125 MiB/s unless more is provisioned.
 
 ## A faster GPU node, 7B and 14B (30 Dec)
 
