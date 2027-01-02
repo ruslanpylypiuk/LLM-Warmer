@@ -21,7 +21,7 @@ In scope: the controller, the node agent and its CSI driver, the admission webho
 Releases after v0.1.0 are signed by `.github/workflows/release.yaml` with [artifact attestations](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations). Each image, the chart and each `mwctl` binary has a SLSA build provenance attestation, which names the tag and the commit it was built from. The images and `mwctl` also have an SPDX SBOM attestation, and the SBOM files are assets of the GitHub release. Verify with a current [GitHub CLI](https://cli.github.com/), as older ones have no `gh attestation`, setting `v` to the version:
 
 ```bash
-v=0.2.0
+v=0.2.1
 wf=ruslanpylypiuk/LLM-Warmer/.github/workflows/release.yaml
 
 # Images: provenance for each, and the SBOM, here the agent's. Add --bundle-from-oci to read the attestation from ghcr.io.

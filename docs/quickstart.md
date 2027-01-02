@@ -1,6 +1,6 @@
 # Quickstart: a warm model in a pod
 
-This page takes a cluster with no ModelWarm to a pod that mounts a model from its node's disk, warmed into RAM, with a report of where its start went. It installs v0.2.0 from the OCI chart, caches Qwen/Qwen2.5-0.5B-Instruct, and runs vLLM on it, or busybox if you have no GPU.
+This page takes a cluster with no ModelWarm to a pod that mounts a model from its node's disk, warmed into RAM, with a report of where its start went. It installs v0.2.1 from the OCI chart, caches Qwen/Qwen2.5-0.5B-Instruct, and runs vLLM on it, or busybox if you have no GPU.
 
 ## 1. Prerequisites
 
@@ -52,13 +52,13 @@ The agent is privileged, because mounting models into pods needs `mount(2)`, so 
 ```bash
 kubectl create namespace modelwarm-system
 kubectl label namespace modelwarm-system pod-security.kubernetes.io/enforce=privileged
-helm install modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version 0.2.0 \
+helm install modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version 0.2.1 \
   --namespace modelwarm-system \
   --set agent.storeHostPath=/mnt/nvme/modelwarm \
   --wait --timeout 5m
 ```
 
-To check that the chart and images were built by this repository's release workflow, see [Verifying a release](../SECURITY.md#verifying-a-release). Add `-f values.yaml` if you wrote one in step 2. On kind, use `--set agent.storeHostPath=/var/lib/modelwarm`. `helm show values oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version 0.2.0` lists every value.
+To check that the chart and images were built by this repository's release workflow, see [Verifying a release](../SECURITY.md#verifying-a-release). Add `-f values.yaml` if you wrote one in step 2. On kind, use `--set agent.storeHostPath=/var/lib/modelwarm`. `helm show values oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version 0.2.1` lists every value.
 
 ```bash
 kubectl -n modelwarm-system get deployment,daemonset
@@ -195,13 +195,13 @@ kubectl -n team-a get "$pod" -o jsonpath='{.metadata.annotations.modelwarm\.io/c
 
 ```bash
 os=$(uname -s | tr '[:upper:]' '[:lower:]'); arch=$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
-curl -fsSLO "https://github.com/ruslanpylypiuk/LLM-Warmer/releases/download/v0.2.0/mwctl-$os-$arch"
-curl -fsSLO https://github.com/ruslanpylypiuk/LLM-Warmer/releases/download/v0.2.0/sha256sums.txt
+curl -fsSLO "https://github.com/ruslanpylypiuk/LLM-Warmer/releases/download/v0.2.1/mwctl-$os-$arch"
+curl -fsSLO https://github.com/ruslanpylypiuk/LLM-Warmer/releases/download/v0.2.1/sha256sums.txt
 grep " mwctl-$os-$arch\$" sha256sums.txt | shasum -a 256 -c
 sudo install -m 0755 "mwctl-$os-$arch" /usr/local/bin/mwctl
 ```
 
-Or build it: `go install github.com/ruslanpylypiuk/LLM-Warmer/cmd/mwctl@v0.2.0`. Flags go before the pod:
+Or build it: `go install github.com/ruslanpylypiuk/LLM-Warmer/cmd/mwctl@v0.2.1`. Flags go before the pod:
 
 ```bash
 mwctl coldstart -n team-a "$pod"
@@ -425,7 +425,7 @@ mirror:
 ```
 
 ```bash
-helm upgrade modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version 0.2.0 \
+helm upgrade modelwarm oci://ghcr.io/ruslanpylypiuk/llm-warmer/charts/modelwarm --version 0.2.1 \
   --namespace modelwarm-system --reset-then-reuse-values -f mirror.yaml
 ```
 
